@@ -52,6 +52,7 @@ export const start = (
       allowIframe: serverConf.allowIframe,
       pingInterval: serverConf.pingInterval,
       pingTimeout: serverConf.pingTimeout,
+      transport: serverConf.transport,
       allowedOrigins: serverConf.allowedOrigins ?? [],
       allowMissingOrigin: serverConf.allowMissingOrigin ?? false,
     },

@@ -33,9 +33,10 @@ listening; rejects if the configuration is invalid or the address can't be bound
 | [serverConf.socket]       | `string`   | `false`                               | Unix socket path to listen on (mutually exclusive with host/port)                                                      |
 | [serverConf.title]        | `string`   | `'WeTTY - The Web Terminal Emulator'` | Title of the server                                                                                                    |
 | [serverConf.allowIframe]  | `boolean`  | `false`                               | Allow WeTTY to be embedded in an iframe                                                                                |
-| [serverConf.pingInterval] | `number`   | `3000`                                | Milliseconds between socket.io heartbeat pings                                                                         |
+| [serverConf.pingInterval] | `number`   | `3000`                                | Milliseconds between heartbeat pings                                                                                   |
 | [serverConf.pingTimeout]  | `number`   | `7000`                                | Milliseconds to wait for a heartbeat pong before dropping the connection                                               |
-| serverConf.allowedOrigins | `string[]` | Required, nonempty                    | Trusted HTTP(S) browser origins allowed to connect to Socket.IO; never derived from request headers                    |
+| [serverConf.transport]    | `string`   | `'auto'`                              | `auto` (WebSocket, falling back to server-sent events), `websocket` or `sse`                                           |
+| serverConf.allowedOrigins | `string[]` | Required, nonempty                    | Trusted HTTP(S) browser origins allowed to open a terminal; never derived from request headers                         |
 | [command]                 | `string`   | `"'login'"`                           | The command to execute. If running as root and no host specified this will be login if a host is specified will be ssh |
 | [forcessh]                | `boolean`  | `false`                               | Connecting through ssh even if running as root                                                                         |
 | [ssl]                     | `Object`   |                                       | SSL settings                                                                                                           |

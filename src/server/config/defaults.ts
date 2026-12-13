@@ -18,7 +18,7 @@ export const sshDefault: SSH = {
  * Resolve a positive integer from an environment variable or config value
  *
  * Falls back when the value is missing, empty, non numeric or out of range, so
- * a mistyped `PINGINTERVAL=` can never reach socket.io as `NaN`
+ * a mistyped `PINGINTERVAL=` can never reach the server as `NaN`
  *
  * @param value - raw value to parse
  * @param fallback - value to use when `value` is unusable
@@ -42,6 +42,7 @@ export const serverDefault: Server = {
   allowIframe: process.env.ALLOWIFRAME === 'true',
   pingInterval: defaultPingInterval,
   pingTimeout: defaultPingTimeout,
+  transport: process.env.TRANSPORT ?? 'auto',
   allowedOrigins: (process.env.ALLOWEDORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())

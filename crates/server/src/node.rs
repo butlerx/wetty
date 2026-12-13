@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use crate::config::server::MissingOrigin;
 use crate::config::{
     AssetMode, BasePath, CommandConfig, ConfigError, Framing, Listen, OriginPolicy, Secret,
-    ServerConfig, SshConfig, TlsConfig,
+    ServerConfig, SshConfig, TlsConfig, Transport,
 };
 use crate::error::Error as ServerError;
 use crate::shutdown::Trigger;
@@ -50,6 +50,8 @@ pub struct ServerOptions {
     pub allow_iframe: bool,
     pub ping_interval: Option<f64>,
     pub ping_timeout: Option<f64>,
+    /// `auto`, `websocket` or `sse`; `auto` when missing.
+    pub transport: Option<String>,
     pub allowed_origins: Vec<String>,
     pub allow_missing_origin: bool,
 }
@@ -185,6 +187,11 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
             ServerConfig::DEFAULT_PING_TIMEOUT,
             "pingTimeout",
         ),
+        transport: match server.transport.as_deref() {
+            None | Some("") => Transport::Auto,
+            Some(value) => Transport::parse(value)
+                .ok_or_else(|| ConfigError::InvalidTransport(value.to_owned()))?,
+        },
         origins: OriginPolicy::new(server.allowed_origins.iter().map(String::as_str), missing)?,
         tls: ssl.map(|ssl| TlsConfig {
             key: ssl.key.into(),
@@ -220,8 +227,8 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
     })
 }
 
-/// A heartbeat in milliseconds. Socket.IO turns a non-positive or fractional
-/// value into a tight ping loop, so those fall back to the default.
+/// A heartbeat in milliseconds. A non-positive or fractional value would
+/// make a tight ping loop, so those fall back to the default.
 fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Duration {
     match value {
         None => default,

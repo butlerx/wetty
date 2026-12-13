@@ -2,7 +2,7 @@ import 'mocha';
 import { expect } from 'chai';
 import { positiveIntOr } from './defaults';
 
-describe('positiveIntOr should never yield a value socket.io cannot use', () => {
+describe('positiveIntOr should never yield an unusable heartbeat', () => {
   it('should parse a numeric string', () => {
     expect(positiveIntOr('25000', 3000)).to.equal(25000);
   });

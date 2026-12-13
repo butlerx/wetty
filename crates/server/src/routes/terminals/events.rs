@@ -1,0 +1,233 @@
+//! A terminal for browsers behind proxies that block `WebSockets`.
+//!
+//! - `GET {base}/events` opens a session and streams it as server-sent
+//!   events: a `session` event with the session's token, then `data` events
+//!   (a JSON string of terminal output) and `login`/`logout`.
+//! - `POST {base}/input` sends terminal bytes; `POST {base}/control` sends a
+//!   JSON control message. Both name the session in [`SESSION_HEADER`].
+//!
+//! The session ends when the stream closes.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use axum::extract::State;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use futures_util::stream::{self, Stream, StreamExt};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
+use tokio::sync::mpsc;
+
+use super::{Browser, Delivery, Outgoing, Session, deliver, start};
+use crate::models::{ClientEvent, ServerControl};
+use crate::routes::problem::problem;
+use crate::services::sessions::Incoming;
+use crate::state::AppState;
+
+/// Names the session a POST is for: the token from the `session` event.
+pub const SESSION_HEADER: &str = "x-wetty-session";
+
+/// Some proxies hold back a response until its first couple of kilobytes
+/// arrive. A comment this long gets the stream past them.
+const PADDING: usize = 2048;
+
+/// The sessions open over event streams, by token.
+#[derive(Debug, Clone, Default)]
+pub struct Streams(Arc<Mutex<HashMap<String, mpsc::Sender<Incoming>>>>);
+
+impl Streams {
+    fn insert(&self, inbox: mpsc::Sender<Incoming>) -> Option<Registration> {
+        let token = token()?;
+        self.lock().insert(token.clone(), inbox);
+        Some(Registration {
+            streams: self.clone(),
+            token,
+        })
+    }
+
+    fn get(&self, token: &str) -> Option<mpsc::Sender<Incoming>> {
+        self.lock().get(token).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, mpsc::Sender<Incoming>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many sessions are open over event streams.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A session's place in [`Streams`]. Dropped with its stream, which drops
+/// the session's inbox and so ends the session.
+#[derive(Debug)]
+struct Registration {
+    streams: Streams,
+    token: String,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.streams.lock().remove(&self.token);
+    }
+}
+
+/// 128 random bits, in hex.
+fn token() -> Option<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(
+        bytes
+            .iter()
+            .fold(String::with_capacity(32), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            }),
+    )
+}
+
+/// `GET {base}/events`: starts a session and streams it.
+pub async fn stream(State(state): State<Arc<AppState>>, Browser(connection): Browser) -> Response {
+    let terminals = state.terminals();
+    let Session { inbox, outbox } = start(&state, connection);
+    let Some(registration) = terminals.streams().insert(inbox) else {
+        return problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "no-randomness",
+            "The system couldn't supply random bytes for a session token",
+        );
+    };
+    tracing::info!("event stream opened");
+
+    let opening = [
+        Event::default().comment(" ".repeat(PADDING)),
+        Event::default().event("session").data(&registration.token),
+    ];
+    let events = stream::iter(opening)
+        .chain(stream::unfold(
+            (outbox, registration),
+            |(mut outbox, registration)| async move {
+                let outgoing = outbox.recv().await?;
+                Some((event(outgoing), (outbox, registration)))
+            },
+        ))
+        .map(Ok::<_, Infallible>)
+        .take_until(terminals.shutdown().wait());
+    sse(events, terminals.ping_interval())
+}
+
+/// The stream as a response that no proxy buffers or rewrites.
+fn sse(
+    events: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
+    keepalive: std::time::Duration,
+) -> Response {
+    let headers = [
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-transform"),
+        ),
+        (
+            http::HeaderName::from_static("x-accel-buffering"),
+            HeaderValue::from_static("no"),
+        ),
+    ];
+    let sse = Sse::new(events).keep_alive(KeepAlive::new().interval(keepalive));
+    (headers, sse).into_response()
+}
+
+/// What a session sends, as an event. Event data can't be empty, or the
+/// browser drops the event, so control events carry their JSON.
+fn event(outgoing: Outgoing) -> Event {
+    let control =
+        |control: ServerControl| Event::default().event(control.name()).data(control.json());
+    match outgoing {
+        Outgoing::Data(text) => Event::default()
+            .event("data")
+            .data(serde_json::Value::String(text).to_string()),
+        Outgoing::Login => control(ServerControl::Login),
+        Outgoing::Logout => control(ServerControl::Logout),
+    }
+}
+
+/// `POST {base}/input`: terminal bytes for a session.
+pub async fn input(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    post(&state, &headers, ClientEvent::input(body.into()))
+}
+
+/// `POST {base}/control`: a JSON control message for a session.
+pub async fn control(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    post(&state, &headers, ClientEvent::control(&body))
+}
+
+fn post(state: &AppState, headers: &HeaderMap, event: Option<ClientEvent>) -> Response {
+    let inbox = headers
+        .get(SESSION_HEADER)
+        .and_then(|token| token.to_str().ok())
+        .and_then(|token| state.terminals().streams().get(token));
+    let Some(inbox) = inbox else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "session-not-found",
+            "No open session has this token: open a new event stream",
+        );
+    };
+    match deliver(&inbox, event) {
+        Delivery::Queued => StatusCode::NO_CONTENT.into_response(),
+        Delivery::Invalid => problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-message",
+            "The body isn't a message the terminal accepts",
+        ),
+        Delivery::Busy => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session-busy",
+            "The session is behind: send again shortly",
+        ),
+        Delivery::Ended => problem(
+            StatusCode::NOT_FOUND,
+            "session-not-found",
+            "The session is over: open a new event stream",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_128_bits_of_hex() {
+        let (a, b) = (token().unwrap(), token().unwrap());
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_registration_leaves_with_its_stream() {
+        let streams = Streams::default();
+        let (tx, _rx) = mpsc::channel(1);
+        let registration = streams.insert(tx).unwrap();
+        assert!(streams.get(&registration.token).is_some());
+        drop(registration);
+        assert!(streams.is_empty());
+    }
+}

@@ -42,11 +42,13 @@ run         = "pnpm exec mocha ${usage_args:-}"
 alias       = "t"
 
 [tasks.lint]
-description = "Lint TypeScript with ESLint"
+description = "Lint everything: TypeScript with ESLint, Rust with clippy"
+depends     = ["//crates/server:lint"]
 run         = "pnpm exec eslint src"
 
 [tasks."lint:fix"]
-description = "Fix ESLint issues"
+description = "Fix ESLint and clippy issues"
+depends     = ["//crates/server:lint:fix"]
 run         = "pnpm exec eslint --fix src"
 
 [tasks."lint:commits"]
@@ -58,12 +60,14 @@ arg "<to>" help="The last commit to check"
 run         = 'pnpm exec commitlint --from "$usage_from" --to "$usage_to" --verbose'
 
 [tasks.format]
-description = "Format Markdown, JSON, SCSS and TOML"
+description = "Format everything: Markdown, JSON, SCSS, TOML and Rust"
+depends     = ["//crates/server:format"]
 run         = ["pnpm exec prettier --write .", "tombi format"]
 alias       = "f"
 
 [tasks."format:check"]
-description = "Check Markdown, JSON, SCSS and TOML formatting"
+description = "Check formatting of Markdown, JSON, SCSS, TOML and Rust"
+depends     = ["//crates/server:format:check"]
 run         = ["pnpm exec prettier --check .", "tombi format --check"]
 
 [tasks.dev]
@@ -112,7 +116,7 @@ run         = "zizmor --no-progress .github"
 
 [tasks.check]
 description = "Run every project's checks (format, lint, test, audit, actions)"
-depends     = ["//...:format:check", "//...:lint", "//...:test", "//crates/server:audit", "check:actions"]
+depends     = ["format:check", "lint", "//...:test", "//crates/server:audit", "check:actions"]
 
 [tasks.hooks]
 description = "Install the prek git hooks"

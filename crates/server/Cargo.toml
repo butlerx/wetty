@@ -18,9 +18,11 @@ name       = "wetty_server"
 
 [dependencies]
 askama                      = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
-axum                        = { version = "0.8.9", features = ["macros"] }
+axum                        = { version = "0.8.9", features = ["macros", "ws"] }
 axum-server                 = { version = "0.7", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
+futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom                   = "0.3"
 http                        = "1"
 libc                        = "0.2"
 metrics                     = "0.24.6"
@@ -29,7 +31,6 @@ portable-pty                = "0.8"
 rustls                      = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde                       = { version = "1", features = ["derive"] }
 serde_json                  = "1"
-socketioxide                = { version = "0.15", features = ["tracing"] }
 thiserror                   = "2"
 tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower                       = "0.5"
@@ -45,8 +46,8 @@ napi        = { version = "2", default-features = false, features = ["async", "n
 napi-derive = { version = "2", optional = true }
 
 [dev-dependencies]
-futures-util      = "0.3"
 http-body-util    = "0.1"
+reqwest           = { version = "0.13", default-features = false, features = ["stream"] }
 tokio             = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.29"
 

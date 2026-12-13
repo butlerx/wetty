@@ -1,4 +1,4 @@
-//! Refusing Socket.IO requests from origins that may not open a terminal.
+//! Refusing terminal requests from origins that may not open a terminal.
 
 use std::sync::Arc;
 
@@ -8,34 +8,39 @@ use axum::response::Response;
 use http::StatusCode;
 use http::header::{HOST, ORIGIN};
 
-use crate::config::OriginPolicy;
 use crate::config::server::OriginRefusal;
+use crate::config::{BasePath, OriginPolicy};
 use crate::routes::problem::problem;
+use crate::routes::terminals;
 use crate::state::AppState;
 
 const SEC_FETCH_SITE: &str = "sec-fetch-site";
 
-/// The origin policy, and the path it guards.
+/// The origin policy, and the terminal paths it guards.
 #[derive(Debug, Clone)]
 pub struct OriginGuard {
     policy: OriginPolicy,
-    /// `{base}/socket.io`: polling and WebSocket requests both start with it.
-    path: String,
+    /// Every path a terminal is opened or driven through, under the base.
+    paths: Vec<String>,
 }
 
 impl OriginGuard {
     #[must_use]
-    pub fn new(policy: OriginPolicy, path: String) -> Self {
-        Self { policy, path }
+    pub fn new(policy: OriginPolicy, base: &BasePath) -> Self {
+        let paths = terminals::PATHS
+            .iter()
+            .map(|path| base.join(path))
+            .collect();
+        Self { policy, paths }
     }
 
     fn guards(&self, path: &str) -> bool {
-        path.strip_prefix(self.path.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        let path = path.strip_suffix('/').unwrap_or(path);
+        self.paths.iter().any(|guarded| guarded == path)
     }
 }
 
-/// Lets a Socket.IO request through only from an allowed origin.
+/// Lets a terminal request through only from an allowed origin.
 pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let guard = state.origin_guard();
     if !guard.guards(request.uri().path()) {
@@ -61,7 +66,7 @@ pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: N
             tracing::info!(
                 origin = header(ORIGIN.as_str()),
                 ?refusal,
-                "refused Socket.IO request"
+                "refused terminal request"
             );
             problem(StatusCode::FORBIDDEN, "origin-not-allowed", detail)
         }
@@ -74,14 +79,20 @@ mod tests {
     use crate::config::server::MissingOrigin;
 
     #[test]
-    fn only_the_socket_io_path_is_guarded() {
+    fn only_the_terminal_paths_are_guarded() {
         let policy =
             OriginPolicy::new(["http://localhost"], MissingOrigin::SameOriginOnly).expect("valid");
-        let guard = OriginGuard::new(policy, "/wetty/socket.io".into());
-        assert!(guard.guards("/wetty/socket.io"));
-        assert!(guard.guards("/wetty/socket.io/"));
-        assert!(!guard.guards("/wetty/socket.iox"));
-        assert!(!guard.guards("/wetty"));
-        assert!(!guard.guards("/socket.io/"));
+        let guard = OriginGuard::new(policy, &BasePath::parse("/wetty"));
+        for path in [
+            "/wetty/ws",
+            "/wetty/events",
+            "/wetty/input",
+            "/wetty/control/",
+        ] {
+            assert!(guard.guards(path), "{path}");
+        }
+        for path in ["/wetty", "/wetty/wsx", "/ws", "/wetty/client/wetty.js"] {
+            assert!(!guard.guards(path), "{path}");
+        }
     }
 }

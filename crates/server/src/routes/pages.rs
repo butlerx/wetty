@@ -9,7 +9,7 @@ use axum::response::Html;
 use axum::routing::get;
 use bytes::Bytes;
 
-use crate::config::{AssetMode, BasePath};
+use crate::config::{AssetMode, BasePath, Transport};
 use crate::state::AppState;
 
 /// `templates/index.html`, checked against these fields at compile time. Askama HTML-escapes
@@ -19,6 +19,7 @@ use crate::state::AppState;
 struct IndexTemplate<'a> {
     base: &'a str,
     title: &'a str,
+    transport: &'static str,
     scripts: &'static [&'static str],
 }
 
@@ -33,7 +34,7 @@ impl Page {
     ///
     /// Never in practice: the template only formats strings, which can't fail.
     #[must_use]
-    pub fn new(base: &BasePath, title: &str, assets: AssetMode) -> Self {
+    pub fn new(base: &BasePath, title: &str, transport: Transport, assets: AssetMode) -> Self {
         let scripts: &[&str] = match assets {
             AssetMode::Production => &["wetty.js"],
             AssetMode::Development => &["dev.js", "wetty.js"],
@@ -41,6 +42,7 @@ impl Page {
         let template = IndexTemplate {
             base: base.as_str(),
             title,
+            transport: transport.as_str(),
             scripts,
         };
         #[expect(
@@ -74,7 +76,12 @@ mod tests {
 
     #[test]
     fn assets_are_under_the_base_path() {
-        let page = Page::new(&BasePath::parse("/wetty/"), "WeTTY", AssetMode::Production);
+        let page = Page::new(
+            &BasePath::parse("/wetty/"),
+            "WeTTY",
+            Transport::Auto,
+            AssetMode::Production,
+        );
         assert!(html(&page).contains(r#"href="/wetty/client/wetty.css""#));
         assert!(html(&page).contains(r#"src="/wetty/client/wetty.js""#));
         assert!(!html(&page).contains("dev.js"));
@@ -82,19 +89,34 @@ mod tests {
 
     #[test]
     fn the_root_base_has_no_prefix() {
-        let page = Page::new(&BasePath::parse("/"), "WeTTY", AssetMode::Production);
+        let page = Page::new(
+            &BasePath::parse("/"),
+            "WeTTY",
+            Transport::Auto,
+            AssetMode::Production,
+        );
         assert!(html(&page).contains(r#"href="/client/favicon.svg""#));
     }
 
     #[test]
     fn the_base_path_is_escaped() {
-        let page = Page::new(&BasePath::parse("/a\"b/"), "WeTTY", AssetMode::Production);
+        let page = Page::new(
+            &BasePath::parse("/a\"b/"),
+            "WeTTY",
+            Transport::Auto,
+            AssetMode::Production,
+        );
         assert!(!html(&page).contains(r#"/a"b/"#));
     }
 
     #[test]
     fn development_loads_dev_js_first() {
-        let page = Page::new(&BasePath::parse("/"), "WeTTY", AssetMode::Development);
+        let page = Page::new(
+            &BasePath::parse("/"),
+            "WeTTY",
+            Transport::Auto,
+            AssetMode::Development,
+        );
         let html = html(&page);
         let dev = html.find("dev.js").expect("dev.js");
         assert!(dev < html.find("wetty.js").expect("wetty.js"));
@@ -105,8 +127,20 @@ mod tests {
         let page = Page::new(
             &BasePath::parse("/"),
             "<script>alert(1)</script>",
+            Transport::Auto,
             AssetMode::Production,
         );
         assert!(html(&page).contains("<title>&#60;script&#62;alert(1)&#60;/script&#62;</title>"));
+    }
+
+    #[test]
+    fn the_page_names_the_transport() {
+        let page = Page::new(
+            &BasePath::parse("/"),
+            "WeTTY",
+            Transport::EventStream,
+            AssetMode::Production,
+        );
+        assert!(html(&page).contains(r#"<body data-transport="sse">"#));
     }
 }

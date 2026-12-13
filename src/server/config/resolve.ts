@@ -124,6 +124,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       allowIframe: opts['allow-iframe'],
       pingInterval: opts['ping-interval'],
       pingTimeout: opts['ping-timeout'],
+      transport: opts.transport,
       allowedOrigins: opts['allowed-origin'],
       allowMissingOrigin: opts['allow-missing-origin'],
     } as Record<string, confValue>) as Server,

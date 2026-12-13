@@ -15,6 +15,7 @@ use std::time::Duration;
 use wetty_server::config::server::MissingOrigin;
 use wetty_server::config::{
     AssetMode, BasePath, CommandConfig, Framing, Listen, OriginPolicy, ServerConfig, SshConfig,
+    Transport,
 };
 
 pub const ORIGIN: &str = "http://localhost:3000";
@@ -47,6 +48,7 @@ pub fn server_config(base: &str) -> ServerConfig {
         framing: Framing::SameOrigin,
         ping_interval: ServerConfig::DEFAULT_PING_INTERVAL,
         ping_timeout: ServerConfig::DEFAULT_PING_TIMEOUT,
+        transport: Transport::Auto,
         origins: OriginPolicy::new([ORIGIN], MissingOrigin::SameOriginOnly).expect("valid origins"),
         tls: None,
         build_dir: build_dir(),

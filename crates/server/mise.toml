@@ -29,7 +29,7 @@ run         = "cargo fmt --all --check"
 
 [tasks.audit]
 description = "Audit Rust dependencies for known vulnerabilities"
-run         = "cargo audit"
+run         = "cargo audit --file {{config_root}}/../../Cargo.lock"
 
 [tasks."check:msrv"]
 description = "Check the server builds on its minimum supported Rust version"

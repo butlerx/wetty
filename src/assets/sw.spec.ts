@@ -141,7 +141,7 @@ describe('service worker cache boundary', () => {
     expect(harness.cache.put.called).to.equal(false);
   });
 
-  it('does not intercept Socket.IO or query-bearing requests', () => {
+  it('does not intercept terminal or query-bearing requests', () => {
     const harness = createWorkerHarness();
     const respondWith = sinon.spy();
     const waitUntil = sinon.spy();
@@ -149,7 +149,7 @@ describe('service worker cache boundary', () => {
     if (fetchListener === undefined) throw new Error('Missing fetch listener');
 
     for (const request of [
-      new Request('https://wetty.example/wetty/socket.io/?EIO=4'),
+      new Request('https://wetty.example/wetty/events'),
       new Request('https://wetty.example/wetty/client/wetty.js?v=1'),
       new Request('https://wetty.example/wetty/metrics'),
     ]) {

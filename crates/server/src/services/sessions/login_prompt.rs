@@ -3,7 +3,7 @@
 use tokio::sync::mpsc;
 
 use super::{Client, Incoming};
-use crate::models::{ClientEvent, SessionEnd, TerminalInput};
+use crate::models::{ClientEvent, SessionEnd};
 
 /// The longest username accepted, in characters.
 const MAX_USERNAME: usize = 256;
@@ -24,8 +24,10 @@ pub async fn ask<C: Client>(
     loop {
         let text = match inbox.recv().await {
             None | Some(Incoming::Disconnected) => return Err(SessionEnd::SocketDisconnect),
-            Some(Incoming::Event(ClientEvent::Input(TerminalInput::Text(text)))) => text,
-            // Binary input (mouse reports), resizes and commits mean nothing here.
+            Some(Incoming::Event(ClientEvent::Input(bytes))) => {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            // Resizes and commits mean nothing here.
             Some(Incoming::Event(_)) => continue,
         };
         // Arrow and function keys: escape sequences, not part of a name.
@@ -89,11 +91,9 @@ mod tests {
     async fn type_keys(keys: &[&str]) -> (Result<String, SessionEnd>, String) {
         let (tx, mut rx) = mpsc::channel(16);
         for key in keys {
-            tx.send(Incoming::Event(ClientEvent::Input(TerminalInput::Text(
-                (*key).to_owned(),
-            ))))
-            .await
-            .expect("queued");
+            tx.send(Incoming::Event(ClientEvent::Input(key.as_bytes().to_vec())))
+                .await
+                .expect("queued");
         }
         drop(tx);
         let screen = Screen::default();

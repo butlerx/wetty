@@ -13,7 +13,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use http::StatusCode;
-use socketioxide::SocketIo;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -28,14 +27,13 @@ use crate::state::AppState;
 
 /// Pages and assets take no body.
 const BODY_LIMIT: usize = 16 * 1024;
-/// Every page request finishes within this. Socket.IO is outside it.
+/// Every page request finishes within this. Terminals are outside it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Builds the app: pages, assets and metrics, with Socket.IO in front of them.
-pub fn router(state: AppState, server: &ServerConfig) -> (Router, SocketIo) {
+/// Builds the app: pages, assets and metrics, beside the terminal routes.
+pub fn router(state: AppState, server: &ServerConfig) -> Router {
     let state = Arc::new(state);
-    let (socket_layer, io) = terminals::layer(Arc::clone(&state), server);
-    let app = Router::new()
+    let pages = Router::new()
         .merge(pages::routes(&server.base))
         .merge(assets::routes(&server.base, &server.build_dir))
         .merge(metrics::routes(&server.base))
@@ -51,11 +49,13 @@ pub fn router(state: AppState, server: &ServerConfig) -> (Router, SocketIo) {
             REQUEST_TIMEOUT,
         ))
         .layer(CatchPanicLayer::custom(problem::panicked))
-        .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
-        // Socket.IO answers its own path before the page stack above, so long
-        // polls and WebSockets aren't cut off by its timeout.
-        .layer(socket_layer)
-        // Before Socket.IO: a browser on another site never reaches a terminal.
+        .layer(RequestBodyLimitLayer::new(BODY_LIMIT));
+    Router::new()
+        // Beside the page stack, not in it: its timeout would cut sessions
+        // off, and its compression would hold back the event stream.
+        .merge(terminals::routes(&server.base))
+        .merge(pages)
+        // A browser on another site never reaches a terminal.
         .layer(from_fn_with_state(
             Arc::clone(&state),
             middleware::origin_guard::check,
@@ -63,8 +63,7 @@ pub fn router(state: AppState, server: &ServerConfig) -> (Router, SocketIo) {
         // Outermost last: the span covers the metrics and every response.
         .layer(HttpMetricsLayer::default())
         .layer(OtelTraceLayer::<PropagatingSpanDecorator, ProbeFilter>::default())
-        .with_state(state);
-    (app, io)
+        .with_state(state)
 }
 
 /// A bound listener, ready to serve.
@@ -88,26 +87,17 @@ impl Listener {
     }
 }
 
-/// Serves `app` until `shutdown`, then closes the Socket.IO connections and
-/// waits up to `drain` for the rest.
+/// Serves `app` until `shutdown`, then waits up to `drain` for open
+/// connections. Terminals close themselves on the same signal.
 ///
 /// # Errors
 /// [`Error::Serve`] when the listener fails.
 pub async fn serve(
     listener: Listener,
     app: Router,
-    io: SocketIo,
     shutdown: Shutdown,
     drain: Duration,
 ) -> Result<(), Error> {
-    tokio::spawn({
-        let shutdown = shutdown.clone();
-        async move {
-            shutdown.wait().await;
-            // WebSockets never finish on their own: end the sessions so the drain can.
-            io.close().await;
-        }
-    });
     let serving = async {
         match listener {
             Listener::Tcp(listener) => {

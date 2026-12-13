@@ -89,15 +89,28 @@ use the `--allow-remote-hosts` flag.
 By default WeTTY does not allow the `command` and `path` URL parameters to specify the command and working directory on
 the SSH host. To enable this, use the `--allow-remote-command` flag.
 
-## Socket.IO Ping Interval / Timeout
+## Transport
 
-WeTTY's browser terminal rides on a Socket.IO connection, kept alive with a heartbeat: the server pings the client every
-`--ping-interval` milliseconds (default `3000`) and expects a pong back within `--ping-timeout` milliseconds (default
-`7000`), or it closes the transport (shown to the user as a "transport close" error requiring reconnect).
+The browser reaches its terminal over a WebSocket at `${base}/ws`. Some corporate proxies block WebSockets, so by
+default (`--transport auto`) the browser gives the WebSocket 3 seconds to open, then falls back to server-sent events: a
+stream at `${base}/events` for output, and POSTs to `${base}/input` and `${base}/control` for keystrokes and resizes.
 
-These defaults are tight compared to Socket.IO's own defaults (25000/20000). On a high-latency or lossy network path, a
-single delayed pong can exceed the 7 second timeout and force a reconnect even though the underlying connection is
-otherwise healthy. If you see frequent "transport close" errors, try raising both, e.g.
+- `--transport websocket` uses only the WebSocket.
+- `--transport sse` skips the WebSocket and always uses the event stream.
+
+Also accepts the `TRANSPORT` environment variable, or `server.transport` in the config file.
+
+A proxy in front of WeTTY should pass WebSocket upgrades on `${base}/ws`, and not buffer `${base}/events`. WeTTY sends
+`X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform` on the stream, which nginx and most CDNs honour.
+
+## Ping Interval / Timeout
+
+A WebSocket is kept alive with a heartbeat: the server pings the client every `--ping-interval` milliseconds (default
+`3000`) and drops it if nothing comes back within `--ping-timeout` milliseconds (default `7000`) after that. The event
+stream sends a keepalive comment every `--ping-interval` milliseconds.
+
+On a high-latency or lossy network path, a single delayed pong can exceed the 7 second timeout and force a reconnect
+even though the connection is otherwise healthy. If you see frequent disconnects, try raising both, e.g.
 `--ping-interval 25000 --ping-timeout 20000`.
 
 Both flags also accept the `PINGINTERVAL` and `PINGTIMEOUT` environment variables.

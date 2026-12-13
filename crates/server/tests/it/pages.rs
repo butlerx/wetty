@@ -5,8 +5,10 @@ use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 use wetty_server::middleware::{OriginGuard, SecurityHeaders};
+use wetty_server::routes::terminals::Terminals;
 use wetty_server::routes::{self, pages::Page};
 use wetty_server::services::sessions::SessionService;
+use wetty_server::shutdown::Shutdown;
 use wetty_server::state::AppState;
 
 use crate::{command_config, server_config};
@@ -15,12 +17,13 @@ fn app(base: &str) -> axum::Router {
     let server = server_config(base);
     let state = AppState::new(
         SessionService::new(command_config(None), false),
-        Page::new(&server.base, &server.title, server.assets),
-        OriginGuard::new(server.origins.clone(), server.base.join("/socket.io")),
+        Page::new(&server.base, &server.title, server.transport, server.assets),
+        OriginGuard::new(server.origins.clone(), &server.base),
         SecurityHeaders::new(server.framing, false),
         wetty_server::metrics::install().expect("metrics recorder"),
+        Terminals::new(server.ping_interval, server.ping_timeout, Shutdown::new().1),
     );
-    routes::router(state, &server).0
+    routes::router(state, &server)
 }
 
 async fn get(app: axum::Router, path: &str) -> http::Response<Body> {

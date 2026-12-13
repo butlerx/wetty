@@ -177,7 +177,7 @@ async fn relay<C: Client>(
             incoming = inbox.recv() => match incoming {
                 None | Some(Incoming::Disconnected) => return SessionEnd::SocketDisconnect,
                 Some(Incoming::Event(ClientEvent::Input(input))) => {
-                    if terminal.write(input.into_bytes()).is_err() {
+                    if terminal.write(input).is_err() {
                         tracing::warn!(pid = terminal.pid(), "terminal input dropped: the process isn't reading it");
                     }
                 }
@@ -212,7 +212,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::models::{Dimensions, TerminalInput};
+    use crate::models::Dimensions;
 
     #[derive(Default)]
     struct Recorder {
@@ -243,7 +243,7 @@ mod tests {
     }
 
     fn input(text: &str) -> Incoming {
-        Incoming::Event(ClientEvent::Input(TerminalInput::Text(text.into())))
+        Incoming::Event(ClientEvent::Input(text.as_bytes().to_vec()))
     }
 
     #[tokio::test]

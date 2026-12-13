@@ -15,6 +15,7 @@
     allowIframe: false,
     pingInterval: 3000,
     pingTimeout: 7000,
+    transport: 'auto',
     allowedOrigins: ['http://localhost:3000'],
   },
   forceSSH: false,

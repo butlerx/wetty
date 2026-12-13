@@ -31,6 +31,7 @@ export interface NativeServerOptions {
   allowIframe: boolean;
   pingInterval?: number;
   pingTimeout?: number;
+  transport?: string;
   allowedOrigins: string[];
   allowMissingOrigin: boolean;
 }

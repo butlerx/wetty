@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-/// Fires once. Clones all see it, so the listener and the Socket.IO
-/// connections stop together.
+/// Fires once. Clones all see it, so the listener and the terminals stop
+/// together.
 #[derive(Debug, Clone)]
 pub struct Shutdown(watch::Receiver<bool>);
 

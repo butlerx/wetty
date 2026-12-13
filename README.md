@@ -15,7 +15,8 @@
 
 Terminal over HTTP and https. WeTTY is an alternative to ajaxterm and anyterm but much better than them because WeTTY
 uses xterm.js which is a full fledged implementation of terminal emulation written entirely in JavaScript. WeTTY uses
-websockets rather than Ajax and hence better response time.
+WebSockets rather than Ajax and hence better response time, and falls back to server-sent events behind proxies that
+block WebSockets.
 
 ## Prerequisites
 
@@ -69,14 +70,17 @@ Options:
   --allow-remote-command  Allow wetty to use the command and path
                           params in a url as command and working
                           directory on ssh host                         [boolean]
-  --ping-interval         Milliseconds between Socket.IO heartbeat
-                          pings sent to the client                       [number]
-  --ping-timeout          Milliseconds to wait for a Socket.IO
-                          heartbeat pong before considering the
-                          connection dead                                [number]
+  --ping-interval         Milliseconds between heartbeat pings sent to
+                          the client                                     [number]
+  --ping-timeout          Milliseconds to wait for a heartbeat pong
+                          before considering the connection dead         [number]
+  --transport             How the browser reaches its terminal: auto
+                          tries a WebSocket, then falls back to
+                          server-sent events
+                                [string] [choices: "auto", "websocket", "sse"]
   --allowed-origin        Required trusted browser origin allowed to
-                          connect to Socket.IO. Repeat for multiple
-                          origins; also accepts ALLOWEDORIGINS            [array]
+                          open a terminal. Repeat for multiple origins;
+                          also accepts ALLOWEDORIGINS                     [array]
   --log-level             set log level of wetty server                  [string]
 ```
 

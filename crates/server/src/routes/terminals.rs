@@ -1,124 +1,232 @@
-//! Socket.IO at `{base}/socket.io`: each connection is a terminal session.
+//! Terminal sessions, over a WebSocket or, where a proxy blocks those, an
+//! event stream with POSTs:
+//!
+//! - `GET {base}/ws`: a WebSocket ([`websocket`]).
+//! - `GET {base}/events`, `POST {base}/input`, `POST {base}/control`: the
+//!   fallback ([`events`]).
+//!
+//! Both feed the same [`SessionService`](crate::services::sessions::SessionService):
+//! a transport turns what the browser sends into [`Incoming`] messages, and
+//! what the session sends ([`Outgoing`]) into frames or events.
+
+pub mod events;
+pub mod websocket;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::ConnectInfo;
-use serde_json::Value;
-use socketioxide::SocketIo;
-use socketioxide::extract::{Data, SocketRef};
-use socketioxide::layer::SocketIoLayer;
+use axum::Router;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::routing::{get, post};
+use http::request::Parts;
 use tokio::sync::mpsc;
+use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::config::ServerConfig;
-use crate::models::protocol::events;
-use crate::models::{ClientEvent, Commit, Dimensions, TerminalInput};
+use crate::config::BasePath;
+use crate::models::ClientEvent;
+use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
 use crate::services::commands::Connection;
 use crate::services::sessions::{Client, Gone, Incoming};
+use crate::shutdown::Shutdown;
 use crate::state::AppState;
 
-/// Socket.IO's own default packet ceiling, so large pastes keep working.
-const MAX_PAYLOAD: u64 = 1_000_000;
-/// Events waiting for a session. Past this a busy session drops events.
+/// Messages waiting for a session. Past this a busy session drops them.
 const INBOX: usize = 256;
 
-/// The Socket.IO layer, and the handle that closes its connections.
-pub fn layer(state: Arc<AppState>, server: &ServerConfig) -> (SocketIoLayer, SocketIo) {
-    let (layer, io) = SocketIo::builder()
-        .req_path(server.base.join("/socket.io"))
-        .ping_interval(server.ping_interval)
-        .ping_timeout(server.ping_timeout)
-        .max_payload(MAX_PAYLOAD)
-        .build_layer();
-    io.ns("/", move |socket: SocketRef| connect(socket, &state));
-    (layer, io)
+/// The paths a browser opens a terminal through, under the base path. The
+/// origin guard covers every one.
+pub const PATHS: [&str; 4] = ["/ws", "/events", "/input", "/control"];
+
+/// The terminal routes. They stay outside the page stack's timeout and
+/// compression: a session lasts as long as the user wants, and a compressed
+/// event stream would sit in the compressor's buffer.
+pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
+    Router::new()
+        .route(&base.join("/ws"), get(websocket::upgrade))
+        .route(&base.join("/events"), get(events::stream))
+        .route(&base.join("/input"), post(events::input))
+        .route(&base.join("/control"), post(events::control))
+        // A paste, plus room for the request around it.
+        .layer(RequestBodyLimitLayer::new(MAX_TERMINAL_INPUT_BYTES + 1024))
 }
 
-/// Starts a session for a new connection, and routes its events to it.
-fn connect(socket: SocketRef, state: &Arc<AppState>) {
-    tracing::info!(socket = %socket.id, "connection accepted");
-    let connection = connection(&socket);
-    let (inbox, events) = mpsc::channel(INBOX);
+/// What both transports share: the heartbeat, the shutdown signal that
+/// closes every terminal, and the sessions open over event streams.
+#[derive(Debug, Clone)]
+pub struct Terminals {
+    ping_interval: Duration,
+    ping_timeout: Duration,
+    shutdown: Shutdown,
+    streams: events::Streams,
+}
 
-    on_event(&socket, events::INPUT, &inbox, |args| {
-        TerminalInput::parse(args).map(ClientEvent::Input)
-    });
-    on_event(&socket, events::RESIZE, &inbox, |args| {
-        Dimensions::parse(args).map(ClientEvent::Resize)
-    });
-    on_event(&socket, events::COMMIT, &inbox, |args| {
-        Commit::parse(args).map(ClientEvent::Commit)
-    });
-    socket.on_disconnect({
-        let inbox = inbox.clone();
-        move || async move {
-            let _ = inbox.send(Incoming::Disconnected).await;
+impl Terminals {
+    #[must_use]
+    pub fn new(ping_interval: Duration, ping_timeout: Duration, shutdown: Shutdown) -> Self {
+        Self {
+            ping_interval,
+            ping_timeout,
+            shutdown,
+            streams: events::Streams::default(),
         }
-    });
+    }
 
-    let sessions = state.sessions().clone();
-    tokio::spawn(async move { sessions.run(SocketClient(socket), connection, events).await });
-}
+    /// How often a WebSocket is pinged, and an event stream sends a keepalive.
+    #[must_use]
+    pub fn ping_interval(&self) -> Duration {
+        self.ping_interval
+    }
 
-/// Parses `event`'s arguments with `parse` and queues the result; drops what doesn't parse.
-fn on_event(
-    socket: &SocketRef,
-    event: &'static str,
-    inbox: &mpsc::Sender<Incoming>,
-    parse: fn(Vec<Value>) -> Option<ClientEvent>,
-) {
-    let inbox = inbox.clone();
-    socket.on(event, move |Data::<Value>(payload)| {
-        let args = match payload {
-            Value::Array(args) => args,
-            arg => vec![arg],
-        };
-        let Some(parsed) = parse(args) else {
-            tracing::debug!(event, "ignoring invalid event");
-            return;
-        };
-        if inbox.try_send(Incoming::Event(parsed)).is_err() {
-            tracing::warn!(event, "session busy; dropping event");
-        }
-    });
-}
+    /// How long past a ping a silent WebSocket is kept.
+    #[must_use]
+    pub fn ping_timeout(&self) -> Duration {
+        self.ping_timeout
+    }
 
-/// What the handshake says about the browser.
-fn connection(socket: &SocketRef) -> Connection {
-    let parts = socket.req_parts();
-    let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-    };
-    Connection {
-        referer: header("referer"),
-        remote_user: header("remote-user"),
-        remote_address: parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|info| info.0.ip()),
+    #[must_use]
+    pub fn shutdown(&self) -> Shutdown {
+        self.shutdown.clone()
+    }
+
+    #[must_use]
+    pub fn streams(&self) -> &events::Streams {
+        &self.streams
     }
 }
 
-/// A session's browser, over Socket.IO.
-struct SocketClient(SocketRef);
+/// What a session sends its browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outgoing {
+    Data(String),
+    Login,
+    Logout,
+}
 
-impl Client for SocketClient {
+/// The [`Client`] both transports hand a session: it queues what the session
+/// sends for the transport to deliver. Flow control already bounds the
+/// output in flight, so the queue needs no bound of its own.
+#[derive(Debug)]
+struct Outbox(mpsc::UnboundedSender<Outgoing>);
+
+impl Client for Outbox {
     fn data(&self, text: &str) -> Result<(), Gone> {
         if text.is_empty() {
             return Ok(());
         }
-        self.0.emit(events::DATA, text).map_err(|_| Gone)
+        self.0
+            .send(Outgoing::Data(text.to_owned()))
+            .map_err(|_| Gone)
     }
 
     fn login(&self) -> Result<(), Gone> {
-        self.0.emit(events::LOGIN, &()).map_err(|_| Gone)
+        self.0.send(Outgoing::Login).map_err(|_| Gone)
     }
 
     fn logout(&self) {
-        let _ = self.0.emit(events::LOGOUT, &());
+        let _ = self.0.send(Outgoing::Logout);
+    }
+}
+
+/// A started session: where to send the browser's messages, and what the
+/// session sends back.
+struct Session {
+    inbox: mpsc::Sender<Incoming>,
+    outbox: mpsc::UnboundedReceiver<Outgoing>,
+}
+
+/// Starts a session for `connection` in the background.
+fn start(state: &AppState, connection: Connection) -> Session {
+    let (inbox, events) = mpsc::channel(INBOX);
+    let (outbox, outgoing) = mpsc::unbounded_channel();
+    let sessions = state.sessions().clone();
+    tokio::spawn(async move { sessions.run(Outbox(outbox), connection, events).await });
+    Session {
+        inbox,
+        outbox: outgoing,
+    }
+}
+
+/// Queues `event` for a session, or says why it couldn't.
+fn deliver(inbox: &mpsc::Sender<Incoming>, event: Option<ClientEvent>) -> Delivery {
+    let Some(event) = event else {
+        return Delivery::Invalid;
+    };
+    match inbox.try_send(Incoming::Event(event)) {
+        Ok(()) => Delivery::Queued,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            tracing::warn!("session busy; dropping a message");
+            Delivery::Busy
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => Delivery::Ended,
+    }
+}
+
+/// What became of a browser's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Queued,
+    /// Malformed or out of range: dropped.
+    Invalid,
+    /// The session's inbox is full: dropped.
+    Busy,
+    /// The session is over.
+    Ended,
+}
+
+/// What the request says about the browser, for the session's command.
+#[derive(Debug, Clone)]
+pub struct Browser(Connection);
+
+impl<S: Send + Sync> FromRequestParts<S> for Browser {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let header = |name: &str| {
+            parts
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let connection = Connection {
+            referer: header("referer"),
+            remote_user: header("remote-user"),
+            remote_address: parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip()),
+        };
+        std::future::ready(Ok(Self(connection)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_outbox_reports_a_gone_browser() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let outbox = Outbox(tx);
+        outbox.data("hi").unwrap();
+        outbox.data("").unwrap();
+        drop(rx);
+        assert!(outbox.data("lost").is_err());
+        assert!(outbox.login().is_err());
+    }
+
+    #[tokio::test]
+    async fn delivery_says_what_became_of_a_message() {
+        let (tx, rx) = mpsc::channel(1);
+        let input = || ClientEvent::input(b"x".to_vec());
+        assert_eq!(deliver(&tx, None), Delivery::Invalid);
+        assert_eq!(deliver(&tx, input()), Delivery::Queued);
+        assert_eq!(deliver(&tx, input()), Delivery::Busy);
+        drop(rx);
+        assert_eq!(deliver(&tx, input()), Delivery::Ended);
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::models::Origin;
 
-/// HTTP and Socket.IO options.
+/// HTTP and terminal transport options.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub base: BasePath,
@@ -15,6 +15,7 @@ pub struct ServerConfig {
     pub framing: Framing,
     pub ping_interval: Duration,
     pub ping_timeout: Duration,
+    pub transport: Transport,
     pub origins: OriginPolicy,
     pub tls: Option<TlsConfig>,
     /// The compiled client: `<package>/build`.
@@ -25,7 +26,7 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// The default heartbeat interval: Socket.IO's own.
+    /// The default heartbeat interval.
     pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_millis(3000);
     pub const DEFAULT_PING_TIMEOUT: Duration = Duration::from_millis(7000);
 }
@@ -70,6 +71,41 @@ impl BasePath {
 pub enum Listen {
     Tcp { host: String, port: u16 },
     Unix(PathBuf),
+}
+
+/// How the browser reaches its terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// A WebSocket, falling back to the event stream when one won't open.
+    #[default]
+    Auto,
+    /// Only a WebSocket.
+    WebSocket,
+    /// Only the event stream and POSTs, for proxies that block `WebSockets`.
+    EventStream,
+}
+
+impl Transport {
+    /// Parses the `--transport` value: `auto`, `websocket` or `sse`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "websocket" => Some(Self::WebSocket),
+            "sse" => Some(Self::EventStream),
+            _ => None,
+        }
+    }
+
+    /// The `--transport` value, as the page passes it to the client.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::WebSocket => "websocket",
+            Self::EventStream => "sse",
+        }
+    }
 }
 
 /// Whether other sites may embed `WeTTY` in a frame.

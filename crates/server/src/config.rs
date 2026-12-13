@@ -6,7 +6,9 @@
 pub mod server;
 pub mod ssh;
 
-pub use server::{AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig};
+pub use server::{
+    AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
+};
 pub use ssh::{Secret, SshConfig};
 
 /// A configuration the server can't start with.
@@ -24,6 +26,8 @@ pub enum ConfigError {
     TlsOnUnixSocket,
     #[error("{0:?} is not a port number")]
     InvalidPort(f64),
+    #[error("{0:?} is not a transport: use auto, websocket or sse")]
+    InvalidTransport(String),
 }
 
 /// Everything a session needs to decide what command to run.

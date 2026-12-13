@@ -16,10 +16,6 @@ updates:
       fontawesome:
         patterns:
           - '@fortawesome/*'
-      socket-io:
-        patterns:
-          - 'socket.io'
-          - 'socket.io-client'
       types:
         patterns:
           - '@types/*'

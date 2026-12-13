@@ -1,0 +1,302 @@
+/* eslint-disable max-classes-per-file -- fakes for the browser's WebSocket and EventSource */
+import { expect } from 'chai';
+import 'mocha';
+
+import {
+  basePath,
+  BUSY_RETRY_MS,
+  connect,
+  OPEN_TIMEOUT_MS,
+  type Transport,
+  type TransportEnvironment,
+  transportMode,
+} from './transport';
+
+type Handler = (event: unknown) => void;
+
+class FakeTarget {
+  readonly handlers = new Map<string, Handler[]>();
+
+  addEventListener(type: string, handler: Handler): void {
+    this.handlers.set(type, [...(this.handlers.get(type) ?? []), handler]);
+  }
+
+  fire(type: string, event: unknown = {}): void {
+    for (const handler of this.handlers.get(type) ?? []) handler(event);
+  }
+}
+
+class FakeWebSocket extends FakeTarget {
+  static readonly OPEN = 1;
+  static readonly opened: FakeWebSocket[] = [];
+  readyState = 0;
+  binaryType = 'blob';
+  closed = false;
+  readonly sent: unknown[] = [];
+
+  constructor(readonly url: string) {
+    super();
+    FakeWebSocket.opened.push(this);
+  }
+
+  send(data: unknown): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.fire('open');
+  }
+}
+
+class FakeEventSource extends FakeTarget {
+  static readonly opened: FakeEventSource[] = [];
+  closed = false;
+
+  constructor(readonly url: string) {
+    super();
+    FakeEventSource.opened.push(this);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  event(type: string, data = ''): void {
+    this.fire(type, { data });
+  }
+}
+
+/** Runs everything already queued, promises included. */
+const flush = async (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+interface Post {
+  url: string;
+  init: RequestInit;
+  respond(status: number): Promise<void>;
+}
+
+function environment(protocol = 'http:') {
+  FakeWebSocket.opened.length = 0;
+  FakeEventSource.opened.length = 0;
+  const timers: { callback: () => void; ms: number; cleared: boolean }[] = [];
+  const posts: Post[] = [];
+  const env: TransportEnvironment = {
+    location: { protocol, host: 'wetty.example' },
+    WebSocket: FakeWebSocket as unknown as TransportEnvironment['WebSocket'],
+    EventSource: FakeEventSource as unknown as TransportEnvironment['EventSource'],
+    fetch: (url, init) =>
+      new Promise((resolve) => {
+        posts.push({
+          url,
+          init,
+          respond: async (status) => {
+            resolve({ status });
+            await flush();
+          },
+        });
+      }),
+    setTimeout: (callback, ms) => {
+      const timer = { callback, ms, cleared: false };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (handle) => {
+      (handle as { cleared: boolean }).cleared = true;
+    },
+  };
+  const fireTimers = async (ms: number): Promise<void> => {
+    for (const timer of timers.filter((t) => t.ms === ms && !t.cleared)) {
+      timer.cleared = true;
+      timer.callback();
+    }
+    await flush();
+  };
+  return { env, posts, timers, fireTimers };
+}
+
+function record(transport: Transport) {
+  const seen: unknown[][] = [];
+  transport.on('connect', () => seen.push(['connect']));
+  transport.on('data', (data) => seen.push(['data', data]));
+  transport.on('login', () => seen.push(['login']));
+  transport.on('logout', () => seen.push(['logout']));
+  transport.on('disconnect', (reason) => seen.push(['disconnect', reason]));
+  return seen;
+}
+
+const socket = (): FakeWebSocket => FakeWebSocket.opened[FakeWebSocket.opened.length - 1];
+const source = (): FakeEventSource => FakeEventSource.opened[FakeEventSource.opened.length - 1];
+function text(body: BodyInit | null | undefined): string {
+  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
+  return typeof body === 'string' ? body : '';
+}
+
+describe('terminal transport', () => {
+  it('finds the base path and the mode from the page', () => {
+    expect(basePath('/wetty/ssh/bob')).to.equal('/wetty');
+    expect(basePath('/wetty/')).to.equal('/wetty');
+    expect(basePath('/')).to.equal('');
+    expect(transportMode('sse')).to.equal('sse');
+    expect(transportMode('websocket')).to.equal('websocket');
+    expect(transportMode(undefined)).to.equal('auto');
+    expect(transportMode('carrier-pigeon')).to.equal('auto');
+  });
+
+  describe('over a WebSocket', () => {
+    it('connects under the base path, matching the page scheme', () => {
+      const { env } = environment('https:');
+      connect('/wetty', 'websocket', env);
+      expect(socket().url).to.equal('wss://wetty.example/wetty/ws');
+      expect(socket().binaryType).to.equal('arraybuffer');
+    });
+
+    it('sends input as bytes and control as JSON', () => {
+      const { env } = environment();
+      const transport = connect('', 'websocket', env);
+      transport.emit('input', 'early');
+      socket().open();
+      transport.emit('input', 'ls\r');
+      transport.emit('input', '\xff', true);
+      transport.emit('resize', { cols: 80, rows: 24 });
+      transport.emit('commit', 4096);
+
+      const [input, binary, resize, commit] = socket().sent;
+      expect(socket().sent).to.have.length(4);
+      expect([...(input as Uint8Array)]).to.deep.equal([...new TextEncoder().encode('ls\r')]);
+      expect([...(binary as Uint8Array)]).to.deep.equal([0xff]);
+      expect(resize).to.equal('{"type":"resize","cols":80,"rows":24}');
+      expect(commit).to.equal('{"type":"commit","size":4096}');
+    });
+
+    it('decodes output, even when a character spans frames', () => {
+      const { env } = environment();
+      const seen = record(connect('', 'websocket', env));
+      socket().open();
+      const bytes = new TextEncoder().encode('é!');
+      socket().fire('message', { data: bytes.slice(0, 1).buffer });
+      socket().fire('message', { data: bytes.slice(1).buffer });
+      socket().fire('message', { data: '{"type":"login"}' });
+      socket().fire('message', { data: '{"type":"exec"}' });
+      socket().fire('close', { reason: 'session over' });
+      expect(seen).to.deep.equal([
+        ['connect'],
+        ['data', ''],
+        ['data', 'é!'],
+        ['login'],
+        ['disconnect', 'session over'],
+      ]);
+    });
+  });
+
+  describe('over an event stream', () => {
+    it('streams output and control events', () => {
+      const { env } = environment();
+      const seen = record(connect('/wetty', 'sse', env));
+      expect(source().url).to.equal('/wetty/events');
+      source().event('session', 'token');
+      source().event('data', '"hello\\r\\n"');
+      source().event('data', 'not json');
+      source().event('login', '{"type":"login"}');
+      source().event('logout', '{"type":"logout"}');
+      source().fire('error');
+      expect(seen).to.deep.equal([
+        ['connect'],
+        ['data', 'hello\r\n'],
+        ['login'],
+        ['logout'],
+        ['disconnect', 'Connection lost'],
+      ]);
+      expect(source().closed).to.equal(true);
+    });
+
+    it('posts one message at a time, batching input typed meanwhile', async () => {
+      const { env, posts } = environment();
+      const transport = connect('/wetty', 'sse', env);
+      transport.emit('input', 'a');
+      expect(posts).to.have.length(0);
+      source().event('session', 'token');
+      await flush();
+      transport.emit('input', 'b');
+      transport.emit('input', 'c');
+      transport.emit('resize', { cols: 100, rows: 30 });
+      expect(posts).to.have.length(1);
+
+      const [first] = posts;
+      expect(first.url).to.equal('/wetty/input');
+      expect(first.init.headers).to.deep.include({ 'X-WeTTY-Session': 'token' });
+      expect(text(first.init.body)).to.equal('a');
+      await first.respond(204);
+
+      expect(posts).to.have.length(2);
+      expect(text(posts[1]?.init.body)).to.equal('bc');
+      await posts[1]?.respond(204);
+      expect(posts[2]?.url).to.equal('/wetty/control');
+      expect(posts[2]?.init.body).to.equal('{"type":"resize","cols":100,"rows":30}');
+    });
+
+    it('retries when the session is busy and stops when it is gone', async () => {
+      const { env, posts, fireTimers } = environment();
+      const transport = connect('', 'sse', env);
+      const seen = record(transport);
+      source().event('session', 'token');
+      transport.emit('input', 'x');
+      await flush();
+      await posts[0]?.respond(503);
+      expect(posts).to.have.length(1);
+      await fireTimers(BUSY_RETRY_MS);
+      expect(posts).to.have.length(2);
+      expect(text(posts[1]?.init.body)).to.equal('x');
+      await posts[1]?.respond(404);
+      expect(seen).to.deep.equal([['connect'], ['disconnect', 'Session ended']]);
+      expect(source().closed).to.equal(true);
+    });
+  });
+
+  describe('in auto mode', () => {
+    it('stays on a WebSocket that opens', async () => {
+      const { env, fireTimers } = environment();
+      const seen = record(connect('', 'auto', env));
+      socket().open();
+      await fireTimers(OPEN_TIMEOUT_MS);
+      expect(seen).to.deep.equal([['connect']]);
+      expect(FakeEventSource.opened).to.have.length(0);
+    });
+
+    it('falls back when the WebSocket fails to open', () => {
+      const { env } = environment();
+      const seen = record(connect('/wetty', 'auto', env));
+      socket().fire('close', { reason: '' });
+      expect(FakeEventSource.opened).to.have.length(1);
+      source().event('session', 'token');
+      expect(seen).to.deep.equal([['connect']]);
+    });
+
+    it('falls back when the WebSocket takes too long', async () => {
+      const { env, fireTimers } = environment();
+      const seen = record(connect('', 'auto', env));
+      await fireTimers(OPEN_TIMEOUT_MS);
+      expect(socket().closed).to.equal(true);
+      socket().open();
+      expect(seen).to.deep.equal([]);
+      source().event('session', 'token');
+      expect(seen).to.deep.equal([['connect']]);
+    });
+
+    it('reports a WebSocket that drops after opening, without falling back', () => {
+      const { env } = environment();
+      const seen = record(connect('', 'auto', env));
+      socket().open();
+      socket().fire('close', { reason: '' });
+      expect(seen).to.deep.equal([['connect'], ['disconnect', 'Connection closed']]);
+      expect(FakeEventSource.opened).to.have.length(0);
+    });
+  });
+});

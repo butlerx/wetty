@@ -66,12 +66,10 @@ impl FlowControl {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn commit(size: u64) -> Commit {
-        Commit::parse(vec![json!(size)]).expect("valid commit")
+        Commit::new(size).expect("valid commit")
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "clientToServer": {
+    "input": ["whoami\r"],
+    "control": [
+      { "type": "resize", "cols": 80, "rows": 24 },
+      { "type": "commit", "size": 262144 }
+    ]
+  },
+  "serverToClient": {
+    "data": ["terminal output"],
+    "control": [{ "type": "login" }, { "type": "logout" }]
+  }
+}

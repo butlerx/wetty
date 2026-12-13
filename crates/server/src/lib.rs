@@ -1,4 +1,5 @@
-//! The `WeTTY` server: HTTP pages and a Socket.IO terminal per browser.
+//! The `WeTTY` server: HTTP pages, and a terminal per browser over a
+//! WebSocket or an event stream.
 //!
 //! Node.js loads it as a native addon ([`node`]); [`start`] is the same entry
 //! point without Node, for tests.
@@ -60,15 +61,20 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let listener = bind(&server).await?;
     let local_addr = listener.local_addr();
 
+    let (trigger, shutdown) = Shutdown::new();
     let state = state::AppState::new(
         services::sessions::SessionService::new(commands, running_as_root()),
-        routes::pages::Page::new(&server.base, &server.title, server.assets),
-        middleware::OriginGuard::new(server.origins.clone(), server.base.join("/socket.io")),
+        routes::pages::Page::new(&server.base, &server.title, server.transport, server.assets),
+        middleware::OriginGuard::new(server.origins.clone(), &server.base),
         middleware::SecurityHeaders::new(server.framing, server.tls.is_some()),
         metrics,
+        routes::terminals::Terminals::new(
+            server.ping_interval,
+            server.ping_timeout,
+            shutdown.clone(),
+        ),
     );
-    let (app, io) = routes::router(state, &server);
-    let (trigger, shutdown) = Shutdown::new();
+    let app = routes::router(state, &server);
     tracing::info!(
         address = ?local_addr,
         listen = ?server.listen,
@@ -79,7 +85,6 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let task = tokio::spawn(routes::serve(
         listener,
         app,
-        io,
         shutdown,
         server.shutdown_timeout,
     ));

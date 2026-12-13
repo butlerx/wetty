@@ -4,6 +4,7 @@ use metrics_exporter_prometheus::PrometheusHandle;
 
 use crate::middleware::{OriginGuard, SecurityHeaders};
 use crate::routes::pages::Page;
+use crate::routes::terminals::Terminals;
 use crate::services::sessions::SessionService;
 
 #[derive(Debug, Clone)]
@@ -13,6 +14,7 @@ pub struct AppState {
     origin_guard: OriginGuard,
     security_headers: SecurityHeaders,
     metrics: PrometheusHandle,
+    terminals: Terminals,
 }
 
 impl AppState {
@@ -23,6 +25,7 @@ impl AppState {
         origin_guard: OriginGuard,
         security_headers: SecurityHeaders,
         metrics: PrometheusHandle,
+        terminals: Terminals,
     ) -> Self {
         Self {
             sessions,
@@ -30,6 +33,7 @@ impl AppState {
             origin_guard,
             security_headers,
             metrics,
+            terminals,
         }
     }
 
@@ -56,5 +60,10 @@ impl AppState {
     #[must_use]
     pub fn metrics(&self) -> &PrometheusHandle {
         &self.metrics
+    }
+
+    #[must_use]
+    pub fn terminals(&self) -> &Terminals {
+        &self.terminals
     }
 }
