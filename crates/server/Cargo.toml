@@ -42,8 +42,8 @@ url                         = "2"
 
 # The Node.js bridge. Only the .node build turns it on (`--features node`):
 # `cargo test` links without Node's C symbols.
-napi        = { version = "2", default-features = false, features = ["async", "napi6"], optional = true }
-napi-derive = { version = "2", optional = true }
+napi        = { version = "3", default-features = false, features = ["async", "napi6"], optional = true }
+napi-derive = { version = "3", optional = true }
 
 [dev-dependencies]
 http-body-util    = "0.1"
