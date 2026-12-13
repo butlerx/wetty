@@ -20,10 +20,14 @@ jobs:
       # the required checks pass. AUTOMERGE_TOKEN is a PAT, not GITHUB_TOKEN,
       # so the merge to main still triggers the release workflow.
       - name: Enable auto-merge
-        if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-patch'
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "${PR_URL}"
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        run: |-
+          case "${UPDATE_TYPE}" in
+            version-update:semver-minor | version-update:semver-patch)
+              gh pr merge --auto --squash "${PR_URL}"
+              ;;
+            *) echo "Leaving ${UPDATE_TYPE:-an unknown update type} for a person to review" ;;
+          esac
