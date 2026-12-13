@@ -2,8 +2,16 @@
 #MISE description="Publish the platform packages, then wetty, to npm with provenance"
 set -euo pipefail
 
+# A prerelease such as 5.0.0-rc.1 goes to the next dist-tag, so `npm install
+# wetty` keeps getting the last stable release until a stable one is published.
+version=$(node -p 'require("./package.json").version')
+tag=latest
+if [[ $version == *-* ]]; then
+  tag=next
+fi
+
 # The platform packages go first so the wetty release never points at a missing one.
 for dir in npm/*/; do
-  npm publish "$dir" --provenance --access public
+  npm publish "$dir" --provenance --access public --tag "$tag"
 done
-npm publish --provenance --access public
+npm publish --provenance --access public --tag "$tag"

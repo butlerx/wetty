@@ -49,7 +49,7 @@ jobs:
             wettyoss/wetty
             ghcr.io/butlerx/wetty
           flavor: |
-            latest=true
+            latest=auto
           tags: |
             type=schedule
             type=ref,event=branch
@@ -155,7 +155,7 @@ jobs:
             wettyoss/wetty
             ghcr.io/butlerx/wetty
           flavor: |
-            latest=true
+            latest=auto
           tags: |
             type=schedule
             type=ref,event=branch

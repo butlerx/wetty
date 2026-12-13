@@ -3,6 +3,8 @@
   "packages": {
     ".": {
       "release-type": "node",
+      "release-as": "5.0.0-rc.1",
+      "prerelease": true,
       "bump-minor-pre-major": true,
       "changelog-sections": [
         {
