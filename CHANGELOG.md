@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.0.0](https://github.com/butlerx/wetty/compare/v5.0.0-rc.1...v5.0.0) (2026-12-13)
+
+
+### Features
+
+* **server:** trust this machine's origins when none are configured ([d377396](https://github.com/butlerx/wetty/commit/d377396773c27db781484e8695c07eae06997dab))
+
+
+### CI/CD
+
+* release 5.0.0 as the stable version ([7b00e36](https://github.com/butlerx/wetty/commit/7b00e3652aaafef58c56b4a3ad3409106e91883c))
+
 ## [5.0.0-rc.1](https://github.com/butlerx/wetty/compare/v4.2.1...v5.0.0-rc.1) (2026-12-13)
 
 
