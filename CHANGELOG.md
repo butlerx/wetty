@@ -1,0 +1,32 @@
+# Changelog
+
+## [5.0.0-rc.1](https://github.com/butlerx/wetty/compare/v4.2.1...v5.0.0-rc.1) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** move the server to Rust as a native addon ([#760](https://github.com/butlerx/wetty/issues/760))
+
+### Features
+
+* **server:** let listed origins embed WeTTY in a frame ([4f6815c](https://github.com/butlerx/wetty/commit/4f6815ca8d9046dec7f9a09472e2ecf1bc186a2f))
+* **server:** move the server to Rust as a native addon ([#760](https://github.com/butlerx/wetty/issues/760)) ([6e2953d](https://github.com/butlerx/wetty/commit/6e2953d4f1ca668148ab09fe6f52d3f665310598))
+* **server:** trace requests with OpenTelemetry, exporting when configured ([30366a9](https://github.com/butlerx/wetty/commit/30366a956ad15d81d4eecc85e314bfe09bc64cc2))
+
+
+### Bug Fixes
+
+* read the ssh user from the page, not the WebSocket's Referer ([67c3285](https://github.com/butlerx/wetty/commit/67c328501f6bdf1500e4cc3500e81553a373774e))
+* **server:** don't crash when env is not GNU coreutils ([#746](https://github.com/butlerx/wetty/issues/746)) ([456a0e3](https://github.com/butlerx/wetty/commit/456a0e31d425d02e57bcc82972eb7d8ebae834fb))
+* **server:** refuse a port another process holds on loopback ([ceaed7c](https://github.com/butlerx/wetty/commit/ceaed7cec04ab8a15f102ad5b1223fa45b1f4aa7))
+
+
+### Documentation
+
+* add missing contributors ([38e9419](https://github.com/butlerx/wetty/commit/38e941925df2e201ea75189e614233982c5d0c9c))
+* update the prerequisites for the prebuilt Rust server ([0bb84ba](https://github.com/butlerx/wetty/commit/0bb84ba675b907eec63b2afe2794c6b7c27a22bf))
+
+
+### CI/CD
+
+* release 5.0.0-rc.1 to npm next and keep Docker latest stable ([8d083b7](https://github.com/butlerx/wetty/commit/8d083b7b0c8d2de481e7227064dceef5a5cd832b))
