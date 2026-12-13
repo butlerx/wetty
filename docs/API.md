@@ -57,8 +57,8 @@ request-Host trust.
 | `close()` | `void`          | Starts a graceful shutdown: open terminals are closed and the listener stops |
 | `wait()`  | `Promise<void>` | Resolves once the server has stopped; rejects if it failed while serving     |
 
-WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust, so there is no `socket.io` instance to
-return.
+WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust and speaks plain WebSockets and
+server-sent events, so there is no `socket.io` instance to return.
 
 ### decorateServerWithSsh (removed)
 

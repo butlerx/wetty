@@ -16,7 +16,7 @@ use crate::config::CommandConfig;
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
 pub struct Connection {
-    /// The `Referer` of the Socket.IO handshake: the page the terminal is on.
+    /// The `Referer` of the request that opened the terminal: the page the terminal is on.
     pub referer: Option<String>,
     /// A `Remote-User` header set by an authenticating proxy.
     pub remote_user: Option<String>,

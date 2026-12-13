@@ -48,3 +48,8 @@ map $http_upgrade $connection_upgrade {
 ```
 
 Then you can use `proxy_set_header Connection $connection_upgrade;` in your location block.
+
+The terminal opens a WebSocket at `/wetty/ws`. If something between the browser and nginx blocks WebSockets, the browser
+falls back to server-sent events at `/wetty/events`. WeTTY sends `X-Accel-Buffering: no` on that stream, so nginx
+doesn't buffer it and no extra configuration is needed. Keep `proxy_read_timeout` long: both connections stay open for
+the whole session.

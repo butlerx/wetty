@@ -34,8 +34,8 @@ pub enum Incoming {
 #[error("the browser disconnected")]
 pub struct Gone;
 
-/// Where a session sends what the browser shows. The routes implement it
-/// over Socket.IO; tests implement it over a channel.
+/// Where a session sends what the browser shows. The terminal routes
+/// implement it for both transports; tests implement it over a channel.
 pub trait Client: Send + Sync + 'static {
     /// Terminal output.
     ///

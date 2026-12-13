@@ -2,7 +2,7 @@
  * Create WeTTY server
  * @module WeTTy
  *
- * The HTTP and Socket.IO server is written in Rust (`crates/server`) and
+ * The HTTP and terminal server is written in Rust (`crates/server`) and
  * loaded as a native addon; this module keeps the JavaScript API.
  */
 import { sshDefault, serverDefault, forceSSHDefault, defaultCommand } from './server/config/defaults.js';

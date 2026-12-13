@@ -180,7 +180,7 @@ impl OriginPolicy {
         })
     }
 
-    /// Decides a Socket.IO request from its `Origin`, `Sec-Fetch-Site` and `Host`.
+    /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`.
     ///
     /// # Errors
     /// [`OriginRefusal`] when the request may not open a terminal.

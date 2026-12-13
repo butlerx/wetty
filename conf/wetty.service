@@ -10,8 +10,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=$HOME/.config/yarn/global/node_modules/wetty/
-ExecStart=/usr/bin/node . -p 3000 --host 127.0.0.1
+# --allowed-origin is required: the origin users open WeTTY from.
+ExecStart=/usr/bin/env wetty -p 3000 --host 127.0.0.1 --allowed-origin https://wetty.example.com
 TimeoutStopSec=20
 KillMode=mixed
 Restart=always
