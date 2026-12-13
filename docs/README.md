@@ -17,13 +17,14 @@ For WeTTY options and event details please refer to the [api docs](./API.md)
 
 ### Getting started
 
-WeTTY is event driven. Configure at least one trusted browser origin before starting a server: set `ALLOWEDORIGINS`
-before importing WeTTY, or pass `serverConf.allowedOrigins` to `start()` (see [API options](./API.md)).
+WeTTY is event driven. Without a trusted browser origin, only browsers on the same machine can connect: to serve others,
+set `ALLOWEDORIGINS` before importing WeTTY, or pass `serverConf.allowedOrigins` to `start()` (see
+[API options](./API.md)).
 
 For the example below, save the program as `app.js` and run:
 
 ```sh
-ALLOWEDORIGINS=http://localhost:3000 node app.js
+node app.js
 ```
 
 ```javascript

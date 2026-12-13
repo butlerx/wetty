@@ -85,23 +85,31 @@ Options:
                           tries a WebSocket, then falls back to
                           server-sent events
                                 [string] [choices: "auto", "websocket", "sse"]
-  --allowed-origin        Required trusted browser origin allowed to
-                          open a terminal. Repeat for multiple origins;
-                          also accepts ALLOWEDORIGINS                     [array]
+  --allowed-origin        Trusted browser origin allowed to open a
+                          terminal; without one, only this machine
+                          (localhost, 127.0.0.1, [::1] on --port). Repeat
+                          for multiple origins; also accepts
+                          ALLOWEDORIGINS                                  [array]
   --log-level             set log level of wetty server                  [string]
 ```
 
-Start WeTTY with an explicit trusted browser origin (required):
+Start WeTTY and open `http://localhost:3000` on the same machine:
+
+```sh
+wetty
+```
+
+You will be prompted to login. Or go to `http://localhost:3000/ssh/<username>` to specify the user beforehand.
+
+Without `--allowed-origin`, only browsers on the same machine can open a terminal. To reach WeTTY from elsewhere, name
+the origin users open it from:
 
 ```sh
 wetty --allowed-origin http://yourserver:3000
 ```
 
-Open your browser on `http://yourserver:3000` and you will be prompted to login. Or go to
-`http://yourserver:3000/ssh/<username>` to specify the user beforehand. For local use, configure `http://localhost:3000`
-instead. Behind a reverse proxy, configure the public HTTPS origin, not the internal backend address. Origins never
-include the base path. Repeat `--allowed-origin` or set a comma-separated `ALLOWEDORIGINS` list to allow multiple
-origins.
+Behind a reverse proxy, configure the public HTTPS origin, not the internal backend address. Origins never include the
+base path. Repeat `--allowed-origin` or set a comma-separated `ALLOWEDORIGINS` list to allow multiple origins.
 
 If you run it as root it will launch `/bin/login` (where you can specify the user name), else it will launch `ssh` and
 connect by default to `localhost`. The SSH connection can be forced using the `--force-ssh` option.
@@ -117,7 +125,7 @@ To use WeTTY as a docker container, a docker image is available on
 [docker hub](https://hub.docker.com/r/wettyoss/wetty). To run this image, use
 
 ```sh
-docker run --rm -p 3000:3000 -e ALLOWEDORIGINS=http://localhost:3000 wettyoss/wetty --ssh-host=<YOUR-IP>
+docker run --rm -p 3000:3000 wettyoss/wetty --ssh-host=<YOUR-IP>
 ```
 
 and you will be able to open a ssh session to the host given by `YOUR-IP` under the URL

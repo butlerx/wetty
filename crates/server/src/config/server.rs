@@ -207,6 +207,18 @@ impl OriginPolicy {
         })
     }
 
+    /// The origins a browser on this machine uses to reach `WeTTY` on `port`,
+    /// trusted when none are configured. A DNS-rebinding page still arrives
+    /// with its own origin, so it is refused.
+    #[must_use]
+    pub fn loopback_origins(port: u16, tls: bool) -> Vec<String> {
+        let scheme = if tls { "https" } else { "http" };
+        ["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .map(|host| format!("{scheme}://{host}:{port}"))
+            .collect()
+    }
+
     /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`.
     ///
     /// # Errors
@@ -290,6 +302,39 @@ mod tests {
             OriginPolicy::new(["https://example.com/path"], MissingOrigin::SameOriginOnly),
             Err(ConfigError::InvalidOrigin(_))
         ));
+    }
+
+    #[test]
+    fn loopback_origins_name_this_machine_on_the_port() {
+        let policy = OriginPolicy::new(
+            OriginPolicy::loopback_origins(3000, false)
+                .iter()
+                .map(String::as_str),
+            MissingOrigin::SameOriginOnly,
+        )
+        .expect("valid policy");
+        for origin in [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+        ] {
+            assert_eq!(policy.check(Some(origin), None, None), Ok(()), "{origin}");
+        }
+        for origin in [
+            "http://evil.example:3000",
+            "http://localhost:3001",
+            "https://localhost:3000",
+        ] {
+            assert_eq!(
+                policy.check(Some(origin), None, None),
+                Err(OriginRefusal::NotAllowed),
+                "{origin}"
+            );
+        }
+        assert_eq!(
+            OriginPolicy::loopback_origins(443, true)[0],
+            "https://localhost:443"
+        );
     }
 
     #[test]

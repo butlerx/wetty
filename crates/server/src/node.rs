@@ -167,15 +167,28 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
     } else {
         MissingOrigin::SameOriginOnly
     };
+    let listen = match server.socket.filter(|socket| !socket.is_empty()) {
+        Some(socket) => Listen::Unix(PathBuf::from(socket)),
+        None => Listen::Tcp {
+            host: server.host,
+            port: port(server.port)?,
+        },
+    };
+    let origins = match (&listen, server.allowed_origins.is_empty()) {
+        // Port 0 picks a free port, which no browser origin can name yet.
+        (Listen::Tcp { port, .. }, true) if *port != 0 => {
+            let origins = OriginPolicy::loopback_origins(*port, ssl.is_some());
+            tracing::warn!(
+                ?origins,
+                "no allowed origins configured: only browsers on this machine can open a terminal; set --allowed-origin to reach WeTTY from elsewhere"
+            );
+            origins
+        }
+        _ => server.allowed_origins,
+    };
     let server_config = ServerConfig {
         base: BasePath::parse(&server.base),
-        listen: match server.socket.filter(|socket| !socket.is_empty()) {
-            Some(socket) => Listen::Unix(PathBuf::from(socket)),
-            None => Listen::Tcp {
-                host: server.host,
-                port: port(server.port)?,
-            },
-        },
+        listen,
         title: server.title,
         framing: Framing::new(server.allow_iframe, &server.frame_ancestors)?,
         ping_interval: heartbeat(
@@ -193,7 +206,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
             Some(value) => Transport::parse(value)
                 .ok_or_else(|| ConfigError::InvalidTransport(value.to_owned()))?,
         },
-        origins: OriginPolicy::new(server.allowed_origins.iter().map(String::as_str), missing)?,
+        origins: OriginPolicy::new(origins.iter().map(String::as_str), missing)?,
         tls: ssl.map(|ssl| TlsConfig {
             key: ssl.key.into(),
             cert: ssl.cert.into(),

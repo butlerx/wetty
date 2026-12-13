@@ -127,7 +127,7 @@ const yargsInstance = yargs(hideBin(process.argv))
   })
   .option('allowed-origin', {
     description:
-      'Required trusted browser origin allowed to open a terminal. Repeat for multiple origins; also accepts ALLOWEDORIGINS',
+      'Trusted browser origin allowed to open a terminal; without one, only this machine (localhost, 127.0.0.1, [::1] on --port). Repeat for multiple origins; also accepts ALLOWEDORIGINS',
     type: 'string',
     array: true,
   })

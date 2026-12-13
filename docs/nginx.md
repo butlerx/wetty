@@ -8,8 +8,8 @@ If you configure nginx to use a base path other than `/`, then specify that path
 environment variable.
 
 The following confs assume you want to serve WeTTY on the url `https://example.com/wetty` and are running WeTTY with
-`--base /wetty --allowed-origin https://example.com` on the same server. The allowed origin is required and does not
-include `/wetty`.
+`--base /wetty --allowed-origin https://example.com` on the same server. Behind a proxy the allowed origin is required,
+and it does not include `/wetty`.
 
 For a more detailed look see the [nginx.conf](https://github.com/butlerx/wetty/blob/main/conf/nginx.template) used for
 testing

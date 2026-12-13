@@ -43,24 +43,29 @@ If you'd prefer an HTTP base prefix other than `/`, you can specify that with `-
 
 ## Allowed WebSocket Origins
 
-Configure every trusted browser origin explicitly with `--allowed-origin`, `ALLOWEDORIGINS`, or `server.allowedOrigins`
-in the config file. WeTTY refuses to start without at least one origin, including for local development.
+Name every browser origin users open WeTTY from with `--allowed-origin`, `ALLOWEDORIGINS`, or `server.allowedOrigins` in
+the config file.
 
 ```sh
-wetty --allowed-origin http://localhost:3000
+wetty --allowed-origin http://yourserver:3000
 # Behind an HTTPS reverse proxy:
 wetty --allowed-origin https://terminal.example.com
 ```
+
+With none configured, WeTTY trusts only this machine on its port: `http://localhost:3000`, `http://127.0.0.1:3000` and
+`http://[::1]:3000` for the default port (`https` with `--ssl-key`), and logs a warning at startup. A page on another
+site, including one that rebinds its DNS name to `127.0.0.1`, still sends its own origin and is refused. Listening on a
+Unix socket or port `0` has no origin to infer, so WeTTY refuses to start without one.
 
 Repeat the flag to allow multiple origins. The `ALLOWEDORIGINS` environment variable accepts a comma-separated list.
 Each entry must be a complete HTTP(S) origin (scheme, hostname and optional port), without credentials, paths, query
 strings, fragments or wildcards. The base path is not part of the origin.
 
-Only configured origins are trusted. Matching request `Host` and `Origin` headers does not grant access, and forwarded
-headers never add trusted origins. Reverse proxies should preserve the browser-facing `Host` header. A browser may omit
-`Origin` on same-origin polling requests; these require both `Sec-Fetch-Site: same-origin` and a Host matching a
-configured origin's host and port. Rewriting Host to an internal backend name will prevent this missing-Origin polling
-fallback from working.
+Only configured (or, with none, loopback) origins are trusted. Matching request `Host` and `Origin` headers does not
+grant access, and forwarded headers never add trusted origins. Reverse proxies should preserve the browser-facing `Host`
+header. A browser may omit `Origin` on same-origin polling requests; these require both `Sec-Fetch-Site: same-origin`
+and a Host matching a configured origin's host and port. Rewriting Host to an internal backend name will prevent this
+missing-Origin polling fallback from working.
 
 ### Allow connections without an Origin header
 

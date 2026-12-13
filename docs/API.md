@@ -37,17 +37,18 @@ listening; rejects if the configuration is invalid or the address can't be bound
 | [serverConf.pingInterval]   | `number`   | `3000`                                | Milliseconds between heartbeat pings                                                                                   |
 | [serverConf.pingTimeout]    | `number`   | `7000`                                | Milliseconds to wait for a heartbeat pong before dropping the connection                                               |
 | [serverConf.transport]      | `string`   | `'auto'`                              | `auto` (WebSocket, falling back to server-sent events), `websocket` or `sse`                                           |
-| serverConf.allowedOrigins   | `string[]` | Required, nonempty                    | Trusted HTTP(S) browser origins allowed to open a terminal; never derived from request headers                         |
+| [serverConf.allowedOrigins] | `string[]` | this machine on `port`                | Trusted HTTP(S) browser origins allowed to open a terminal; never derived from request headers                         |
 | [command]                   | `string`   | `"'login'"`                           | The command to execute. If running as root and no host specified this will be login if a host is specified will be ssh |
 | [forcessh]                  | `boolean`  | `false`                               | Connecting through ssh even if running as root                                                                         |
 | [ssl]                       | `Object`   |                                       | SSL settings                                                                                                           |
 | [ssl.key]                   | `string`   |                                       | Path to ssl key                                                                                                        |
 | [ssl.cert]                  | `string`   |                                       | Path to ssl cert                                                                                                       |
 
-`serverConf.allowedOrigins` must contain at least one complete browser origin, for example
-`['https://terminal.example.com']`. Startup fails for an empty or invalid allowlist. Include the scheme and port (if
-nondefault), but not the base path, credentials, query or fragment. There is no implicit localhost, listen-address or
-request-Host trust.
+`serverConf.allowedOrigins` lists complete browser origins, for example `['https://terminal.example.com']`. Include the
+scheme and port (if nondefault), but not the base path, credentials, query or fragment. Startup fails for an invalid
+origin. Left empty, it trusts only `localhost`, `127.0.0.1` and `[::1]` on `port` (`https` with `ssl`), so only browsers
+on the same machine can connect; listening on a Unix socket or port `0` needs an explicit list. The listen address and
+request `Host` are never trusted.
 
 `serverConf.socket` and `ssl` can't be combined: terminate TLS in a proxy when listening on a Unix socket.
 

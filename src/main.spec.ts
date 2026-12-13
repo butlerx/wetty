@@ -14,7 +14,7 @@ const runCli = (args: string[]) =>
   });
 
 describe('CLI origin configuration', () => {
-  it('fails with an actionable error when no trusted origin is configured', () => {
+  it('fails with an actionable error when no origin can be inferred', () => {
     const result = runCli(['--host', '127.0.0.1', '--port', '0']);
     expect(result.error).to.equal(undefined);
     expect(result.status).to.equal(1);
