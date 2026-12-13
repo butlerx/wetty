@@ -74,20 +74,31 @@ run         = ["pnpm exec prettier --check .", "tombi format --check"]
 description = "Rebuild the addon, client and CLI on change, and restart WeTTY with conf/config.json5"
 depends     = ["dev:addon", "dev:js", "dev:serve"]
 
+# Every watcher waits for one full build, so WeTTY never starts without an
+# addon, or on a stale one it restarts moments later.
+[tasks."dev:prepare"]
+description = "Build the debug addon, client and CLI once"
+hide        = true
+run         = ["mise run //crates/server:build --debug", "node build.js"]
+
+# --postpone: dev:prepare has just built it.
 [tasks."dev:addon"]
 description = "Rebuild the debug addon when the Rust server changes"
 hide        = true
-run         = "watchexec --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/server:build --debug"
+depends     = ["dev:prepare"]
+run         = "watchexec --postpone --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/server:build --debug"
 
 [tasks."dev:js"]
 description = "Rebuild the client and CLI on change"
 hide        = true
+depends     = ["dev:prepare"]
 run         = "node build.js --watch"
 
 # build/ is gitignored, which watchexec skips unless told not to.
 [tasks."dev:serve"]
 description = "Restart WeTTY when its build or config changes"
 hide        = true
+depends     = ["dev:prepare"]
 env         = { NODE_ENV = "development" }
 run         = "watchexec --restart --no-vcs-ignore --debounce 200ms -w build -i 'build/client/**' -w conf/config.json5 -- node build/main.js --conf conf/config.json5"
 
