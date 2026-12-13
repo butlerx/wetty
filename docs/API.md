@@ -59,8 +59,3 @@ request-Host trust.
 
 WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust and speaks plain WebSockets and
 server-sent events, so there is no `socket.io` instance to return.
-
-### decorateServerWithSsh (removed)
-
-WeTTY 5 removes `decorateServerWithSsh(app, …)`. WeTTY no longer runs on Express, so it can't add its routes to an
-existing app. Call `start` with the same options instead, and put a reverse proxy in front of both servers.
