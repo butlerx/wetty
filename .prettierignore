@@ -2,3 +2,5 @@
 **/*.yml
 **/*.yaml
 pnpm-lock.yaml
+# release-please writes the changelog
+CHANGELOG.md
