@@ -1,19 +1,23 @@
-version: '3.5'
 services:
   wetty:
     image: wettyoss/wetty
     build:
       context: .
       dockerfile: containers/wetty/Dockerfile
-    entrypoint: pnpm run docker-compose-entrypoint
+    # Trust the bundled SSH server's host key, then start WeTTY.
+    entrypoint:
+      - '/bin/sh'
+      - '-c'
+      - 'ssh-keyscan -H wetty-ssh >> ~/.ssh/known_hosts; exec node ./build/main.js'
     tty: true
     working_dir: /usr/src/app
     ports:
       - '3000:3000'
     environment:
+      # Matches the /wetty location in conf/nginx.template.
+      BASE: '/wetty/'
       SSHHOST: 'wetty-ssh'
       SSHPORT: 22
-      NODE_ENV: 'development'
       ALLOWEDORIGINS: 'http://localhost:3000,http://wetty.com'
 
   web:
