@@ -5,15 +5,15 @@ config_roots = ["crates/server"]
 lockfile     = true
 
 [tools]
-node                   = "lts"
-pnpm                   = "9.4.0"
-rust                   = { version = "stable", profile = "default", components = "rust-analyzer" }
-prek                   = "latest"
-tombi                  = "1.11.2"
-zizmor                 = "latest"
-shellcheck             = "latest"
-watchexec              = "latest"
-"cargo:cargo-binstall" = "latest"
+node           = "lts"
+pnpm           = "9.4.0"
+rust           = { version = "stable", profile = "default", components = "rust-analyzer" }
+prek           = "latest"
+tombi          = "1.11.2"
+zizmor         = "latest"
+shellcheck     = "latest"
+watchexec      = "latest"
+cargo-binstall = "latest"
 
 [settings]
 experimental   = true
