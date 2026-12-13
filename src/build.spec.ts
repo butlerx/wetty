@@ -146,7 +146,7 @@ describe('build process execution', () => {
         { encoding: 'utf8', timeout: 30_000 },
       );
       expect(api.status, api.stderr).to.equal(0);
-      expect(api.stdout.trim()).to.equal('decorateServerWithSsh,getLogger,start');
+      expect(api.stdout.trim()).to.equal('getLogger,start');
       const cli = spawnSync(process.execPath, [resolve(packageRoot, 'build/main.js'), '--help'], {
         encoding: 'utf8',
         timeout: 30_000,

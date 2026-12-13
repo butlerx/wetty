@@ -62,20 +62,3 @@ export const start = (
     buildDir,
     development: isDev,
   });
-
-/**
- * Starts WeTTy Server. The server is standalone: `app` is ignored.
- *
- * @deprecated WeTTY no longer runs on Express, so it can't add routes to an
- *   existing app. Use {@link start}, and put a reverse proxy in front of both.
- */
-export function decorateServerWithSsh(
-  _app: unknown,
-  ssh: SSH = sshDefault,
-  serverConf: Server = serverDefault,
-  command: string = defaultCommand,
-  forcessh: boolean = forceSSHDefault,
-  ssl?: SSL,
-): Promise<ServerHandle> {
-  return start(ssh, serverConf, command, forcessh, ssl);
-}

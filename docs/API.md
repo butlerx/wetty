@@ -5,7 +5,6 @@ Create WeTTY server
 - [WeTTy](#module_WeTTy)
   - [start](#module_WeTTy..start) ⇒ `Promise<ServerHandle>`
   - [ServerHandle](#serverhandle)
-  - [decorateServerWithSsh](#decorateserverwithssh-deprecated) (deprecated)
 
 ### WeTTy.start ⇒ `Promise<ServerHandle>`
 
@@ -60,8 +59,7 @@ request-Host trust.
 WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust, so there is no `socket.io` instance to
 return.
 
-### decorateServerWithSsh (deprecated)
+### decorateServerWithSsh (removed)
 
-`decorateServerWithSsh(app, ssh, serverConf, command, forcessh, ssl)` takes the same options as `start` after `app`, and
-behaves like `start`. WeTTY no longer runs on Express, so it can't add its routes to `app`: it starts its own server.
-Run both behind a reverse proxy instead.
+WeTTY 5 removes `decorateServerWithSsh(app, …)`. WeTTY no longer runs on Express, so it can't add its routes to an
+existing app. Call `start` with the same options instead, and put a reverse proxy in front of both servers.
