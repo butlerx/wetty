@@ -104,7 +104,7 @@ export function loadAddon(): Addon {
     addon = require(name) as Addon;
   } catch (cause) {
     throw new Error(
-      `WeTTY has no server for ${process.platform}-${process.arch}: install ${name}, or build from source with pnpm build`,
+      `WeTTY has no server for ${process.platform}-${process.arch}: install ${name}, or build from source with mise run build`,
       { cause },
     );
   }

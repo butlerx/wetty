@@ -29,7 +29,7 @@ RUN npm install -g pnpm@9
 WORKDIR /usr/src/app
 COPY . /usr/src/app
 RUN --mount=type=cache,id=pnpm,target=/root/.pnpm-store pnpm install --frozen-lockfile
-RUN pnpm run build --skip-addon
+RUN node build.js
 
 # ---------- Production dependencies ----------
 FROM node:22.23.4-alpine AS prod-deps

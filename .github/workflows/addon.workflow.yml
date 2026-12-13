@@ -17,77 +17,57 @@ jobs:
         include:
           # Linux builds cross-compile with zig; gnu targets link against glibc 2.17 so they load on old distros.
           - platform: linux-x64-gnu
-            target: x86_64-unknown-linux-gnu
-            zig-target: x86_64-unknown-linux-gnu.2.17
+            target: x86_64-unknown-linux-gnu.2.17
+            flags: --zig
             runner: ubuntu-latest
           - platform: linux-arm64-gnu
-            target: aarch64-unknown-linux-gnu
-            zig-target: aarch64-unknown-linux-gnu.2.17
+            target: aarch64-unknown-linux-gnu.2.17
+            flags: --zig
             runner: ubuntu-latest
           - platform: linux-arm-gnueabihf
-            target: armv7-unknown-linux-gnueabihf
-            zig-target: armv7-unknown-linux-gnueabihf.2.17
+            target: armv7-unknown-linux-gnueabihf.2.17
+            flags: --zig
             runner: ubuntu-latest
           - platform: linux-x64-musl
             target: x86_64-unknown-linux-musl
-            zig-target: x86_64-unknown-linux-musl
+            flags: --zig
             runner: ubuntu-latest
           - platform: linux-arm64-musl
             target: aarch64-unknown-linux-musl
-            zig-target: aarch64-unknown-linux-musl
+            flags: --zig
             runner: ubuntu-latest
           - platform: linux-arm-musleabihf
             target: armv7-unknown-linux-musleabihf
-            zig-target: armv7-unknown-linux-musleabihf
+            flags: --zig
             runner: ubuntu-latest
           - platform: darwin-x64
             target: x86_64-apple-darwin
+            flags: ''
             runner: macos-latest
           - platform: darwin-arm64
             target: aarch64-apple-darwin
+            flags: ''
             runner: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-      - name: Cache Dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          key: ${{ matrix.target }}
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        if: matrix.zig-target
-        with:
-          version: 0.17.1
-      - name: Install cargo-zigbuild
-        if: matrix.zig-target
-        run: cargo install --locked cargo-zigbuild@0.25.0
-      - name: Build (zig)
-        if: matrix.zig-target
-        env:
-          ZIG_TARGET: ${{ matrix.zig-target }}
-          # musl addons are shared libraries loaded by musl Node.js, so they link musl dynamically.
-          RUSTFLAGS: ${{ contains(matrix.target, 'musl') && '-C target-feature=-crt-static' || '' }}
-        run: cargo zigbuild --release --locked -p wetty-server --features node --target "$ZIG_TARGET"
+          # A release artifact; don't build it from a cache another workflow could have written.
+          cache: false
+
       - name: Build
-        if: ${{ !matrix.zig-target }}
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked -p wetty-server --features node --target "$TARGET"
-      - name: Stage addon
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          lib="target/$TARGET/release/libwetty_server.so"
-          [ -f "$lib" ] || lib="target/$TARGET/release/libwetty_server.dylib"
-          mkdir -p staged
-          cp "$lib" staged/wetty_server.node
+          FLAGS: ${{ matrix.flags }}
+          OUT: ${{ runner.temp }}/addon/wetty_server.node
+        run: mise run //crates/server:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: addon-${{ matrix.platform }}
-          path: staged/wetty_server.node
+          path: ${{ runner.temp }}/addon/wetty_server.node
           if-no-files-found: error
           retention-days: 1

@@ -103,14 +103,19 @@ jobs:
           outputs: "type=image,\"name=wettyoss/wetty,ghcr.io/butlerx/wetty\",push-by-digest=true,name-canonical=true,push=true"
           cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest
           cache-to: type=inline
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        if: inputs.push
+        with:
+          # The docker tasks only need tools the runner has.
+          install: false
+          cache: false
       - name: Export digest
         if: inputs.push
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          test -n "$DIGEST"
-          mkdir -p "${{ runner.temp }}/digests"
-          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+          DIGESTS: ${{ runner.temp }}/digests
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run docker:digest "$DIGEST" "$DIGESTS"
       - name: Upload digest
         if: inputs.push
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -127,6 +132,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          # The docker tasks only need tools the runner has.
+          install: false
+          cache: false
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -163,27 +177,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Create manifest lists
-        working-directory: ${{ runner.temp }}/digests
+      - name: Create and inspect manifest lists
         env:
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
-        run: |
-          mapfile -t tags < <(
-            jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON"
-          )
-          manifest_args=()
-          for tag in "${tags[@]}"; do
-            manifest_args+=(--tag "$tag")
-          done
-          sources=()
-          for digest in *; do
-            sources+=("ghcr.io/butlerx/wetty@sha256:$digest")
-          done
-          docker buildx imagetools create \
-            "${manifest_args[@]}" "${sources[@]}"
-      - name: Inspect manifest list
-        env:
-          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
-        run: |-
-          tag="$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
-          docker buildx imagetools inspect "$tag"
+          DIGESTS: ${{ runner.temp }}/digests
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run docker:manifest "$DIGESTS" ghcr.io/butlerx/wetty

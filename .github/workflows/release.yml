@@ -47,25 +47,20 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          node-version: 24
-          cache: 'pnpm'
-          registry-url: 'https://registry.npmjs.org'
+          # Publishing; don't restore tools from a cache another workflow could have written.
+          cache: false
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: mise run install
 
       - name: Build the client and CLI
-        run: pnpm build --skip-addon
+        run: mise run build:js
 
       - name: Download addons
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -76,23 +71,10 @@ jobs:
       - name: Stage platform packages
         env:
           ADDONS: ${{ runner.temp }}/addons
-        run: |
-          for dir in "$ADDONS"/addon-*; do
-            platform="${dir##*/addon-}"
-            test -d "npm/$platform"
-            cp "$dir/wetty_server.node" "npm/$platform/wetty_server.node"
-          done
-          node scripts/prepublish.js
-
-      # The platform packages go first so the wetty release never points at a missing one.
-      - name: Publish platform packages to npm
-        run: |
-          for dir in npm/*/; do
-            npm publish "$dir" --provenance --access public
-          done
+        run: mise run release:stage "$ADDONS"
 
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: mise run release:publish
 
   docker:
     name: Docker Publish

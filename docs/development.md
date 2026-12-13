@@ -8,12 +8,12 @@ To install from source run:
 $ git clone https://github.com/butlerx/wetty.git
 $ cd wetty
 $ pnpm install
-$ pnpm build
+$ mise run build
 ```
 
 ## Development Env
 
-To run WeTTY in dev mode you can run `pnpm dev`.
+To run WeTTY in dev mode you can run `mise run dev`.
 
 WeTTY will then be served from `http://localhost:3000` on your machine.
 
@@ -24,12 +24,16 @@ The sample config explicitly allows `http://localhost:3000`. Update `server.allo
 development server through another hostname or port. Production deployments must configure their browser-facing origins
 explicitly; the listen address and request Host are not trusted.
 
-The Dev server will rebuild WeTTY when ever a file is edited and restart the server with the new build. Any current ssh
-session in WeTTY will be killed and the user logged out.
+The dev server rebuilds whatever you edit (the client, the CLI, or the Rust server, with
+[watchexec](https://watchexec.github.io/)) and restarts WeTTY with the new build. Any current ssh session in WeTTY will
+be killed and the user logged out.
 
 Building needs a Rust toolchain as well as Node: the HTTP and Socket.IO server is a Rust crate loaded as a native addon.
-`mise install` sets up both. `pnpm build` compiles the client and CLI, then the addon to `build/wetty_server.node`
-(`pnpm build -- --debug` for a faster, unoptimised build).
+`mise install` sets up both. `mise run build` compiles the client and CLI, and the addon to `build/wetty_server.node`
+(`mise run //crates/server:build --debug` for a faster, unoptimised addon).
+
+The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and
+`crates/server` is the Rust server, each with its own tasks. `mise tasks --all` lists them.
 
 ## Source Ownership
 
@@ -45,15 +49,15 @@ Building needs a Rust toolchain as well as Node: the HTTP and Socket.IO server i
   time and HTML-escaped).
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
 
-Run the Rust tests with `mise run test:rust` (cargo nextest) or `cargo test --workspace`, everything with
-`mise run test`, and lint with `mise run lint`. `mise run check` also audits dependencies and the GitHub Actions
-workflows.
+Run every project's tests with `mise run '//...:test'`, or one project's with `mise run test` (TypeScript) or
+`mise run //crates/server:test` (Rust, with cargo nextest). Lint the same way with `'//...:lint'`. `mise run check` runs
+every check, including the dependency audit and the GitHub Actions lint. CI runs these same tasks.
 
 ## Releases
 
 npm users don't build Rust. Each release builds the addon for every supported platform
 (`.github/workflows/addon.workflow.yml`) and publishes it as its own package from `npm/<platform>/`, such as
-`@wettyoss/wetty-linux-x64-gnu`. `scripts/prepublish.js` lists them all as `wetty`'s `optionalDependencies`, so npm
+`@wettyoss/wetty-linux-x64-gnu`. `mise run release:prepare` lists them all as `wetty`'s `optionalDependencies`, so npm
 installs only the one that matches the machine, and the addon loader (`src/server/native/addon.ts`) falls back to it
 when there is no `build/wetty_server.node`.
 

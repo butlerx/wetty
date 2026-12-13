@@ -1,41 +1,20 @@
 name: Build & Test
 on:
-  workflow_call:
-    inputs:
-      working-directory:
-        required: false
-        type: string
-        default: '.'
+  workflow_call: {}
+env:
+  CARGO_TERM_COLOR: always
 permissions:
   contents: read
 jobs:
   build_and_test:
     name: Build & Test
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup env
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
       - name: Cache Dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -43,21 +22,10 @@ jobs:
           cache-on-failure: true
           cache-all-crates: true
 
-      - name: Test Rust
-        run: cargo test --locked --workspace
-        env:
-          CARGO_TERM_COLOR: always
+      - name: Install dependencies
+        run: mise run install
 
-      - run: pnpm build
-        name: Build the client, CLI and native server
-
-      - run: pnpm test
-        name: Run tests
+      - name: Test every project
+        run: mise run '//...:test'
         env:
           CI: true
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: restore-build
-        with:
-          path: ./*
-          key: ${{ github.sha }}

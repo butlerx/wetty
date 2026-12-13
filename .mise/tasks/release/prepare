@@ -1,3 +1,5 @@
+#!/usr/bin/env node
+//MISE description="Version the platform packages in npm/ and list them as wetty's optionalDependencies"
 /**
  * Readies the per-platform addon packages in npm/ for publishing.
  *
@@ -6,8 +8,10 @@
  * the one matching the machine. Run after the addons are copied into npm/.
  */
 import { access, readdir, readFile, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 
-const root = new URL('../', import.meta.url);
+// mise runs tasks from the project root.
+const root = new URL(`${pathToFileURL(process.cwd()).href}/`);
 
 /** @param {URL} file */
 async function readJson(file) {

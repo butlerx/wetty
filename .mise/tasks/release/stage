@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Copy CI-built addons into npm/<platform>/ and ready the packages for publishing"
+#USAGE arg "<addons>" help="Directory holding one addon-<platform>/wetty_server.node per platform"
+set -euo pipefail
+
+for dir in "${usage_addons:?}"/addon-*; do
+  platform="${dir##*/addon-}"
+  if [ ! -d "npm/$platform" ]; then
+    echo "no npm/$platform package for the $platform addon" >&2
+    exit 1
+  fi
+  cp "$dir/wetty_server.node" "npm/$platform/wetty_server.node"
+done
+mise run release:prepare
