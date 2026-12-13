@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 name       = "wetty_server"
 
 [dependencies]
+askama                      = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 axum                        = { version = "0.8.9", features = ["macros"] }
 axum-server                 = { version = "0.7", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"

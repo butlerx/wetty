@@ -5,10 +5,10 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#1e1e1e">
-    <link rel="icon" type="image/svg+xml" href="{base}/client/favicon.svg">
-    <link rel="manifest" href="{base}/client/manifest.json">
-    <title>{title}</title>
-    <link rel="stylesheet" href="{base}/client/wetty.css" />
+    <link rel="icon" type="image/svg+xml" href="{{ base }}/client/favicon.svg">
+    <link rel="manifest" href="{{ base }}/client/manifest.json">
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="{{ base }}/client/wetty.css" />
   </head>
   <body>
     <div id="overlay">
@@ -40,9 +40,11 @@
          href="#"
          alt="Toggle options"
        ><i class="fas fa-cogs"></i></a>
-      <iframe class="editor" src="{base}/client/xterm_config/index.html"></iframe>
+      <iframe class="editor" src="{{ base }}/client/xterm_config/index.html"></iframe>
     </div>
     <div id="terminal"></div>
-{scripts}
+{%- for script in scripts %}
+    <script type="module" src="{{ base }}/client/{{ script }}"></script>
+{%- endfor %}
   </body>
 </html>

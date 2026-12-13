@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use askama::Template;
 use axum::Router;
 use axum::extract::State;
 use axum::response::Html;
@@ -11,7 +12,15 @@ use bytes::Bytes;
 use crate::config::{AssetMode, BasePath};
 use crate::state::AppState;
 
-const TEMPLATE: &str = include_str!("pages/index.html");
+/// `templates/index.html`, checked against these fields at compile time. Askama HTML-escapes
+/// every value.
+#[derive(Template)]
+#[template(path = "index.html")]
+struct IndexTemplate<'a> {
+    base: &'a str,
+    title: &'a str,
+    scripts: &'static [&'static str],
+}
 
 /// The rendered page. The same for every request, so rendered once.
 #[derive(Debug, Clone)]
@@ -19,24 +28,26 @@ pub struct Page(Bytes);
 
 impl Page {
     /// Renders the page for `base`, titled `title`.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: the template only formats strings, which can't fail.
     #[must_use]
     pub fn new(base: &BasePath, title: &str, assets: AssetMode) -> Self {
         let scripts: &[&str] = match assets {
             AssetMode::Production => &["wetty.js"],
             AssetMode::Development => &["dev.js", "wetty.js"],
         };
-        let base = escape_html(base.as_str());
-        let scripts = scripts
-            .iter()
-            .map(|file| {
-                format!(r#"    <script type="module" src="{base}/client/{file}"></script>"#)
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let html = TEMPLATE
-            .replace("{scripts}", &scripts)
-            .replace("{title}", &escape_html(title))
-            .replace("{base}", &base);
+        let template = IndexTemplate {
+            base: base.as_str(),
+            title,
+            scripts,
+        };
+        #[expect(
+            clippy::expect_used,
+            reason = "rendering strings into a string can't fail"
+        )]
+        let html = template.render().expect("render the terminal page");
         Self(Bytes::from(html))
     }
 }
@@ -51,21 +62,6 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
 /// The terminal page. A `/ssh/{user}` page names the user; the session reads it from the referer.
 async fn get_page(State(state): State<Arc<AppState>>) -> Html<Bytes> {
     Html(state.page().0.clone())
-}
-
-fn escape_html(text: &str) -> String {
-    text.chars()
-        .fold(String::with_capacity(text.len()), |mut escaped, c| {
-            match c {
-                '&' => escaped.push_str("&amp;"),
-                '<' => escaped.push_str("&lt;"),
-                '>' => escaped.push_str("&gt;"),
-                '"' => escaped.push_str("&quot;"),
-                '\'' => escaped.push_str("&#39;"),
-                c => escaped.push(c),
-            }
-            escaped
-        })
 }
 
 #[cfg(test)]
@@ -91,6 +87,12 @@ mod tests {
     }
 
     #[test]
+    fn the_base_path_is_escaped() {
+        let page = Page::new(&BasePath::parse("/a\"b/"), "WeTTY", AssetMode::Production);
+        assert!(!html(&page).contains(r#"/a"b/"#));
+    }
+
+    #[test]
     fn development_loads_dev_js_first() {
         let page = Page::new(&BasePath::parse("/"), "WeTTY", AssetMode::Development);
         let html = html(&page);
@@ -105,6 +107,6 @@ mod tests {
             "<script>alert(1)</script>",
             AssetMode::Production,
         );
-        assert!(html(&page).contains("<title>&lt;script&gt;alert(1)&lt;/script&gt;</title>"));
+        assert!(html(&page).contains("<title>&#60;script&#62;alert(1)&#60;/script&#62;</title>"));
     }
 }
