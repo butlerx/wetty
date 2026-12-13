@@ -38,8 +38,11 @@ Building needs a Rust toolchain as well as Node: the HTTP and Socket.IO server i
   HTTP), `models/`, and `node.rs`, the bridge Node.js loads.
 - `src/client/` contains browser-only implementation, including the typed configuration editor.
 - `src/server/` contains Node-only configuration, logging, and the addon loader.
-- `src/protocol/` is the runtime-neutral client/server contract boundary and must not import either implementation tree.
-  `crates/server/src/models/protocol.rs` enforces the same limits on the server.
+- `src/protocol/` holds the Socket.IO event types the client uses. `src/protocol/fixtures/socket-events.json` is the
+  wire contract: the TypeScript tests check it against those types, and the Rust tests parse it with
+  `crates/server/src/models/protocol.rs`, so a change on either side that breaks the other fails a test.
+- `crates/server/templates/` holds the server-rendered HTML ([Askama](https://askama.rs/) templates, checked at compile
+  time and HTML-escaped).
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
 
 Run the Rust tests with `mise run test:rust` (cargo nextest) or `cargo test --workspace`, everything with

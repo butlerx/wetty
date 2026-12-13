@@ -11,6 +11,7 @@ use socketioxide::layer::SocketIoLayer;
 use tokio::sync::mpsc;
 
 use crate::config::ServerConfig;
+use crate::models::protocol::events;
 use crate::models::{ClientEvent, Commit, Dimensions, TerminalInput};
 use crate::services::commands::Connection;
 use crate::services::sessions::{Client, Gone, Incoming};
@@ -39,13 +40,13 @@ fn connect(socket: SocketRef, state: &Arc<AppState>) {
     let connection = connection(&socket);
     let (inbox, events) = mpsc::channel(INBOX);
 
-    on_event(&socket, "input", &inbox, |args| {
+    on_event(&socket, events::INPUT, &inbox, |args| {
         TerminalInput::parse(args).map(ClientEvent::Input)
     });
-    on_event(&socket, "resize", &inbox, |args| {
+    on_event(&socket, events::RESIZE, &inbox, |args| {
         Dimensions::parse(args).map(ClientEvent::Resize)
     });
-    on_event(&socket, "commit", &inbox, |args| {
+    on_event(&socket, events::COMMIT, &inbox, |args| {
         Commit::parse(args).map(ClientEvent::Commit)
     });
     socket.on_disconnect({
@@ -110,14 +111,14 @@ impl Client for SocketClient {
         if text.is_empty() {
             return Ok(());
         }
-        self.0.emit("data", text).map_err(|_| Gone)
+        self.0.emit(events::DATA, text).map_err(|_| Gone)
     }
 
     fn login(&self) -> Result<(), Gone> {
-        self.0.emit("login", &()).map_err(|_| Gone)
+        self.0.emit(events::LOGIN, &()).map_err(|_| Gone)
     }
 
     fn logout(&self) {
-        let _ = self.0.emit("logout", &());
+        let _ = self.0.emit(events::LOGOUT, &());
     }
 }

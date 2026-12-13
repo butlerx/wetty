@@ -17,6 +17,23 @@ pub const MAX_FLOW_CONTROL_COMMIT: u64 = 2 * 1024 * 1024;
 /// Largest terminal size a client may ask for, in rows or columns.
 pub const MAX_DIMENSION: u16 = 9999;
 
+/// Socket.IO event names. `src/protocol/fixtures/socket-events.json` pins them
+/// and a payload for each, for the TypeScript client and this server alike.
+pub mod events {
+    /// Browser to server: keystrokes or a paste.
+    pub const INPUT: &str = "input";
+    /// Browser to server: the terminal was resized.
+    pub const RESIZE: &str = "resize";
+    /// Browser to server: flow-control acknowledgement.
+    pub const COMMIT: &str = "commit";
+    /// Server to browser: terminal output.
+    pub const DATA: &str = "data";
+    /// Server to browser: the login prompt is done.
+    pub const LOGIN: &str = "login";
+    /// Server to browser: the session ended.
+    pub const LOGOUT: &str = "logout";
+}
+
 /// An event from the browser that the session acts on.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -120,6 +137,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The contract shared with the TypeScript client's tests.
+    const CONTRACT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/protocol/fixtures/socket-events.json"
+    ));
+
+    #[test]
+    fn the_shared_contract_parses() {
+        let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+        let client = contract["clientToServer"].as_object().unwrap();
+        let mut names: Vec<_> = client.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, [events::COMMIT, events::INPUT, events::RESIZE]);
+
+        let args = |event: &str| client[event].as_array().unwrap().clone();
+        assert!(TerminalInput::parse(args(events::INPUT)).is_some());
+        assert!(Dimensions::parse(args(events::RESIZE)).is_some());
+        assert!(Commit::parse(args(events::COMMIT)).is_some());
+
+        let server = contract["serverToClient"].as_object().unwrap();
+        for event in [events::DATA, events::LOGIN, events::LOGOUT] {
+            assert!(server.contains_key(event), "{event} is not in the contract");
+        }
+    }
 
     #[test]
     fn text_input_is_accepted_with_or_without_the_binary_flag() {

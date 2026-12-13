@@ -1,0 +1,13 @@
+{
+  "clientToServer": {
+    "input": ["whoami", true],
+    "resize": [{ "cols": 80, "rows": 24 }],
+    "commit": [262144]
+  },
+  "serverToClient": {
+    "data": ["terminal output"],
+    "login": [],
+    "logout": [],
+    "error": ["Terminal session failed"]
+  }
+}
