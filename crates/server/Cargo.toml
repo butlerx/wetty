@@ -25,8 +25,8 @@ futures-util                = { version = "0.3", default-features = false, featu
 getrandom                   = "0.4"
 http                        = "1"
 libc                        = "0.2"
-metrics                     = "0.24.6"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics                     = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 portable-pty                = "0.9"
 rustls                      = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde                       = { version = "1", features = ["derive"] }
@@ -36,7 +36,7 @@ thiserror                   = "2"
 tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower                       = "0.5"
 tower-http                  = { version = "0.7", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
-tower-telemetry             = { version = "0.3.1", features = ["axum", "process-metrics", "runtime-metrics"] }
+tower-telemetry             = { version = "0.3.2", features = ["axum", "process-metrics", "runtime-metrics"] }
 tracing                     = "0.1"
 tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url                         = "2"
