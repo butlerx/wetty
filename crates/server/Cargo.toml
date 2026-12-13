@@ -34,7 +34,7 @@ serde_json                  = "1"
 thiserror                   = "2"
 tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower                       = "0.5"
-tower-http                  = { version = "0.6", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
+tower-http                  = { version = "0.7", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
 tower-telemetry             = { version = "0.3.1", features = ["axum", "process-metrics", "runtime-metrics"] }
 tracing                     = "0.1"
 tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
