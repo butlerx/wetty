@@ -3,18 +3,16 @@
 Create WeTTY server
 
 - [WeTTy](#module_WeTTy)
-  - [start](#module_WeTTy..start) ⇒ `Promise`
-  - [connection](#event_connection)
-  - [spawn](#event_spawn)
-  - [exit](#event_exit)
-  - [disconnect](#event_disconnect)
-  - [server](#event_server)
+  - [start](#module_WeTTy..start) ⇒ `Promise<ServerHandle>`
+  - [ServerHandle](#serverhandle)
+  - [decorateServerWithSsh](#decorateserverwithssh-deprecated) (deprecated)
 
-### WeTTy.start ⇒ `Promise`
+### WeTTy.start ⇒ `Promise<ServerHandle>`
 
 Starts WeTTY Server
 
-**Kind**: inner property of [`WeTTy`](#module_WeTTy) **Returns**: `Promise` - Promise resolves once server is running
+**Kind**: inner property of [`WeTTy`](#module_WeTTy) **Returns**: `Promise<ServerHandle>` - resolves once the server is
+listening; rejects if the configuration is invalid or the address can't be bound
 
 | Param                     | Type       | Default                               | Description                                                                                                            |
 | :------------------------ | ---------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -50,48 +48,20 @@ Starts WeTTY Server
 nondefault), but not the base path, credentials, query or fragment. There is no implicit localhost, listen-address or
 request-Host trust.
 
-### "connection"
+`serverConf.socket` and `ssl` can't be combined: terminate TLS in a proxy when listening on a Unix socket.
 
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
+### ServerHandle
 
-| Name | Type     | Description                 |
-| ---- | -------- | --------------------------- |
-| msg  | `string` | Message for logs            |
-| date | `Date`   | date and time of connection |
+| Method    | Returns         | Description                                                                  |
+| --------- | --------------- | ---------------------------------------------------------------------------- |
+| `close()` | `void`          | Starts a graceful shutdown: open terminals are closed and the listener stops |
+| `wait()`  | `Promise<void>` | Resolves once the server has stopped; rejects if it failed while serving     |
 
-### "spawn"
+WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust, so there is no `socket.io` instance to
+return.
 
-Terminal process spawned
+### decorateServerWithSsh (deprecated)
 
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name    | Type     | Description                            |
-| ------- | -------- | -------------------------------------- |
-| msg     | `string` | Message containing pid info and status |
-| pid     | `number` | Pid of the terminal                    |
-| address | `string` | address of connecting user             |
-
-### "exit"
-
-Terminal process exits
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name | Type     | Description                            |
-| ---- | -------- | -------------------------------------- |
-| code | `number` | the exit code                          |
-| msg  | `string` | Message containing pid info and status |
-
-### "disconnect"
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy)
-
-### "server"
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name       | Type     | Description                     |
-| ---------- | -------- | ------------------------------- |
-| msg        | `string` | Message for logging             |
-| port       | `number` | port sever is on                |
-| connection | `string` | connection type for web traffic |
+`decorateServerWithSsh(app, ssh, serverConf, command, forcessh, ssl)` takes the same options as `start` after `app`, and
+behaves like `start`. WeTTY no longer runs on Express, so it can't add its routes to `app`: it starts its own server.
+Run both behind a reverse proxy instead.

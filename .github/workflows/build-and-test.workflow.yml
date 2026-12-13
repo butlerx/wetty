@@ -33,8 +33,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Lint Rust
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test Rust
+        run: cargo test --workspace
+
       - run: pnpm build
-        name: Compile Typescript
+        name: Build the client, CLI and native server
 
       - run: pnpm test
         name: Run tests

@@ -27,14 +27,23 @@ explicitly; the listen address and request Host are not trusted.
 The Dev server will rebuild WeTTY when ever a file is edited and restart the server with the new build. Any current ssh
 session in WeTTY will be killed and the user logged out.
 
+Building needs a Rust toolchain as well as Node: the HTTP and Socket.IO server is a Rust crate loaded as a native addon.
+`mise install` sets up both. `pnpm build` compiles the client and CLI, then the addon to `build/wetty_server.node`
+(`pnpm build -- --debug` for a faster, unoptimised build).
+
 ## Source Ownership
 
+- `crates/server/` is the server: HTTP pages, Socket.IO, sessions and terminals. It follows
+  [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`, `services/` (no
+  HTTP), `models/`, and `node.rs`, the bridge Node.js loads.
 - `src/client/` contains browser-only implementation, including the typed configuration editor.
-- `src/server/` contains Node-only configuration, observability, PTY, command, spawn, and socket-server implementation.
+- `src/server/` contains Node-only configuration, logging, and the addon loader.
 - `src/protocol/` is the runtime-neutral client/server contract boundary and must not import either implementation tree.
+  `crates/server/src/models/protocol.rs` enforces the same limits on the server.
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
-- Feature entrypoints are explicit: `src/server/command/index.ts`, `src/server/spawn/index.ts`,
-  `src/server/socketServer/index.ts`, and `src/client/wetty/term/index.ts`.
+
+Run the Rust tests with `cargo test --workspace` (or `mise run test` for everything), and lint with
+`cargo clippy --workspace --all-targets --all-features`.
 
 Lifecycle state should follow the same pattern across runtimes: keep a small discriminated state inside a functional
 closure, expose named transitions, and make disposal idempotent. Use string-literal `status` unions instead of runtime

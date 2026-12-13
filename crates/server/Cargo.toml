@@ -1,0 +1,58 @@
+[package]
+name                   = "wetty-server"
+version                = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+description            = "The WeTTY HTTP and Socket.IO server, loaded by the Node.js CLI as a native addon"
+repository.workspace   = true
+license.workspace      = true
+publish                = false
+
+[features]
+node = ["dep:napi", "dep:napi-build", "dep:napi-derive"]
+
+[lib]
+# cdylib: the .node addon Node.js loads. rlib: what tests/ link against.
+crate-type = ["cdylib", "rlib"]
+name       = "wetty_server"
+
+[dependencies]
+axum                        = { version = "0.8.9", features = ["macros"] }
+axum-server                 = { version = "0.7", features = ["tls-rustls-no-provider"] }
+bytes                       = "1"
+http                        = "1"
+libc                        = "0.2"
+metrics                     = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
+portable-pty                = "0.8"
+rustls                      = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde                       = { version = "1", features = ["derive"] }
+serde_json                  = "1"
+socketioxide                = { version = "0.15", features = ["tracing"] }
+thiserror                   = "2"
+tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tower                       = "0.5"
+tower-http                  = { version = "0.6", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
+tower-telemetry             = { version = "0.3.1", features = ["axum", "process-metrics", "runtime-metrics"] }
+tracing                     = "0.1"
+tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url                         = "2"
+
+# The Node.js bridge. Only the .node build turns it on (`--features node`):
+# `cargo test` links without Node's C symbols.
+napi        = { version = "2", default-features = false, features = ["async", "napi6"], optional = true }
+napi-derive = { version = "2", optional = true }
+
+[dev-dependencies]
+futures-util      = "0.3"
+http-body-util    = "0.1"
+rcgen             = "0.13"
+reqwest           = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio             = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.29"
+
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+[lints]
+workspace = true

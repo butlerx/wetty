@@ -168,6 +168,12 @@ if (!opts.help) {
       setLevel(conf.logLevel);
       return start(conf.ssh, conf.server, conf.command, conf.forceSSH, conf.ssl);
     })
+    .then((server) => {
+      process.once('SIGTERM', () => {
+        server.close();
+      });
+      return server.wait();
+    })
     .catch((err: unknown) => {
       logger().error('error in server', {
         err: err instanceof Error ? err.message : String(err),

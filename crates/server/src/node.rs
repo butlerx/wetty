@@ -1,0 +1,250 @@
+//! The Node.js addon: `start(options)` and the `ServerHandle` it resolves to.
+//!
+//! The CLI resolves defaults, the config file and flags; this module turns
+//! what it passes into checked config, refusing what can't work.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use napi::bindgen_prelude::*;
+use napi_derive::napi;
+use tokio::task::JoinHandle;
+
+use crate::config::server::MissingOrigin;
+use crate::config::{
+    AssetMode, BasePath, CommandConfig, ConfigError, Framing, Listen, OriginPolicy, Secret,
+    ServerConfig, SshConfig, TlsConfig,
+};
+use crate::error::Error as ServerError;
+use crate::shutdown::Trigger;
+use crate::telemetry::{self, LogFormat, LogLevel};
+use crate::{StartConfig, start as start_server};
+
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// SSH options, as the CLI resolved them.
+#[napi(object)]
+pub struct SshOptions {
+    pub user: String,
+    pub host: String,
+    pub auth: String,
+    pub port: u32,
+    pub known_hosts: String,
+    pub allow_remote_hosts: bool,
+    pub allow_remote_command: bool,
+    pub pass: Option<String>,
+    pub key: Option<String>,
+    pub config: Option<String>,
+}
+
+/// Server options, as the CLI resolved them.
+#[napi(object)]
+pub struct ServerOptions {
+    pub base: String,
+    pub port: u32,
+    pub host: String,
+    /// A Unix socket path to listen on instead of `host:port`.
+    pub socket: Option<String>,
+    pub title: String,
+    pub allow_iframe: bool,
+    pub ping_interval: Option<f64>,
+    pub ping_timeout: Option<f64>,
+    pub allowed_origins: Vec<String>,
+    pub allow_missing_origin: bool,
+}
+
+#[napi(object)]
+pub struct SslOptions {
+    pub key: String,
+    pub cert: String,
+}
+
+#[napi(object)]
+pub struct StartOptions {
+    pub ssh: SshOptions,
+    pub server: ServerOptions,
+    pub command: String,
+    pub force_ssh: bool,
+    pub ssl: Option<SslOptions>,
+    /// A winston level name.
+    pub log_level: String,
+    /// The compiled client: `<package>/build`.
+    pub build_dir: String,
+    /// `NODE_ENV=development`: pretty logs and the dev client bundle.
+    pub development: bool,
+}
+
+/// The serve task, taken by the first `wait()`.
+type ServeTask = Arc<tokio::sync::Mutex<Option<JoinHandle<std::result::Result<(), ServerError>>>>>;
+
+/// A running server.
+#[napi]
+pub struct ServerHandle {
+    trigger: Mutex<Option<Trigger>>,
+    task: ServeTask,
+}
+
+#[napi]
+impl ServerHandle {
+    /// Starts a graceful shutdown.
+    #[napi]
+    pub fn close(&self) {
+        if let Some(trigger) = self
+            .trigger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            trigger.fire();
+        }
+    }
+
+    /// Resolves when the server has stopped; rejects if it failed.
+    ///
+    /// # Errors
+    /// When the promise can't be created.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn wait(&self, env: Env) -> Result<Object> {
+        let task = Arc::clone(&self.task);
+        env.spawn_future(async move {
+            let Some(task) = task.lock().await.take() else {
+                return Ok(());
+            };
+            match task.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(napi_error(&error)),
+                Err(error) => Err(Error::from_reason(error.to_string())),
+            }
+        })
+    }
+}
+
+/// Starts the server. Resolves once it is listening.
+///
+/// # Errors
+/// Rejects when the configuration is unusable or the server can't listen.
+#[napi]
+pub async fn start(options: StartOptions) -> Result<ServerHandle> {
+    let format = if options.development {
+        LogFormat::Pretty
+    } else {
+        LogFormat::Json
+    };
+    telemetry::init(LogLevel::from_winston(&options.log_level), format);
+    let config = start_config(options).map_err(|error| napi_error(&error))?;
+    let running = start_server(config)
+        .await
+        .map_err(|error| napi_error(&error))?;
+    Ok(ServerHandle {
+        trigger: Mutex::new(Some(running.trigger)),
+        task: Arc::new(tokio::sync::Mutex::new(Some(running.task))),
+    })
+}
+
+fn start_config(options: StartOptions) -> std::result::Result<StartConfig, ConfigError> {
+    let StartOptions {
+        ssh,
+        server,
+        command,
+        force_ssh,
+        ssl,
+        build_dir,
+        development,
+        ..
+    } = options;
+    let port =
+        |port: u32| u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)));
+    let missing = if server.allow_missing_origin {
+        MissingOrigin::Allow
+    } else {
+        MissingOrigin::SameOriginOnly
+    };
+    let server_config = ServerConfig {
+        base: BasePath::parse(&server.base),
+        listen: match server.socket.filter(|socket| !socket.is_empty()) {
+            Some(socket) => Listen::Unix(PathBuf::from(socket)),
+            None => Listen::Tcp {
+                host: server.host,
+                port: port(server.port)?,
+            },
+        },
+        title: server.title,
+        framing: if server.allow_iframe {
+            Framing::Any
+        } else {
+            Framing::SameOrigin
+        },
+        ping_interval: heartbeat(
+            server.ping_interval,
+            ServerConfig::DEFAULT_PING_INTERVAL,
+            "pingInterval",
+        ),
+        ping_timeout: heartbeat(
+            server.ping_timeout,
+            ServerConfig::DEFAULT_PING_TIMEOUT,
+            "pingTimeout",
+        ),
+        origins: OriginPolicy::new(server.allowed_origins.iter().map(String::as_str), missing)?,
+        tls: ssl.map(|ssl| TlsConfig {
+            key: ssl.key.into(),
+            cert: ssl.cert.into(),
+        }),
+        build_dir: build_dir.into(),
+        assets: if development {
+            AssetMode::Development
+        } else {
+            AssetMode::Production
+        },
+        shutdown_timeout: SHUTDOWN_TIMEOUT,
+    };
+    let commands = CommandConfig {
+        ssh: SshConfig {
+            user: Some(ssh.user).filter(|user| !user.is_empty()),
+            host: ssh.host,
+            auth: ssh.auth,
+            port: port(ssh.port)?,
+            known_hosts: ssh.known_hosts,
+            allow_remote_hosts: ssh.allow_remote_hosts,
+            allow_remote_command: ssh.allow_remote_command,
+            pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
+            key: ssh.key.filter(|key| !key.is_empty()),
+            config: ssh.config.filter(|config| !config.is_empty()),
+        },
+        command,
+        force_ssh,
+    };
+    Ok(StartConfig {
+        server: server_config,
+        commands,
+    })
+}
+
+/// A heartbeat in milliseconds. Socket.IO turns a non-positive or fractional
+/// value into a tight ping loop, so those fall back to the default.
+fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Duration {
+    match value {
+        None => default,
+        Some(ms) if ms.is_finite() && ms >= 1.0 && ms.fract() == 0.0 => {
+            Duration::from_secs_f64(ms / 1000.0)
+        }
+        Some(ms) => {
+            tracing::warn!(
+                option,
+                value = ms,
+                default_ms = default.as_millis(),
+                "ignoring invalid heartbeat value, using default"
+            );
+            default
+        }
+    }
+}
+
+/// The error and its causes, as one message for JavaScript.
+fn napi_error(error: &(dyn std::error::Error + 'static)) -> Error {
+    let message = std::iter::successors(Some(error), |error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    Error::from_reason(message)
+}

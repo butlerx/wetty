@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rm } from 'node:fs/promises';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { copy } from 'esbuild-plugin-copy';
@@ -106,6 +106,45 @@ async function buildServer() {
   await cmd('pnpm', ['tsc', '-p', 'tsconfig.node.json', '--incremental', 'false']);
 }
 
+/** The shared library cargo built for the addon, from its JSON messages.
+ * @param {string} messages
+ * @returns {string}
+ */
+function addonArtifact(messages) {
+  const library = messages
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => /** @type {{reason?: string, target?: {name?: string}, filenames?: string[]}} */ (JSON.parse(line)))
+    .filter((message) => message.reason === 'compiler-artifact' && message.target?.name === 'wetty_server')
+    .flatMap((message) => message.filenames ?? [])
+    .find((file) => /\.(so|dylib|dll)$/.test(file));
+  if (library === undefined) throw new Error('cargo built no wetty_server library');
+  return library;
+}
+
+/** Builds the Rust server and copies it to build/wetty_server.node.
+ * @param {boolean} release
+ */
+async function buildAddon(release) {
+  const args = ['build', '-p', 'wetty-server', '--features', 'node', '--message-format=json-render-diagnostics'];
+  if (release) args.push('--release');
+  const cargo = spawn('cargo', args, { cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'inherit'] });
+  /** @type {Buffer[]} */
+  const output = [];
+  cargo.stdout.on('data', (chunk) => output.push(chunk));
+  await new Promise((resolve, reject) => {
+    cargo.once('error', reject);
+    cargo.once('exit', (code) =>
+      code === 0 ? resolve(undefined) : reject(new Error(`cargo failed with exit code ${String(code)}`)),
+    );
+  });
+  await mkdir(new URL('./build', import.meta.url), { recursive: true });
+  await copyFile(
+    addonArtifact(Buffer.concat(output).toString()),
+    new URL('./build/wetty_server.node', import.meta.url),
+  );
+}
+
 /** @param {import('node:child_process').ChildProcess} proc
  * @param {NodeJS.Signals} signal
  */
@@ -142,6 +181,7 @@ async function stopWatcher(watcher) {
 }
 
 async function watchBuild() {
+  await buildAddon(false);
   const clientContext = await buildClient(true);
   const serverWatcher = spawnCommand(
     'pnpm',
@@ -192,6 +232,7 @@ export async function main() {
   });
   await buildClient(false);
   await buildServer();
+  await buildAddon(!process.argv.includes('--debug'));
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

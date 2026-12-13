@@ -1,0 +1,122 @@
+//! The page, asset, metrics and fallback routes, through the real router.
+
+use axum::body::Body;
+use http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+use wetty_server::middleware::{OriginGuard, SecurityHeaders};
+use wetty_server::routes::{self, pages::Page};
+use wetty_server::services::sessions::SessionService;
+use wetty_server::state::AppState;
+
+use crate::{command_config, server_config};
+
+fn app(base: &str) -> axum::Router {
+    let server = server_config(base);
+    let state = AppState::new(
+        SessionService::new(command_config(None), false),
+        Page::new(&server.base, &server.title, server.assets),
+        OriginGuard::new(server.origins.clone(), server.base.join("/socket.io")),
+        SecurityHeaders::new(server.framing, false),
+        wetty_server::metrics::install().expect("metrics recorder"),
+    );
+    routes::router(state, &server).0
+}
+
+async fn get(app: axum::Router, path: &str) -> http::Response<Body> {
+    let request = Request::get(path)
+        .header(header::HOST, "localhost:3000")
+        .body(Body::empty())
+        .expect("request");
+    app.oneshot(request).await.expect("infallible")
+}
+
+async fn text(response: http::Response<Body>) -> String {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    String::from_utf8(bytes.to_vec()).expect("utf-8 body")
+}
+
+#[tokio::test]
+async fn the_page_is_served_at_the_base_and_ssh_paths() {
+    for path in ["/wetty", "/wetty/ssh/alice"] {
+        let response = get(app("/wetty"), path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(
+            response.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .expect("ascii")
+                .starts_with("text/html")
+        );
+        let body = text(response).await;
+        assert!(body.contains("<title>WeTTY test</title>"));
+        assert!(body.contains(r#"src="/wetty/client/wetty.js""#));
+    }
+}
+
+#[tokio::test]
+async fn pages_carry_the_security_headers() {
+    let response = get(app("/"), "/").await;
+    let headers = response.headers();
+    assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(
+        headers[header::REFERRER_POLICY],
+        "no-referrer-when-downgrade"
+    );
+    let csp = headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("ascii");
+    assert!(
+        csp.contains("connect-src 'self' ws://localhost:3000"),
+        "{csp}"
+    );
+}
+
+#[tokio::test]
+async fn client_assets_and_the_service_worker_are_served() {
+    let response = get(app("/wetty"), "/wetty/client/wetty.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("console.log"));
+    let response = get(app("/wetty"), "/wetty/sw.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_trailing_slash_redirects_to_the_path_without_it() {
+    let response = get(app("/wetty"), "/wetty/?x=1").await;
+    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.headers()[header::LOCATION], "/wetty?x=1");
+}
+
+#[tokio::test]
+async fn a_redirect_never_leaves_the_host() {
+    for path in ["//evil.com/", "/\\evil.com/"] {
+        let response = get(app("/"), path).await;
+        assert_eq!(response.headers()[header::LOCATION], "/", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_paths_get_the_problem_body() {
+    let response = get(app("/"), "/nothing-here").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = text(response).await;
+    assert!(body.contains(r#""code":"not-found""#), "{body}");
+}
+
+#[tokio::test]
+async fn metrics_record_requests_by_route_never_by_raw_path() {
+    let app = app("/");
+    get(app.clone(), "/ssh/some-secret-username").await;
+    let response = get(app, "/metrics").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert!(body.contains("http_server_requests_total"), "{body}");
+    assert!(body.contains(r#"http_route="/ssh/{user}""#), "{body}");
+    assert!(!body.contains("some-secret-username"));
+}

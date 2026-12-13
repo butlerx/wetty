@@ -107,10 +107,26 @@ Both flags also accept the `PINGINTERVAL` and `PINGTIMEOUT` environment variable
 The unauthenticated metrics endpoint is `${base}/metrics` (`/metrics` with the default base). Restrict access at your
 reverse proxy if it exposes operational data you do not want to make public.
 
-HTTP metrics use five fixed route families: the terminal page, `/ssh/:user`, `/client/*`, `/sw.js`, and `unmatched`,
-prefixed by the configured base where applicable. Usernames, asset names, unknown paths and query strings are never
-retained as labels. Methods use the seven common HTTP methods or `OTHER`, and statuses are grouped into `2XX`, `3XX`,
-`4XX`, or `5XX`. Scrapes are not counted.
+Metrics follow OpenTelemetry's semantic conventions, with Prometheus naming:
+
+| Metric                                   | Type      | What it is                                     |
+| ---------------------------------------- | --------- | ---------------------------------------------- |
+| `wetty_connections`                      | gauge     | open terminal sessions                         |
+| `http_server_requests_total`             | counter   | HTTP requests                                  |
+| `http_server_request_duration_seconds`   | histogram | time to the end of the response body           |
+| `http_server_time_to_first_byte_seconds` | histogram | time to the response headers                   |
+| `http_server_request_body_size_bytes`    | histogram | request body size                              |
+| `http_server_response_body_size_bytes`   | histogram | response body size                             |
+| `http_server_active_requests`            | gauge     | requests in progress                           |
+| `process_*`, `tokio_runtime_*`           | various   | CPU, memory, file descriptors, runtime threads |
+
+HTTP metrics are labelled with `http_request_method`, `http_response_status_code`, `url_scheme`,
+`network_protocol_version`, and `http_route` when a route matched: the terminal page, `/ssh/{user}`, or `/metrics`,
+prefixed by the configured base. Usernames, asset names, unknown paths and query strings are never labels.
+
+WeTTY 5 renamed these metrics. `http_requests_total`, `http_request_duration_seconds`, `http_request_length_bytes`,
+`http_response_length_bytes` and the `nodejs_*` metrics are gone; update dashboards to the names above.
+`wetty_connections` is unchanged.
 
 ## Log Level
 

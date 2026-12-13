@@ -35,4 +35,4 @@ hooks = [{ id = "conventional-pre-commit", stages = ["commit-msg"] }]
 
 [[repos]]
 repo  = "local"
-hooks = [{ id = "eslint", name = "eslint", entry = "pnpm exec eslint --fix", language = "system", files = "^src/", types_or = ["ts", "javascript"] }, { id = "prettier", name = "prettier", entry = "pnpm exec prettier --write --ignore-unknown", language = "system", types_or = ["json", "markdown", "scss"] }]
+hooks = [{ id = "eslint", name = "eslint", entry = "pnpm exec eslint --fix", language = "system", files = "^src/", types_or = ["ts", "javascript"] }, { id = "prettier", name = "prettier", entry = "pnpm exec prettier --write --ignore-unknown", language = "system", types_or = ["json", "markdown", "scss"] }, { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --", language = "system", types = ["rust"] }, { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --all-features -- -D warnings", language = "system", types = ["rust"], pass_filenames = false }]

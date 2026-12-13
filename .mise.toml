@@ -1,6 +1,7 @@
 [tools]
 node       = "lts"
 pnpm       = "9.4.0"
+rust       = { version = "stable", components = "clippy,rustfmt" }
 prek       = "latest"
 tombi      = "1.11.2"
 zizmor     = "latest"
@@ -11,33 +12,41 @@ experimental = true
 lockfile     = true
 
 [tasks.build]
-description = "Compile TypeScript with esbuild"
+description = "Build the client, the CLI and the native server"
 run         = "pnpm build"
-sources     = ["src/**/*", "build.js", "package.json", "tsconfig*.json"]
+sources     = ["src/**/*", "crates/**/*", "Cargo.toml", "Cargo.lock", "build.js", "package.json", "tsconfig*.json"]
 outputs     = ["build/"]
 
 [tasks.test]
-description = "Run tests"
-depends     = ["build"]
-run         = "pnpm test"
+description = "Run all tests"
+depends     = ["test:rust", "test:ts"]
 alias       = "t"
 
+[tasks."test:ts"]
+description = "Run the TypeScript tests"
+depends     = ["build"]
+run         = "pnpm test"
+
+[tasks."test:rust"]
+description = "Run the Rust tests"
+run         = "cargo test --workspace"
+
 [tasks.lint]
-description = "Lint code with ESLint"
-run         = "pnpm lint"
+description = "Lint TypeScript with ESLint and Rust with clippy"
+run         = ["pnpm lint", "cargo clippy --workspace --all-targets --all-features -- -D warnings"]
 
 [tasks."lint:fix"]
 description = "Fix lint issues"
-run         = "pnpm lint:fix"
+run         = ["pnpm lint:fix", "cargo clippy --workspace --all-targets --all-features --fix --allow-dirty"]
 
 [tasks.format]
-description = "Format Markdown, JSON, SCSS and TOML"
-run         = ["pnpm exec prettier --write .", "tombi format"]
+description = "Format Markdown, JSON, SCSS, TOML and Rust"
+run         = ["pnpm exec prettier --write .", "tombi format", "cargo fmt --all"]
 alias       = "f"
 
 [tasks."format:check"]
 description = "Check formatting"
-run         = ["pnpm exec prettier --check .", "tombi format --check"]
+run         = ["pnpm exec prettier --check .", "tombi format --check", "cargo fmt --all --check"]
 
 [tasks."check:actions"]
 description = "Lint GitHub Actions workflows"
