@@ -22,7 +22,7 @@ axum                        = { version = "0.8.9", features = ["macros", "ws"] }
 axum-server                 = { version = "0.7", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
-getrandom                   = "0.3"
+getrandom                   = "0.4"
 http                        = "1"
 libc                        = "0.2"
 metrics                     = "0.24.6"
