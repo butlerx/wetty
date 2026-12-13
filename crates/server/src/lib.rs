@@ -97,13 +97,20 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
 
 async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
     match (&server.listen, &server.tls) {
-        (Listen::Tcp { host, port }, None) => tokio::net::TcpListener::bind((host.as_str(), *port))
-            .await
-            .map(Listener::Tcp)
-            .map_err(|source| Error::Bind {
+        (Listen::Tcp { host, port }, None) => {
+            let bind_error = |source| Error::Bind {
                 address: format!("{host}:{port}"),
                 source,
-            }),
+            };
+            let listener = tokio::net::TcpListener::bind((host.as_str(), *port))
+                .await
+                .map_err(bind_error)?;
+            listener
+                .local_addr()
+                .and_then(refuse_shadowed_loopback)
+                .map_err(bind_error)?;
+            Ok(Listener::Tcp(listener))
+        }
         (Listen::Tcp { host, port }, Some(tls)) => {
             // Installed once per process; a second call finds it already there.
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -111,7 +118,10 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
                 .await
                 .map_err(Error::Tls)?;
             let listener = std::net::TcpListener::bind((host.as_str(), *port))
-                .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+                .and_then(|listener| {
+                    refuse_shadowed_loopback(listener.local_addr()?)?;
+                    listener.set_nonblocking(true).map(|()| listener)
+                })
                 .map_err(|source| Error::Bind {
                     address: format!("{host}:{port}"),
                     source,
@@ -138,6 +148,51 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
         }),
         (Listen::Unix(_), Some(_)) => Err(config::ConfigError::TlsOnUnixSocket.into()),
     }
+}
+
+/// Fails when `bound`, a wildcard address, shares its port with another
+/// process's loopback listener.
+///
+/// tokio and std set `SO_REUSEADDR`, and on macOS and the BSDs that lets
+/// `0.0.0.0:3000` bind beside another process on `127.0.0.1:3000`, which then
+/// gets every `localhost` connection while `WeTTY` reports that it started.
+/// Linux refuses that bind itself. A loopback socket that binds beside our
+/// own wildcard one shows the port is ours; one that can't, that it isn't.
+fn refuse_shadowed_loopback(bound: std::net::SocketAddr) -> std::io::Result<()> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    if !cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )) || !bound.ip().is_unspecified()
+    {
+        return Ok(());
+    }
+    let loopback = SocketAddr::new(
+        match bound.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        },
+        bound.port(),
+    );
+    let probe = socket2::Socket::new(
+        socket2::Domain::for_address(loopback),
+        socket2::Type::STREAM,
+        None,
+    )?;
+    probe.set_reuse_address(true)?;
+    probe.bind(&loopback.into()).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "another process is listening on {loopback} and would get every localhost connection"
+            ),
+        )
+    })
 }
 
 /// Removes a socket file left by a previous run. Anything else at the path is left alone.

@@ -370,3 +370,41 @@ mod events {
         assert!(matches!(stopped, Ok(Ok(Ok(())))), "{stopped:?}");
     }
 }
+
+/// Another process on the loopback port would get every localhost
+/// connection: starting on the wildcard address must fail, not shadow it.
+#[tokio::test]
+async fn a_port_another_process_holds_on_loopback_is_refused() {
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = squatter.local_addr().expect("address").port();
+    let mut server = server_config("/");
+    server.listen = wetty_server::config::Listen::Tcp {
+        host: "0.0.0.0".into(),
+        port,
+    };
+    let started = wetty_server::start(StartConfig {
+        server,
+        commands: command_config(None),
+    })
+    .await;
+    assert!(
+        matches!(started, Err(wetty_server::error::Error::Bind { .. })),
+        "{started:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_wildcard_address_still_binds_a_free_port() {
+    let mut server = server_config("/");
+    server.listen = wetty_server::config::Listen::Tcp {
+        host: "0.0.0.0".into(),
+        port: 0,
+    };
+    let running = wetty_server::start(StartConfig {
+        server,
+        commands: command_config(None),
+    })
+    .await
+    .expect("a free port binds");
+    running.trigger.fire();
+}
