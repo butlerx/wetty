@@ -14,22 +14,23 @@ them but they are not required to use WeTTY in general.
 `Node` - WeTTY requires node 22.23.4+, 24.22.1+ or 26.12.1+ (see the README). We will install this locally for a non
 root user later in the guide.
 
-`python` - This should be installed by default but we will include it in our `apt-get` command to be safe.
+`openssh-client` - WeTTY runs `ssh` for each terminal. `curl` is used later in the guide.
 
-`build-essential` - We need this specifically for `node-gyp` to build packages when using `npm` to install packages.
+WeTTY ships its server prebuilt for Linux x64, arm64 and armv7, so nothing is compiled on install: no `build-essential`
+or `python` needed.
 
 As the `root` or `sudo` user run these commands:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential curl python
+sudo apt install -y curl openssh-client
 ```
 
 If you have no root access and just want to check the dependencies are installed you can use these commands:
 
 ```bash
-dpkg -s python | grep Status:
-dpkg -s build-essential | grep Status:
+dpkg -s curl | grep Status:
+dpkg -s openssh-client | grep Status:
 ```
 
 If the package is installed you will see this result:

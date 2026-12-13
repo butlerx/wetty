@@ -2,12 +2,16 @@
 
 WeTTY can be installed from source or from npm.
 
+The only prerequisite is [mise](https://mise.jdx.dev/getting-started.html). It installs the pinned Node, pnpm, Rust and
+the other tools the build uses, so you don't need any of them installed already.
+
 To install from source run:
 
 ```bash
 $ git clone https://github.com/butlerx/wetty.git
 $ cd wetty
-$ pnpm install
+$ mise install
+$ mise run install
 $ mise run build
 ```
 

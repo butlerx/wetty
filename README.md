@@ -22,9 +22,13 @@ block WebSockets.
 
 - node `^22.23.4 || ^24.22.1 || >=26.12.1` — only the Node lines that carry the fix for the Brotli decoder RCE
   (CVE-2026-111497); 18, 20, 23 and 25 are EOL and never get it
-- make
-- python
-- build-essential
+- an `ssh` client (OpenSSH), and `sshpass` if you use `--ssh-pass`
+- one of the platforms WeTTY ships a prebuilt server for, installed automatically with the package:
+  - Linux x64, arm64 or armv7, with glibc 2.17 or later, or musl (Alpine)
+  - macOS x64 or arm64
+
+Nothing is compiled on install, so you don't need a compiler, `make` or Python. On any other platform, build from
+source: [mise](https://mise.jdx.dev/) is all you need, see [the development docs](./docs/development.md).
 
 ## Install
 
