@@ -109,7 +109,7 @@ impl ServerHandle {
     /// # Errors
     /// When the promise can't be created.
     #[napi(ts_return_type = "Promise<void>")]
-    pub fn wait(&self, env: Env) -> Result<Object> {
+    pub fn wait<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
         let task = Arc::clone(&self.task);
         env.spawn_future(async move {
             let Some(task) = task.lock().await.take() else {
