@@ -78,7 +78,7 @@ async function detectAndDownload(
     duration: 10000,
     gravity: 'bottom',
     position: 'right',
-    backgroundColor: '#fff',
+    style: { background: '#fff' },
     stopOnFocus: true,
   }).showToast();
 }
