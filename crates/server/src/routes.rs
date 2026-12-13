@@ -117,10 +117,15 @@ pub async fn serve(
                         handle.graceful_shutdown(Some(drain));
                     }
                 });
-                axum_server::from_tcp_rustls(listener, config)
-                    .handle(handle)
-                    .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-                    .await
+                match axum_server::from_tcp_rustls(listener, config) {
+                    Ok(server) => {
+                        server
+                            .handle(handle)
+                            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             #[cfg(unix)]
             Listener::Unix(listener) => {

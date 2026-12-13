@@ -19,7 +19,7 @@ name       = "wetty_server"
 [dependencies]
 askama                      = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 axum                        = { version = "0.8.9", features = ["macros", "ws"] }
-axum-server                 = { version = "0.7", features = ["tls-rustls-no-provider"] }
+axum-server                 = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
