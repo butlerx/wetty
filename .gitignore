@@ -145,4 +145,5 @@ dist
 .svelte-kit
 
 # End of https://www.toptal.com/developers/gitignore/api/node
-/npm/*/*.node
+# Platform packages, generated at release by mise run release:stage
+/npm/

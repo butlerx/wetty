@@ -55,14 +55,14 @@ every check, including the dependency audit and the GitHub Actions lint. CI runs
 
 ## Releases
 
-npm users don't build Rust. Each release builds the addon for every supported platform
-(`.github/workflows/addon.workflow.yml`) and publishes it as its own package from `npm/<platform>/`, such as
-`@wettyoss/wetty-linux-x64-gnu`. `mise run release:prepare` lists them all as `wetty`'s `optionalDependencies`, so npm
-installs only the one that matches the machine, and the addon loader (`src/server/native/addon.ts`) falls back to it
-when there is no `build/wetty_server.node`.
+npm users don't build Rust. Each release builds the addon for every platform in the matrix of
+`.github/workflows/addon.workflow.yml` and publishes it as its own package, such as `@wettyoss/wetty-linux-x64-gnu`.
+`mise run release:stage` generates those packages under `npm/` from the built addons, and lists them all as `wetty`'s
+`optionalDependencies`, so npm installs only the one that matches the machine. The addon loader
+(`src/server/native/addon.ts`) falls back to it when there is no `build/wetty_server.node`.
 
-To support a new platform, add a `npm/<platform>/` package, a matrix entry in the addon workflow, and its name in
-`platformPackage`. Publish a new package once by hand and add this repository as its npm trusted publisher before the
+To support a new platform, add a matrix entry to the addon workflow and teach `platformPackage` its name; a test checks
+the two agree. Publish a new package once by hand and add this repository as its npm trusted publisher before the
 release workflow can publish it.
 
 The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with

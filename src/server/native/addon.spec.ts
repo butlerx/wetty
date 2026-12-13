@@ -1,5 +1,5 @@
 import 'mocha';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect } from 'chai';
 import { platformPackage } from './addon.js';
@@ -20,9 +20,11 @@ describe('platformPackage', () => {
     expect(platformPackage('linux', 'arm', musl)).to.equal('@wettyoss/wetty-linux-arm-musleabihf');
   });
 
-  it('matches a package in npm/ for every platform it names', () => {
-    const published = readdirSync(resolve('npm')).map(
-      (dir) => (JSON.parse(readFileSync(resolve('npm', dir, 'package.json'), 'utf8')) as { name: string }).name,
+  it('names a package for every platform the release builds', () => {
+    // The addon workflow's matrix is the list of published platforms.
+    const workflow = readFileSync(resolve('.github/workflows/addon.workflow.yml'), 'utf8');
+    const built = [...workflow.matchAll(/^\s*- platform: (\S+)$/gm)].map(
+      ([, platform]) => `@wettyoss/wetty-${platform}`,
     );
     const named = [
       platformPackage('darwin', 'arm64', glibc),
@@ -33,6 +35,7 @@ describe('platformPackage', () => {
       ]),
     ];
     const byName = (a: string, b: string) => a.localeCompare(b);
-    expect([...named].sort(byName)).to.deep.equal([...published].sort(byName));
+    expect(built).to.have.length(8);
+    expect([...named].sort(byName)).to.deep.equal([...built].sort(byName));
   });
 });
