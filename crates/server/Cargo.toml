@@ -49,7 +49,7 @@ napi-derive = { version = "2", optional = true }
 http-body-util    = "0.1"
 reqwest           = { version = "0.13", default-features = false, features = ["stream"] }
 tokio             = { version = "1", features = ["full"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 [build-dependencies]
 napi-build = { version = "2", optional = true }
