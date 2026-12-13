@@ -28,9 +28,19 @@ jobs:
         with:
           token: ${{ github.token }}
 
+  addon:
+    name: Native Addon
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/addon.workflow.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
   publish:
     name: Publish to npm
-    needs: release-please
+    needs:
+      - release-please
+      - addon
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -54,8 +64,32 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        run: pnpm build
+      - name: Build the client and CLI
+        run: pnpm build --skip-addon
+
+      - name: Download addons
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: addon-*
+          path: ${{ runner.temp }}/addons
+
+      - name: Stage platform packages
+        env:
+          ADDONS: ${{ runner.temp }}/addons
+        run: |
+          for dir in "$ADDONS"/addon-*; do
+            platform="${dir##*/addon-}"
+            test -d "npm/$platform"
+            cp "$dir/wetty_server.node" "npm/$platform/wetty_server.node"
+          done
+          node scripts/prepublish.js
+
+      # The platform packages go first so the wetty release never points at a missing one.
+      - name: Publish platform packages to npm
+        run: |
+          for dir in npm/*/; do
+            npm publish "$dir" --provenance --access public
+          done
 
       - name: Publish to npm
         run: npm publish --provenance --access public

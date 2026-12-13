@@ -42,8 +42,24 @@ Building needs a Rust toolchain as well as Node: the HTTP and Socket.IO server i
   `crates/server/src/models/protocol.rs` enforces the same limits on the server.
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
 
-Run the Rust tests with `cargo test --workspace` (or `mise run test` for everything), and lint with
-`cargo clippy --workspace --all-targets --all-features`.
+Run the Rust tests with `mise run test:rust` (cargo nextest) or `cargo test --workspace`, everything with
+`mise run test`, and lint with `mise run lint`. `mise run check` also audits dependencies and the GitHub Actions
+workflows.
+
+## Releases
+
+npm users don't build Rust. Each release builds the addon for every supported platform
+(`.github/workflows/addon.workflow.yml`) and publishes it as its own package from `npm/<platform>/`, such as
+`@wettyoss/wetty-linux-x64-gnu`. `scripts/prepublish.js` lists them all as `wetty`'s `optionalDependencies`, so npm
+installs only the one that matches the machine, and the addon loader (`src/server/native/addon.ts`) falls back to it
+when there is no `build/wetty_server.node`.
+
+To support a new platform, add a `npm/<platform>/` package, a matrix entry in the addon workflow, and its name in
+`platformPackage`. Publish a new package once by hand and add this repository as its npm trusted publisher before the
+release workflow can publish it.
+
+The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
+`cargo zigbuild`.
 
 Lifecycle state should follow the same pattern across runtimes: keep a small discriminated state inside a functional
 closure, expose named transitions, and make disposal idempotent. Use string-literal `status` unions instead of runtime

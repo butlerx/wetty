@@ -9,6 +9,7 @@
   "exports": "./build/server.js",
   "files": [
     "build/",
+    "!build/*.node",
     "conf/"
   ],
   "scripts": {
@@ -16,7 +17,6 @@
     "clean": "rm -rf build",
     "contributor": "all-contributors",
     "dev": "NODE_ENV=development concurrently --kill-others --raw --success first \"pnpm build --watch\" \"nodemon -w build -i build/client -w conf/config.json5 --delay 200ms ./build/main.js -- --conf conf/config.json5\"",
-    "docker-compose-entrypoint": "ssh-keyscan -H wetty-ssh >> ~/.ssh/known_hosts; pnpm start",
     "lint": "eslint src",
     "lint:fix": "eslint --fix src",
     "start": "NODE_ENV=production node ./build/main.js",

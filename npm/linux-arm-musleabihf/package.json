@@ -1,0 +1,29 @@
+{
+  "name": "@wettyoss/wetty-linux-arm-musleabihf",
+  "version": "0.0.0",
+  "description": "The WeTTY server for Linux armv7 (musl)",
+  "main": "wetty_server.node",
+  "files": [
+    "wetty_server.node"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm"
+  ],
+  "libc": [
+    "musl"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butlerx/wetty.git"
+  },
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

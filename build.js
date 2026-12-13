@@ -232,7 +232,8 @@ export async function main() {
   });
   await buildClient(false);
   await buildServer();
-  await buildAddon(!process.argv.includes('--debug'));
+  // Releases build the addon per platform in CI and pass --skip-addon here.
+  if (!process.argv.includes('--skip-addon')) await buildAddon(!process.argv.includes('--debug'));
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

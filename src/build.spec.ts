@@ -163,6 +163,8 @@ describe('build process execution', () => {
       ]) {
         expect(existsSync(resolve(packageRoot, asset)), asset).to.equal(true);
       }
+      // The addon ships in the per-platform packages, not in wetty itself.
+      expect(existsSync(resolve(packageRoot, 'build/wetty_server.node'))).to.equal(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

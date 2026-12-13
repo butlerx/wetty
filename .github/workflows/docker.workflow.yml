@@ -18,7 +18,8 @@ jobs:
   docker:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # The Rust server is cross-compiled in every job.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

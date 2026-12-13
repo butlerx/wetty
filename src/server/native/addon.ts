@@ -1,6 +1,7 @@
 /**
  * Loads the Rust server, the native addon built from `crates/server`.
  */
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,10 +64,49 @@ export const buildDir = resolve(
   'build',
 );
 
+/** Whether this Node.js links against musl rather than glibc. */
+function isMusl(): boolean {
+  const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
+  return report.header?.glibcVersionRuntime === undefined;
+}
+
+/** The npm package holding the prebuilt addon for this platform. */
+export function platformPackage(
+  platform: string = process.platform,
+  arch: string = process.arch,
+  musl = isMusl,
+): string {
+  if (platform !== 'linux') return `@wettyoss/wetty-${platform}-${arch}`;
+  const libc = musl() ? 'musl' : 'gnu';
+  return `@wettyoss/wetty-linux-${arch}-${libc}${arch === 'arm' ? 'eabihf' : ''}`;
+}
+
 let addon: Addon | undefined;
 
-/** The addon, loaded on first use so importing the API needs no native code. */
+/**
+ * The addon, loaded on first use so importing the API needs no native code.
+ *
+ * A locally built addon (a source checkout or the container image) wins over the
+ * prebuilt one npm installed for this platform.
+ */
 export function loadAddon(): Addon {
-  addon ??= createRequire(import.meta.url)(resolve(buildDir, 'wetty_server.node')) as Addon;
+  if (addon !== undefined) return addon;
+  const require = createRequire(import.meta.url);
+  const local = resolve(buildDir, 'wetty_server.node');
+  if (existsSync(local)) {
+    // eslint-disable-next-line import-x/no-dynamic-require -- the addon's path depends on the platform
+    addon = require(local) as Addon;
+    return addon;
+  }
+  const name = platformPackage();
+  try {
+    // eslint-disable-next-line import-x/no-dynamic-require -- the addon's path depends on the platform
+    addon = require(name) as Addon;
+  } catch (cause) {
+    throw new Error(
+      `WeTTY has no server for ${process.platform}-${process.arch}: install ${name}, or build from source with pnpm build`,
+      { cause },
+    );
+  }
   return addon;
 }

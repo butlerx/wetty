@@ -2,6 +2,21 @@
 
 lockfile_version = 3
 
+[[tools."cargo:cargo-audit"]]
+version = "0.23.0"
+backend = "cargo:cargo-audit"
+specifiers = ["latest"]
+
+[[tools."cargo:cargo-binstall"]]
+version = "1.29.0"
+backend = "cargo:cargo-binstall"
+specifiers = ["latest"]
+
+[[tools."cargo:cargo-nextest"]]
+version = "0.9.129"
+backend = "cargo:cargo-nextest"
+specifiers = ["latest"]
+
 [[tools.node]]
 version = "26.13.1"
 backend = "core:node"
@@ -121,6 +136,15 @@ checksum = "sha256:4a506e19a95a1bbf40f304b245446c32078c7be4d5b7e4cb412ea93a0cf8b
 url = "https://github.com/j178/prek/releases/download/v0.5.10/prek-x86_64-pc-windows-msvc.zip"
 url_api = "https://api.github.com/repos/j178/prek/releases/assets/707839436"
 provenance = "github-attestations"
+
+[[tools.rust]]
+version = "stable"
+backend = "core:rust"
+specifiers = ["stable"]
+
+[tools.rust.options]
+components = "rust-analyzer"
+profile = "default"
 
 [[tools.shellcheck]]
 version = "0.11.0"

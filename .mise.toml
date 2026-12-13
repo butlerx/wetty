@@ -1,15 +1,19 @@
 [tools]
-node       = "lts"
-pnpm       = "9.4.0"
-rust       = { version = "stable", components = "clippy,rustfmt" }
-prek       = "latest"
-tombi      = "1.11.2"
-zizmor     = "latest"
-shellcheck = "latest"
+node                   = "lts"
+pnpm                   = "9.4.0"
+rust                   = { version = "stable", profile = "default", components = "rust-analyzer" }
+prek                   = "latest"
+tombi                  = "1.11.2"
+zizmor                 = "latest"
+shellcheck             = "latest"
+"cargo:cargo-binstall" = "latest"
+"cargo:cargo-audit"    = "latest"
+"cargo:cargo-nextest"  = "latest"
 
 [settings]
-experimental = true
-lockfile     = true
+experimental   = true
+lockfile       = true
+cargo.binstall = true
 
 [tasks.build]
 description = "Build the client, the CLI and the native server"
@@ -29,7 +33,8 @@ run         = "pnpm test"
 
 [tasks."test:rust"]
 description = "Run the Rust tests"
-run         = "cargo test --workspace"
+usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
+run         = "cargo nextest run --workspace ${usage_args:-}"
 
 [tasks.lint]
 description = "Lint TypeScript with ESLint and Rust with clippy"
@@ -48,13 +53,17 @@ alias       = "f"
 description = "Check formatting"
 run         = ["pnpm exec prettier --check .", "tombi format --check", "cargo fmt --all --check"]
 
+[tasks.audit]
+description = "Audit Rust dependencies for known vulnerabilities"
+run         = "cargo audit"
+
 [tasks."check:actions"]
 description = "Lint GitHub Actions workflows"
 run         = "zizmor --no-progress .github"
 
 [tasks.check]
-description = "Run all checks (format, lint, build, test)"
-depends     = ["format:check", "lint", "build", "test"]
+description = "Run all checks (format, lint, build, test, audit, actions)"
+depends     = ["format:check", "lint", "build", "test", "audit", "check:actions"]
 
 [tasks.hooks]
 description = "Install the prek git hooks"

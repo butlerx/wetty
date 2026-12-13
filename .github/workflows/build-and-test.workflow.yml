@@ -33,17 +33,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
 
-      - name: Check Rust formatting
-        run: cargo fmt --all --check
-
-      - name: Lint Rust
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Cache Dependencies
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-on-failure: true
+          cache-all-crates: true
 
       - name: Test Rust
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+        env:
+          CARGO_TERM_COLOR: always
 
       - run: pnpm build
         name: Build the client, CLI and native server
