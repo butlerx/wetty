@@ -1,0 +1,72 @@
+/**
+ * The terminal wire protocol, shared by both transports.
+ *
+ * - WebSocket (`{base}/ws`): binary frames carry terminal bytes both ways;
+ *   text frames carry JSON control messages.
+ * - Event stream (`{base}/events`) with POSTs to `{base}/input` (bytes) and
+ *   `{base}/control` (JSON), for proxies that block WebSockets. Output comes
+ *   as `data` events holding a JSON string; control as `login`/`logout`
+ *   events holding their JSON.
+ *
+ * `fixtures/messages.json` holds representative messages; the Rust server's
+ * tests read the same file.
+ */
+
+/** Terminal dimensions sent by the browser when xterm is resized. */
+export interface TerminalDimensions {
+  cols: number;
+  rows: number;
+}
+
+/** A control message the browser sends. */
+export type ClientControl = { type: 'resize'; cols: number; rows: number } | { type: 'commit'; size: number };
+
+/** A control message the server sends. */
+export type ServerControl = { type: 'login' } | { type: 'logout' };
+
+/** The names the server's control messages go by, as event-stream events too. */
+export const serverControlTypes = ['login', 'logout'] as const satisfies ServerControl['type'][];
+
+/** The header naming an event-stream session in its POSTs. */
+export const SESSION_HEADER = 'X-WeTTY-Session';
+
+/** The most terminal input the server takes in one message. */
+export const MAX_INPUT_BYTES = 1_000_000;
+
+/** What the browser sends a session. */
+export interface ClientToServerEvents {
+  input(input: string, binary?: boolean): void;
+  resize(dimensions: TerminalDimensions): void;
+  commit(size: number): void;
+}
+
+/** What a session tells the browser, and how the connection fares. */
+export interface ServerToClientEvents {
+  connect(): void;
+  data(data: string): void;
+  login(): void;
+  logout(): void;
+  disconnect(reason?: string): void;
+}
+
+/** Parses a server control message; `undefined` for anything else. */
+export function parseServerControl(json: string): ServerControl | undefined {
+  let message: unknown;
+  try {
+    message = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (typeof message !== 'object' || message === null || !('type' in message)) return undefined;
+  const { type } = message;
+  return serverControlTypes.find((known) => known === type) === undefined ? undefined : ({ type } as ServerControl);
+}
+
+/**
+ * Terminal input as bytes. xterm hands binary input (from `onBinary`) as a
+ * string with one byte per character; everything else is UTF-8.
+ */
+export function inputBytes(input: string, binary = false): Uint8Array<ArrayBuffer> {
+  if (!binary) return new TextEncoder().encode(input);
+  return Uint8Array.from(input, (char) => char.charCodeAt(0) % 256);
+}

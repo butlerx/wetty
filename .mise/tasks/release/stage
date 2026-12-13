@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+//MISE description="Generate an npm package per CI-built addon and list them as wetty's optionalDependencies"
+//USAGE arg "<addons>" help="Directory holding one addon-<platform>/wetty_server.node per platform"
+/**
+ * Generates npm/<platform>/ for every addon the release built, from the
+ * artifact's name alone: `addon-linux-arm-gnueabihf` becomes
+ * `@wettyoss/wetty-linux-arm-gnueabihf`, limited to Linux, arm and glibc.
+ *
+ * Each package takes wetty's version, engines and repository, and wetty lists
+ * them all as optionalDependencies, so npm installs only the one matching the
+ * machine. The addon loader (src/server/native/addon.ts) names the same
+ * packages.
+ */
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const SCOPE = '@wettyoss';
+const ADDON = 'wetty_server.node';
+
+const addons = process.env.usage_addons;
+if (addons === undefined) throw new Error('pass the directory of downloaded addons');
+
+/** @param {string} os */
+const osName = (os) => ({ linux: 'Linux', darwin: 'macOS' })[os] ?? os;
+/** @param {string} cpu */
+const cpuName = (cpu) => (cpu === 'arm' ? 'armv7' : cpu);
+
+/**
+ * Splits a platform such as linux-arm-gnueabihf into npm's os, cpu and libc.
+ * @param {string} platform
+ */
+function parsePlatform(platform) {
+  const [os, cpu, abi] = platform.split('-');
+  if (os === undefined || cpu === undefined) throw new Error(`can't read platform ${platform}`);
+  /** @type {string | undefined} */
+  let libc;
+  if (abi?.startsWith('gnu')) libc = 'glibc';
+  else if (abi?.startsWith('musl')) libc = 'musl';
+  else if (abi !== undefined) throw new Error(`unknown ABI ${abi} in ${platform}`);
+  return { os, cpu, libc };
+}
+
+const rootPackage = JSON.parse(await readFile('package.json', 'utf8'));
+const github = /github\.com[/:](.+?)(?:\.git)?$/.exec(String(rootPackage.repository))?.[1];
+if (github === undefined) throw new Error('package.json has no GitHub repository');
+
+await rm('npm', { recursive: true, force: true });
+
+/** @type {Record<string, string>} */
+const optionalDependencies = {};
+const artifacts = (await readdir(addons)).filter((name) => name.startsWith('addon-')).sort();
+if (artifacts.length === 0) throw new Error(`${addons} holds no addon-<platform> directories`);
+
+for (const artifact of artifacts) {
+  const platform = artifact.slice('addon-'.length);
+  const { os, cpu, libc } = parsePlatform(platform);
+  const name = `${SCOPE}/wetty-${platform}`;
+  const label = `${osName(os)} ${cpuName(cpu)}${libc === undefined ? '' : ` (${libc})`}`;
+  const dir = join('npm', platform);
+  await mkdir(dir, { recursive: true });
+  await copyFile(join(addons, artifact, ADDON), join(dir, ADDON));
+  const platformPackage = {
+    name,
+    version: rootPackage.version,
+    description: `The WeTTY server for ${label}`,
+    main: ADDON,
+    files: [ADDON],
+    os: [os],
+    cpu: [cpu],
+    ...(libc === undefined ? {} : { libc: [libc] }),
+    license: rootPackage.license,
+    repository: { type: 'git', url: `git+https://github.com/${github}.git` },
+    engines: rootPackage.engines,
+    publishConfig: { access: 'public' },
+  };
+  await writeFile(join(dir, 'package.json'), `${JSON.stringify(platformPackage, null, 2)}\n`);
+  await writeFile(
+    join(dir, 'README.md'),
+    `# \`${name}\`\n\nThe native WeTTY server for ${label}. Install [\`wetty\`](https://www.npmjs.com/package/wetty) instead: it depends on this package and loads it.\n`,
+  );
+  optionalDependencies[name] = rootPackage.version;
+}
+
+rootPackage.optionalDependencies = optionalDependencies;
+await writeFile('package.json', `${JSON.stringify(rootPackage, null, 2)}\n`);
+console.log(`Generated ${String(artifacts.length)} platform packages at ${rootPackage.version}`);

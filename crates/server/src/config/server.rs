@@ -1,0 +1,315 @@
+//! [`ServerConfig`]: where the server listens and what it serves.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::models::Origin;
+
+/// HTTP and terminal transport options.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub base: BasePath,
+    pub listen: Listen,
+    pub title: String,
+    pub framing: Framing,
+    pub ping_interval: Duration,
+    pub ping_timeout: Duration,
+    pub transport: Transport,
+    pub origins: OriginPolicy,
+    pub tls: Option<TlsConfig>,
+    /// The compiled client: `<package>/build`.
+    pub build_dir: PathBuf,
+    pub assets: AssetMode,
+    /// How long shutdown waits for open connections before dropping them.
+    pub shutdown_timeout: Duration,
+}
+
+impl ServerConfig {
+    /// The default heartbeat interval.
+    pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_millis(3000);
+    pub const DEFAULT_PING_TIMEOUT: Duration = Duration::from_millis(7000);
+}
+
+/// The URL path `WeTTY` is served under, without a trailing slash: `""` for the root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasePath(String);
+
+impl BasePath {
+    /// Trims trailing slashes and makes sure the path starts with one.
+    #[must_use]
+    pub fn parse(base: &str) -> Self {
+        let trimmed = base.trim_end_matches('/');
+        match trimmed {
+            "" => Self(String::new()),
+            path if path.starts_with('/') => Self(path.to_owned()),
+            path => Self(format!("/{path}")),
+        }
+    }
+
+    /// `""` for the root, otherwise `/wetty`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The path the index page is served at: `/` for the root.
+    #[must_use]
+    pub fn index(&self) -> &str {
+        if self.0.is_empty() { "/" } else { &self.0 }
+    }
+
+    /// A path under the base: `join("/client")` is `/wetty/client`.
+    #[must_use]
+    pub fn join(&self, path: &str) -> String {
+        format!("{}{path}", self.0)
+    }
+}
+
+/// Where the server listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listen {
+    Tcp { host: String, port: u16 },
+    Unix(PathBuf),
+}
+
+/// How the browser reaches its terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// A WebSocket, falling back to the event stream when one won't open.
+    #[default]
+    Auto,
+    /// Only a WebSocket.
+    WebSocket,
+    /// Only the event stream and POSTs, for proxies that block `WebSockets`.
+    EventStream,
+}
+
+impl Transport {
+    /// Parses the `--transport` value: `auto`, `websocket` or `sse`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "websocket" => Some(Self::WebSocket),
+            "sse" => Some(Self::EventStream),
+            _ => None,
+        }
+    }
+
+    /// The `--transport` value, as the page passes it to the client.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::WebSocket => "websocket",
+            Self::EventStream => "sse",
+        }
+    }
+}
+
+/// Whether other sites may embed `WeTTY` in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    SameOrigin,
+    Any,
+}
+
+/// Which client bundle the page loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetMode {
+    Production,
+    /// Also loads `dev.js`, which unregisters the service worker.
+    Development,
+}
+
+/// PEM files for HTTPS.
+#[derive(Debug, Clone)]
+pub struct TlsConfig {
+    pub key: PathBuf,
+    pub cert: PathBuf,
+}
+
+/// The browser origins allowed to open a terminal.
+#[derive(Debug, Clone)]
+pub struct OriginPolicy {
+    origins: HashSet<Origin>,
+    /// `Host` values of the allowed origins, for same-origin requests that send no `Origin`.
+    hosts: HashSet<String>,
+    missing: MissingOrigin,
+}
+
+/// What to do with a request that has no `Origin` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingOrigin {
+    /// Allow it only as a same-origin request to an allowed host.
+    SameOriginOnly,
+    /// Allow it: for non-browser clients.
+    Allow,
+}
+
+/// Why a request's origin was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginRefusal {
+    NotAllowed,
+    Missing,
+}
+
+impl OriginPolicy {
+    /// # Errors
+    /// [`super::ConfigError`] when `origins` is empty or one isn't an origin.
+    pub fn new<'a>(
+        origins: impl IntoIterator<Item = &'a str>,
+        missing: MissingOrigin,
+    ) -> Result<Self, super::ConfigError> {
+        let origins = origins
+            .into_iter()
+            .map(Origin::parse)
+            .collect::<Result<HashSet<_>, _>>()?;
+        if origins.is_empty() {
+            return Err(super::ConfigError::NoAllowedOrigins);
+        }
+        let hosts = origins
+            .iter()
+            .map(|origin| origin.authority().to_owned())
+            .collect();
+        Ok(Self {
+            origins,
+            hosts,
+            missing,
+        })
+    }
+
+    /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`.
+    ///
+    /// # Errors
+    /// [`OriginRefusal`] when the request may not open a terminal.
+    pub fn check(
+        &self,
+        origin: Option<&str>,
+        fetch_site: Option<&str>,
+        host: Option<&str>,
+    ) -> Result<(), OriginRefusal> {
+        match origin {
+            Some(origin) => Origin::parse(origin)
+                .ok()
+                .filter(|origin| self.origins.contains(origin))
+                .map(|_| ())
+                .ok_or(OriginRefusal::NotAllowed),
+            None if self.missing == MissingOrigin::Allow => Ok(()),
+            // Browsers can omit Origin on same-origin polling. DNS rebinding is also
+            // same-origin, so Fetch Metadata alone isn't enough: pin the Host to the
+            // configured origins rather than trust any Host.
+            None => (fetch_site == Some("same-origin")
+                && host.is_some_and(|host| self.hosts.contains(&host.to_ascii_lowercase())))
+            .then_some(())
+            .ok_or(OriginRefusal::Missing),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigError;
+
+    fn policy(missing: MissingOrigin) -> OriginPolicy {
+        OriginPolicy::new(
+            ["https://wetty.example.com", "http://localhost:3000"],
+            missing,
+        )
+        .expect("valid policy")
+    }
+
+    #[test]
+    fn base_paths_lose_trailing_slashes_and_gain_a_leading_one() {
+        assert_eq!(BasePath::parse("/").as_str(), "");
+        assert_eq!(BasePath::parse("").as_str(), "");
+        assert_eq!(BasePath::parse("/wetty/").as_str(), "/wetty");
+        assert_eq!(BasePath::parse("wetty").as_str(), "/wetty");
+        assert_eq!(BasePath::parse("/").index(), "/");
+        assert_eq!(BasePath::parse("/wetty").join("/client"), "/wetty/client");
+    }
+
+    #[test]
+    fn a_policy_needs_at_least_one_valid_origin() {
+        assert!(matches!(
+            OriginPolicy::new([], MissingOrigin::SameOriginOnly),
+            Err(ConfigError::NoAllowedOrigins)
+        ));
+        assert!(matches!(
+            OriginPolicy::new(["https://example.com/path"], MissingOrigin::SameOriginOnly),
+            Err(ConfigError::InvalidOrigin(_))
+        ));
+    }
+
+    #[test]
+    fn listed_origins_are_allowed_in_any_case() {
+        let policy = policy(MissingOrigin::SameOriginOnly);
+        assert_eq!(
+            policy.check(Some("https://wetty.example.com"), None, None),
+            Ok(())
+        );
+        assert_eq!(
+            policy.check(Some("HTTPS://WETTY.example.com"), None, None),
+            Ok(())
+        );
+        assert_eq!(
+            policy.check(Some("http://localhost:3000"), None, None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn unlisted_or_malformed_origins_are_refused() {
+        let policy = policy(MissingOrigin::Allow);
+        for origin in [
+            "https://evil.example.com",
+            "http://wetty.example.com",
+            "http://localhost:3001",
+            "null",
+            "https://wetty.example.com/path",
+            "https://user@wetty.example.com",
+        ] {
+            assert_eq!(
+                policy.check(Some(origin), None, None),
+                Err(OriginRefusal::NotAllowed),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_origin_needs_same_origin_fetch_metadata_and_an_allowed_host() {
+        let policy = policy(MissingOrigin::SameOriginOnly);
+        assert_eq!(
+            policy.check(None, Some("same-origin"), Some("localhost:3000")),
+            Ok(())
+        );
+        assert_eq!(
+            policy.check(None, Some("same-origin"), Some("Wetty.Example.com")),
+            Ok(())
+        );
+        assert_eq!(
+            policy.check(None, Some("same-origin"), Some("rebound.attacker.com")),
+            Err(OriginRefusal::Missing)
+        );
+        assert_eq!(
+            policy.check(None, Some("cross-site"), Some("localhost:3000")),
+            Err(OriginRefusal::Missing)
+        );
+        assert_eq!(
+            policy.check(None, None, Some("localhost:3000")),
+            Err(OriginRefusal::Missing)
+        );
+        assert_eq!(
+            policy.check(None, Some("same-origin"), None),
+            Err(OriginRefusal::Missing)
+        );
+    }
+
+    #[test]
+    fn a_missing_origin_is_allowed_when_configured() {
+        assert_eq!(policy(MissingOrigin::Allow).check(None, None, None), Ok(()));
+    }
+}

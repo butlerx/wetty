@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members  = ["crates/*"]
+
+[workspace.package]
+edition      = "2024"
+rust-version = "1.88"
+repository   = "https://github.com/butlerx/wetty"
+license      = "MIT"
+
+[workspace.lints.clippy]
+all              = { level = "warn", priority = -1 }
+assert_is_empty  = "allow"
+mod_module_files = "warn"
+pedantic         = { level = "warn", priority = -1 }
+perf             = { level = "deny", priority = -1 }
+unwrap_used      = "warn"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+strip         = true
+lto           = true
+codegen-units = 1

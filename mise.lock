@@ -2,6 +2,21 @@
 
 lockfile_version = 3
 
+[[tools."cargo:cargo-audit"]]
+version = "0.23.0"
+backend = "cargo:cargo-audit"
+specifiers = ["latest"]
+
+[[tools."cargo:cargo-binstall"]]
+version = "1.29.0"
+backend = "cargo:cargo-binstall"
+specifiers = ["latest"]
+
+[[tools."cargo:cargo-nextest"]]
+version = "0.9.129"
+backend = "cargo:cargo-nextest"
+specifiers = ["latest"]
+
 [[tools.node]]
 version = "26.13.1"
 backend = "core:node"
@@ -122,6 +137,15 @@ url = "https://github.com/j178/prek/releases/download/v0.5.10/prek-x86_64-pc-win
 url_api = "https://api.github.com/repos/j178/prek/releases/assets/707839436"
 provenance = "github-attestations"
 
+[[tools.rust]]
+version = "stable"
+backend = "core:rust"
+specifiers = ["stable"]
+
+[tools.rust.options]
+components = "rust-analyzer"
+profile = "default"
+
 [[tools.shellcheck]]
 version = "0.11.0"
 backend = "aqua:koalaman/shellcheck"
@@ -215,6 +239,52 @@ checksum = "sha256:fc059da801b0f6f6dd816eb4ede2a532d1562bc16c56cfe6557a9ecfa81a2
 url = "https://github.com/tombi-toml/tombi/releases/download/v1.11.2/tombi-cli-1.11.2-x86_64-pc-windows-msvc.zip"
 url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/731865844"
 provenance = "github-attestations"
+
+[[tools.watchexec]]
+version = "2.9.1"
+backend = "aqua:watchexec/watchexec"
+specifiers = ["latest"]
+
+[tools.watchexec."platforms.linux-arm64"]
+checksum = "sha256:5b1dd5a5b0c64712ef5116edf7d88fbbd1bb0ae9caf28f234f0fddfb5a62bf78"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-aarch64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127215"
+
+[tools.watchexec."platforms.linux-arm64-musl"]
+checksum = "sha256:c03f68f2e810ffb5fe775779d3fd9f984955872c72cee983b5fe4c8ab2015420"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-aarch64-unknown-linux-musl.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127206"
+
+[tools.watchexec."platforms.linux-x64"]
+checksum = "sha256:ce659e463db82ac6b21bf848c6c9009980f1d13547e66ad52739384d221b81c2"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127199"
+
+[tools.watchexec."platforms.linux-x64-musl"]
+checksum = "sha256:6f453d071770f175eae3114a43003b7d339831a72c14cfc35c05a149f07655c3"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-x86_64-unknown-linux-musl.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127202"
+
+[tools.watchexec."platforms.macos-arm64"]
+checksum = "sha256:9aeb8297f52d7abb2f65fcd202fe7ea69de59fd1fe9f66352ba38d5dc93e5eb5"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127227"
+
+[tools.watchexec."platforms.macos-x64"]
+checksum = "sha256:59d1698b9393c1596638dafbb52f01ee18fc4ca7845040e449e2473363041b8e"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-x86_64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127203"
+
+[tools.watchexec."platforms.windows-x64"]
+checksum = "sha256:859e5fc095ee7d1aa7d0880576d63d91396b665aac570f1a9658cb401b44eb22"
+checksum_source = "mise-versions"
+url = "https://github.com/watchexec/watchexec/releases/download/v2.9.1/watchexec-2.9.1-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/watchexec/watchexec/releases/assets/869127221"
 
 [[tools.zizmor]]
 version = "1.32.0"

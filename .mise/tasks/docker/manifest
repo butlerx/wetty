@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Merge per-platform image digests into tagged multi-platform manifests"
+#USAGE arg "<dir>" help="Directory of digest files, from docker:digest"
+#USAGE arg "<image>" help="Registry image the digests were pushed to, like ghcr.io/butlerx/wetty"
+set -euo pipefail
+
+# docker/metadata-action's output, read from the environment.
+: "${DOCKER_METADATA_OUTPUT_JSON:?}"
+mapfile -t tags < <(jq -r '.tags[]' <<<"$DOCKER_METADATA_OUTPUT_JSON")
+
+args=()
+for tag in "${tags[@]}"; do
+  args+=(--tag "$tag")
+done
+for digest in "${usage_dir:?}"/*; do
+  args+=("${usage_image:?}@sha256:${digest##*/}")
+done
+docker buildx imagetools create "${args[@]}"
+docker buildx imagetools inspect "${tags[0]}"

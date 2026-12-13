@@ -1,51 +1,122 @@
-[tools]
-node       = "lts"
-pnpm       = "9.4.0"
-prek       = "latest"
-tombi      = "1.11.2"
-zizmor     = "latest"
-shellcheck = "latest"
+monorepo_root = true
 
-[settings]
-experimental = true
+[monorepo]
+config_roots = ["crates/server"]
 lockfile     = true
 
+[tools]
+node                   = "lts"
+pnpm                   = "9.4.0"
+rust                   = { version = "stable", profile = "default", components = "rust-analyzer" }
+prek                   = "latest"
+tombi                  = "1.11.2"
+zizmor                 = "latest"
+shellcheck             = "latest"
+watchexec              = "latest"
+"cargo:cargo-binstall" = "latest"
+
+[settings]
+experimental   = true
+lockfile       = true
+cargo.binstall = true
+
+[tasks.install]
+description = "Install the npm dependencies from the lockfile"
+run         = "pnpm install --frozen-lockfile"
+
 [tasks.build]
-description = "Compile TypeScript with esbuild"
-run         = "pnpm build"
-sources     = ["src/**/*", "build.js", "package.json", "tsconfig*.json"]
-outputs     = ["build/"]
+description = "Build the client, the CLI and the native server"
+depends     = ["build:js", "//crates/server:build"]
+alias       = "b"
+
+[tasks."build:js"]
+description = "Build the client and the CLI"
+usage       = 'arg "[args]" var=#true help="build.js flags, such as --watch"'
+run         = "node build.js ${usage_args:-}"
 
 [tasks.test]
-description = "Run tests"
+description = "Run the TypeScript tests"
 depends     = ["build"]
-run         = "pnpm test"
+usage       = 'arg "[args]" var=#true help="Additional arguments passed to mocha"'
+run         = "pnpm exec mocha ${usage_args:-}"
 alias       = "t"
 
 [tasks.lint]
-description = "Lint code with ESLint"
-run         = "pnpm lint"
+description = "Lint everything: TypeScript with ESLint, Rust with clippy"
+depends     = ["//crates/server:lint"]
+run         = "pnpm exec eslint src"
 
 [tasks."lint:fix"]
-description = "Fix lint issues"
-run         = "pnpm lint:fix"
+description = "Fix ESLint and clippy issues"
+depends     = ["//crates/server:lint:fix"]
+run         = "pnpm exec eslint --fix src"
+
+[tasks."lint:commits"]
+description = "Check commit messages follow Conventional Commits"
+usage       = '''
+arg "<from>" help="The first commit to check, exclusive"
+arg "<to>" help="The last commit to check"
+'''
+run         = 'pnpm exec commitlint --from "$usage_from" --to "$usage_to" --verbose'
 
 [tasks.format]
-description = "Format Markdown, JSON, SCSS and TOML"
+description = "Format everything: Markdown, JSON, SCSS, TOML and Rust"
+depends     = ["//crates/server:format"]
 run         = ["pnpm exec prettier --write .", "tombi format"]
 alias       = "f"
 
 [tasks."format:check"]
-description = "Check formatting"
+description = "Check formatting of Markdown, JSON, SCSS, TOML and Rust"
+depends     = ["//crates/server:format:check"]
 run         = ["pnpm exec prettier --check .", "tombi format --check"]
+
+[tasks.dev]
+description = "Rebuild the addon, client and CLI on change, and restart WeTTY with conf/config.json5"
+depends     = ["dev:addon", "dev:js", "dev:serve"]
+
+[tasks."dev:addon"]
+description = "Rebuild the debug addon when the Rust server changes"
+hide        = true
+run         = "watchexec --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/server:build --debug"
+
+[tasks."dev:js"]
+description = "Rebuild the client and CLI on change"
+hide        = true
+run         = "node build.js --watch"
+
+# build/ is gitignored, which watchexec skips unless told not to.
+[tasks."dev:serve"]
+description = "Restart WeTTY when its build or config changes"
+hide        = true
+env         = { NODE_ENV = "development" }
+run         = "watchexec --restart --no-vcs-ignore --debounce 200ms -w build -i 'build/client/**' -w conf/config.json5 -- node build/main.js --conf conf/config.json5"
+
+[tasks.start]
+description = "Run the built WeTTY"
+usage       = 'arg "[args]" var=#true help="WeTTY flags, such as --port or --allowed-origin"'
+env         = { NODE_ENV = "production" }
+run         = "node ./build/main.js ${usage_args:-}"
+
+[tasks.clean]
+description = "Remove build artifacts"
+run         = "rm -rf build"
+
+[tasks.contributor]
+description = "Manage the contributors list"
+usage       = 'arg "[args]" var=#true help="all-contributors arguments, such as add <user> <type>"'
+run         = "pnpm exec all-contributors ${usage_args:-}"
+
+[tasks.pre-commit]
+description = "Run every prek hook over the whole repository"
+run         = "prek run --all-files"
 
 [tasks."check:actions"]
 description = "Lint GitHub Actions workflows"
 run         = "zizmor --no-progress .github"
 
 [tasks.check]
-description = "Run all checks (format, lint, build, test)"
-depends     = ["format:check", "lint", "build", "test"]
+description = "Run every project's checks (format, lint, test, audit, actions)"
+depends     = ["format:check", "lint", "//...:test", "//crates/server:audit", "check:actions"]
 
 [tasks.hooks]
 description = "Install the prek git hooks"

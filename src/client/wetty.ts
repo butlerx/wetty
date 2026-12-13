@@ -11,9 +11,9 @@ import { FlowControlClient } from './wetty/flowcontrol';
 import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
 import './wetty/serviceWorker';
-import { socket } from './wetty/socket';
 import { terminal } from './wetty/term/index';
 import { createSessionController } from './wetty/term/session';
+import { basePath, browserEnvironment, connect, transportMode } from './wetty/transport';
 
 // Setup for fontawesome
 library.add(faCogs);
@@ -27,6 +27,12 @@ function beforeUnloadHandler(event: BeforeUnloadEvent): void {
 // Shared across reconnects, so listeners and the AudioContext are not
 // recreated for every new terminal.
 const notifier = new Notifier();
+
+const socket = connect(
+  basePath(window.location.pathname),
+  transportMode(document.body.dataset.transport),
+  browserEnvironment(),
+);
 
 createSessionController({
   socket,

@@ -34,6 +34,8 @@ export interface Server {
   allowIframe: boolean;
   pingInterval?: number;
   pingTimeout?: number;
+  /** `auto`, `websocket` or `sse`. */
+  transport?: string;
   allowedOrigins?: string[];
   allowMissingOrigin?: boolean;
 }

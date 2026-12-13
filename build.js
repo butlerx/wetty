@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { copy } from 'esbuild-plugin-copy';
@@ -180,16 +180,27 @@ async function watchBuild() {
   }
 }
 
+/** The native addon, built into build/ by the Rust project's mise build task. */
+const ADDON = 'wetty_server.node';
+
+/** Empties build/ of everything this script writes, keeping the addon. */
+async function cleanBuild() {
+  const build = new URL('./build/', import.meta.url);
+  const entries = await readdir(build).catch(() => []);
+  await Promise.all(
+    entries
+      .filter((entry) => entry !== ADDON)
+      .map((entry) => rm(new URL(entry, build), { recursive: true, force: true })),
+  );
+}
+
 export async function main() {
   const watching = process.argv.includes('--watch');
   if (watching) {
     await watchBuild();
     return;
   }
-  await rm(new URL('./build', import.meta.url), {
-    recursive: true,
-    force: true,
-  });
+  await cleanBuild();
   await buildClient(false);
   await buildServer();
 }

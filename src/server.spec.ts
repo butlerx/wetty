@@ -44,7 +44,7 @@ describe('public server facade', () => {
     expect(result.error).to.equal(undefined);
     expect(result.status).to.equal(0);
     expect(JSON.parse(result.stdout) as unknown).to.deep.equal({
-      exports: ['decorateServerWithSsh', 'getLogger', 'start'],
+      exports: ['getLogger', 'start'],
       loggerIdentity: true,
     });
   });

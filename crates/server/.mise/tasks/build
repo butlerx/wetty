@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Build the native addon and copy it into the package's build/"
+#USAGE arg "[target]" help="Rust target, the host by default; with --zig a gnu target may carry a glibc version, like x86_64-unknown-linux-gnu.2.17"
+#USAGE flag "--debug" help="Unoptimised build, for development"
+#USAGE flag "--zig" help="Cross-compile with cargo-zigbuild"
+#USAGE flag "--out <path>" help="Where to copy the addon; the package's build/wetty_server.node by default"
+set -euo pipefail
+
+target="${usage_target:-$(rustc -vV | sed -n 's/^host: //p')}"
+# Strip a zig glibc suffix such as ".2.17"; Rust target names have no dots.
+rust_target="${target%%.*}"
+rustup target add "$rust_target" >/dev/null
+
+# A musl addon is a shared library loaded by musl Node.js, so it links musl dynamically.
+case "$rust_target" in *musl*) export RUSTFLAGS="-C target-feature=-crt-static" ;; esac
+
+profile=release
+build=(--locked -p wetty-server --features node --target "$target")
+if [ "${usage_debug:-false}" = true ]; then
+  profile=debug
+else
+  build+=(--release)
+fi
+
+if [ "${usage_zig:-false}" = true ]; then
+  mise exec zig@0.17.1 cargo:cargo-zigbuild@0.25.0 -- cargo zigbuild "${build[@]}"
+else
+  cargo build "${build[@]}"
+fi
+
+target_dir="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+library="$target_dir/$rust_target/$profile/libwetty_server.so"
+[ -f "$library" ] || library="$target_dir/$rust_target/$profile/libwetty_server.dylib"
+
+out="${usage_out:-${MISE_CONFIG_ROOT:?}/../../build/wetty_server.node}"
+mkdir -p "$(dirname "$out")"
+cp "$library" "$out"
+echo "addon: $out"

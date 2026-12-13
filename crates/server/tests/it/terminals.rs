@@ -1,0 +1,372 @@
+//! Terminal sessions against a running server, over each transport.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use futures_util::{SinkExt, Stream, StreamExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use wetty_server::{Running, StartConfig};
+
+use crate::{ORIGIN, command_config, server_config};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+async fn server(user: Option<&str>) -> Running {
+    wetty_server::start(StartConfig {
+        server: server_config("/"),
+        commands: command_config(user),
+    })
+    .await
+    .expect("server starts")
+}
+
+fn address(running: &Running) -> SocketAddr {
+    running.local_addr.expect("a TCP address")
+}
+
+/// What the browser sees, whichever the transport.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Data(String),
+    Login,
+    Logout,
+}
+
+/// The next thing the browser sees.
+async fn next_seen(next: &mut (impl Stream<Item = Seen> + Unpin)) -> Seen {
+    tokio::time::timeout(WAIT, next.next())
+        .await
+        .expect("an event in time")
+        .expect("still open")
+}
+
+/// Collects terminal output until `until` arrives, returning the output.
+async fn output_until(next: &mut (impl Stream<Item = Seen> + Unpin), until: &Seen) -> String {
+    let mut output = String::new();
+    loop {
+        match next_seen(next).await {
+            Seen::Data(text) => output.push_str(&text),
+            seen if &seen == until => return output,
+            _ => {}
+        }
+    }
+}
+
+fn control(json: &str) -> Seen {
+    let value: serde_json::Value = serde_json::from_str(json).expect("control json");
+    match value["type"].as_str() {
+        Some("login") => Seen::Login,
+        Some("logout") => Seen::Logout,
+        other => panic!("unknown control message {other:?}"),
+    }
+}
+
+mod websocket {
+    use super::*;
+
+    type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+    async fn open(address: SocketAddr, origin: Option<&str>) -> Result<Socket, WsError> {
+        let mut request = format!("ws://{address}/ws")
+            .into_client_request()
+            .expect("valid request");
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().expect("valid header"));
+        }
+        tokio_tungstenite::connect_async(request)
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    /// The socket's frames as what the browser sees. tungstenite answers
+    /// pings itself while the stream is polled.
+    fn seen(socket: &mut Socket) -> impl Stream<Item = Seen> + Unpin + '_ {
+        socket
+            .filter_map(|frame| async move {
+                match frame.ok()? {
+                    Message::Binary(bytes) => {
+                        Some(Seen::Data(String::from_utf8(bytes.into()).expect("utf-8")))
+                    }
+                    Message::Text(text) => Some(control(text.as_str())),
+                    _ => None,
+                }
+            })
+            .boxed()
+    }
+
+    async fn send(socket: &mut Socket, message: Message) {
+        socket.send(message).await.expect("send");
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_origin_cannot_open_a_terminal() {
+        let running = server(Some("alice")).await;
+        let refused = open(address(&running), Some("https://evil.example.com")).await;
+        assert!(matches!(refused, Err(WsError::Http(response)) if response.status() == 403));
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn a_request_without_an_origin_is_refused_by_default() {
+        let running = server(Some("alice")).await;
+        let refused = open(address(&running), None).await;
+        assert!(matches!(refused, Err(WsError::Http(response)) if response.status() == 403));
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn without_a_user_the_browser_is_asked_then_ssh_runs_and_the_session_ends() {
+        let running = server(None).await;
+        let mut socket = open(address(&running), Some(ORIGIN))
+            .await
+            .expect("allowed origin connects");
+
+        let prompt = next_seen(&mut seen(&mut socket)).await;
+        assert!(
+            matches!(&prompt, Seen::Data(text) if text.contains("Enter your username: ")),
+            "{prompt:?}"
+        );
+        send(&mut socket, Message::binary(b"bob".to_vec())).await;
+        send(&mut socket, Message::binary(b"\r".to_vec())).await;
+
+        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
+        assert!(echoed.contains("bob"), "{echoed}");
+        // Nothing listens on port 1, so ssh reports it and exits.
+        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        assert!(
+            output.to_lowercase().contains("port 1"),
+            "ssh output: {output}"
+        );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn invalid_messages_are_ignored_and_the_session_keeps_working() {
+        let running = server(None).await;
+        let mut socket = open(address(&running), Some(ORIGIN))
+            .await
+            .expect("allowed origin connects");
+
+        send(
+            &mut socket,
+            Message::text(r#"{"type":"resize","cols":-1,"rows":"x"}"#),
+        )
+        .await;
+        send(&mut socket, Message::text(r#"{"type":"commit","size":-5}"#)).await;
+        send(&mut socket, Message::text("not json")).await;
+        send(&mut socket, Message::binary(Vec::new())).await;
+        send(
+            &mut socket,
+            Message::text(r#"{"type":"resize","cols":100,"rows":30}"#),
+        )
+        .await;
+        send(&mut socket, Message::binary(b"eve\r".to_vec())).await;
+
+        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
+        assert!(echoed.contains("Enter your username"), "{echoed}");
+        assert!(echoed.contains("eve"), "{echoed}");
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_open_sessions_and_stops_the_server() {
+        let running = server(None).await;
+        let mut socket = open(address(&running), Some(ORIGIN))
+            .await
+            .expect("allowed origin connects");
+        socket.next().await;
+        running.trigger.fire();
+        let stopped = tokio::time::timeout(Duration::from_secs(5), running.task).await;
+        assert!(
+            matches!(stopped, Ok(Ok(Ok(())))),
+            "server didn't stop cleanly: {stopped:?}"
+        );
+    }
+}
+
+mod events {
+    use super::*;
+
+    /// An open event stream, and the token that drives its session.
+    struct Opened {
+        token: String,
+        events: std::pin::Pin<Box<dyn Stream<Item = Seen> + Send>>,
+    }
+
+    fn client() -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
+    async fn open(address: SocketAddr, origin: &str) -> reqwest::Response {
+        client()
+            .get(format!("http://{address}/events"))
+            .header("origin", origin)
+            .send()
+            .await
+            .expect("request")
+    }
+
+    /// Parses the stream into events; the `session` event comes first.
+    async fn opened(response: reqwest::Response) -> Opened {
+        assert_eq!(response.status(), 200);
+        let headers = response.headers();
+        assert_eq!(headers["content-type"], "text/event-stream");
+        assert_eq!(headers["cache-control"], "no-cache, no-transform");
+        assert_eq!(headers["x-accel-buffering"], "no");
+        assert!(headers.get("content-encoding").is_none());
+
+        let mut events = Box::pin(
+            futures_util::stream::unfold(
+                (response.bytes_stream(), String::new()),
+                |(mut body, mut buffer)| async move {
+                    loop {
+                        if let Some(end) = buffer.find("\n\n") {
+                            let block: String = buffer.drain(..end + 2).collect();
+                            return Some((block, (body, buffer)));
+                        }
+                        let chunk = body.next().await?.ok()?;
+                        buffer.push_str(std::str::from_utf8(&chunk).expect("utf-8"));
+                    }
+                },
+            )
+            .filter_map(|block| async move { parse(&block) }),
+        );
+        let (name, token) = tokio::time::timeout(WAIT, events.next())
+            .await
+            .expect("session event in time")
+            .expect("open");
+        assert_eq!(name, "session");
+        Opened {
+            token,
+            events: Box::pin(events.map(|(name, data)| match name.as_str() {
+                "data" => Seen::Data(serde_json::from_str(&data).expect("a JSON string")),
+                _ => control(&data),
+            })),
+        }
+    }
+
+    /// One event block as `(event, data)`; `None` for comments.
+    fn parse(block: &str) -> Option<(String, String)> {
+        let (mut name, mut data) = (None, Vec::new());
+        for line in block.lines() {
+            if let Some(value) = line.strip_prefix("event: ") {
+                name = Some(value.to_owned());
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                data.push(value);
+            }
+        }
+        Some((name?, data.join("\n")))
+    }
+
+    async fn post(address: SocketAddr, path: &str, token: &str, body: &'static str) -> u16 {
+        client()
+            .post(format!("http://{address}{path}"))
+            .header("origin", ORIGIN)
+            .header("x-wetty-session", token)
+            .body(body)
+            .send()
+            .await
+            .expect("request")
+            .status()
+            .as_u16()
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_origin_cannot_open_a_stream_or_post() {
+        let running = server(Some("alice")).await;
+        let address = address(&running);
+        assert_eq!(
+            open(address, "https://evil.example.com").await.status(),
+            403
+        );
+        let posted = client()
+            .post(format!("http://{address}/input"))
+            .header("origin", "https://evil.example.com")
+            .body("x")
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(posted.status(), 403);
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn a_session_runs_over_the_stream_and_posts() {
+        let running = server(None).await;
+        let address = address(&running);
+        let mut opened = opened(open(address, ORIGIN).await).await;
+
+        let prompt = next_seen(&mut opened.events).await;
+        assert!(
+            matches!(&prompt, Seen::Data(text) if text.contains("Enter your username: ")),
+            "{prompt:?}"
+        );
+        assert_eq!(
+            post(
+                address,
+                "/control",
+                &opened.token,
+                r#"{"type":"resize","cols":100,"rows":30}"#
+            )
+            .await,
+            204
+        );
+        assert_eq!(post(address, "/input", &opened.token, "bob\r").await, 204);
+
+        let echoed = output_until(&mut opened.events, &Seen::Login).await;
+        assert!(echoed.contains("bob"), "{echoed}");
+        let output = output_until(&mut opened.events, &Seen::Logout).await;
+        assert!(
+            output.to_lowercase().contains("port 1"),
+            "ssh output: {output}"
+        );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn posts_need_an_open_session_and_a_valid_message() {
+        let running = server(None).await;
+        let address = address(&running);
+        assert_eq!(post(address, "/input", "nope", "x").await, 404);
+
+        let opened = opened(open(address, ORIGIN).await).await;
+        assert_eq!(
+            post(address, "/control", &opened.token, "not json").await,
+            400
+        );
+        assert_eq!(post(address, "/input", &opened.token, "").await, 400);
+
+        // Closing the stream ends the session and forgets its token.
+        let token = opened.token.clone();
+        drop(opened);
+        let mut status = 0;
+        for _ in 0..50 {
+            status = post(address, "/input", &token, "x").await;
+            if status == 404 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(status, 404);
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_open_streams() {
+        let running = server(None).await;
+        let mut opened = opened(open(address(&running), ORIGIN).await).await;
+        running.trigger.fire();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            while opened.events.next().await.is_some() {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream outlived shutdown");
+        let stopped = tokio::time::timeout(Duration::from_secs(5), running.task).await;
+        assert!(matches!(stopped, Ok(Ok(Ok(())))), "{stopped:?}");
+    }
+}

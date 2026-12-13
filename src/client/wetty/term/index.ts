@@ -10,9 +10,8 @@ import { setTitle } from '../title';
 import { configureTerm } from './configuration';
 import { createTerminalControls } from './controls';
 import { loadOptions } from './load';
-import type { ClientToServerEvents, ServerToClientEvents } from '../../../protocol/socket-events.js';
+import type { Transport } from '../transport.js';
 import type { Options } from './options';
-import type { Socket } from 'socket.io-client';
 
 const isMobile = /iPhone|iPad|iPod|Android|webOS|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent);
 const isWindows = /Windows/i.test(navigator.userAgent);
@@ -20,13 +19,13 @@ const controls = createTerminalControls();
 controls.install();
 
 export class Term extends Terminal {
-  socket: Socket<ServerToClientEvents, ClientToServerEvents>;
+  socket: Transport;
   fitAddon: FitAddon;
   loadOptions: () => Options;
   private configurationDisposer?: () => void;
   private sessionDisposed = false;
 
-  constructor(socket: Socket<ServerToClientEvents, ClientToServerEvents>, notifier: Notifier) {
+  constructor(socket: Transport, notifier: Notifier) {
     super({ allowProposedApi: true });
     this.socket = socket;
     this.fitAddon = new FitAddon();
@@ -78,10 +77,7 @@ export class Term extends Terminal {
   }
 }
 
-export function terminal(
-  socket: Socket<ServerToClientEvents, ClientToServerEvents>,
-  notifier: Notifier,
-): Term | undefined {
+export function terminal(socket: Transport, notifier: Notifier): Term | undefined {
   const term = new Term(socket, notifier);
   if (termElement === null) {
     term.dispose();

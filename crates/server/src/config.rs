@@ -1,0 +1,41 @@
+//! The server's configuration, as checked types.
+//!
+//! The Node.js CLI reads the config file, environment and flags; [`crate::node`]
+//! turns what it passes into these types, refusing what can't work.
+
+pub mod server;
+pub mod ssh;
+
+pub use server::{
+    AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
+};
+pub use ssh::{Secret, SshConfig};
+
+/// A configuration the server can't start with.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error(
+        "Configure at least one allowed origin with --allowed-origin, ALLOWEDORIGINS, or server.allowedOrigins"
+    )]
+    NoAllowedOrigins,
+    #[error("Invalid allowed origin")]
+    InvalidOrigin(#[from] crate::models::OriginError),
+    #[error(
+        "SSL is not supported when listening on a Unix socket: use a TCP port, or terminate TLS in a proxy"
+    )]
+    TlsOnUnixSocket,
+    #[error("{0:?} is not a port number")]
+    InvalidPort(f64),
+    #[error("{0:?} is not a transport: use auto, websocket or sse")]
+    InvalidTransport(String),
+}
+
+/// Everything a session needs to decide what command to run.
+#[derive(Debug, Clone)]
+pub struct CommandConfig {
+    pub ssh: SshConfig,
+    /// The command to run: `login`, or a program for local sessions and over SSH.
+    pub command: String,
+    /// Use SSH even when running as root against localhost.
+    pub force_ssh: bool,
+}

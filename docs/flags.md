@@ -89,15 +89,28 @@ use the `--allow-remote-hosts` flag.
 By default WeTTY does not allow the `command` and `path` URL parameters to specify the command and working directory on
 the SSH host. To enable this, use the `--allow-remote-command` flag.
 
-## Socket.IO Ping Interval / Timeout
+## Transport
 
-WeTTY's browser terminal rides on a Socket.IO connection, kept alive with a heartbeat: the server pings the client every
-`--ping-interval` milliseconds (default `3000`) and expects a pong back within `--ping-timeout` milliseconds (default
-`7000`), or it closes the transport (shown to the user as a "transport close" error requiring reconnect).
+The browser reaches its terminal over a WebSocket at `${base}/ws`. Some corporate proxies block WebSockets, so by
+default (`--transport auto`) the browser gives the WebSocket 3 seconds to open, then falls back to server-sent events: a
+stream at `${base}/events` for output, and POSTs to `${base}/input` and `${base}/control` for keystrokes and resizes.
 
-These defaults are tight compared to Socket.IO's own defaults (25000/20000). On a high-latency or lossy network path, a
-single delayed pong can exceed the 7 second timeout and force a reconnect even though the underlying connection is
-otherwise healthy. If you see frequent "transport close" errors, try raising both, e.g.
+- `--transport websocket` uses only the WebSocket.
+- `--transport sse` skips the WebSocket and always uses the event stream.
+
+Also accepts the `TRANSPORT` environment variable, or `server.transport` in the config file.
+
+A proxy in front of WeTTY should pass WebSocket upgrades on `${base}/ws`, and not buffer `${base}/events`. WeTTY sends
+`X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform` on the stream, which nginx and most CDNs honour.
+
+## Ping Interval / Timeout
+
+A WebSocket is kept alive with a heartbeat: the server pings the client every `--ping-interval` milliseconds (default
+`3000`) and drops it if nothing comes back within `--ping-timeout` milliseconds (default `7000`) after that. The event
+stream sends a keepalive comment every `--ping-interval` milliseconds.
+
+On a high-latency or lossy network path, a single delayed pong can exceed the 7 second timeout and force a reconnect
+even though the connection is otherwise healthy. If you see frequent disconnects, try raising both, e.g.
 `--ping-interval 25000 --ping-timeout 20000`.
 
 Both flags also accept the `PINGINTERVAL` and `PINGTIMEOUT` environment variables.
@@ -107,10 +120,26 @@ Both flags also accept the `PINGINTERVAL` and `PINGTIMEOUT` environment variable
 The unauthenticated metrics endpoint is `${base}/metrics` (`/metrics` with the default base). Restrict access at your
 reverse proxy if it exposes operational data you do not want to make public.
 
-HTTP metrics use five fixed route families: the terminal page, `/ssh/:user`, `/client/*`, `/sw.js`, and `unmatched`,
-prefixed by the configured base where applicable. Usernames, asset names, unknown paths and query strings are never
-retained as labels. Methods use the seven common HTTP methods or `OTHER`, and statuses are grouped into `2XX`, `3XX`,
-`4XX`, or `5XX`. Scrapes are not counted.
+Metrics follow OpenTelemetry's semantic conventions, with Prometheus naming:
+
+| Metric                                   | Type      | What it is                                     |
+| ---------------------------------------- | --------- | ---------------------------------------------- |
+| `wetty_connections`                      | gauge     | open terminal sessions                         |
+| `http_server_requests_total`             | counter   | HTTP requests                                  |
+| `http_server_request_duration_seconds`   | histogram | time to the end of the response body           |
+| `http_server_time_to_first_byte_seconds` | histogram | time to the response headers                   |
+| `http_server_request_body_size_bytes`    | histogram | request body size                              |
+| `http_server_response_body_size_bytes`   | histogram | response body size                             |
+| `http_server_active_requests`            | gauge     | requests in progress                           |
+| `process_*`, `tokio_runtime_*`           | various   | CPU, memory, file descriptors, runtime threads |
+
+HTTP metrics are labelled with `http_request_method`, `http_response_status_code`, `url_scheme`,
+`network_protocol_version`, and `http_route` when a route matched: the terminal page, `/ssh/{user}`, or `/metrics`,
+prefixed by the configured base. Usernames, asset names, unknown paths and query strings are never labels.
+
+WeTTY 5 renamed these metrics. `http_requests_total`, `http_request_duration_seconds`, `http_request_length_bytes`,
+`http_response_length_bytes` and the `nodejs_*` metrics are gone; update dashboards to the names above.
+`wetty_connections` is unchanged.
 
 ## Log Level
 

@@ -8,12 +8,12 @@ To install from source run:
 $ git clone https://github.com/butlerx/wetty.git
 $ cd wetty
 $ pnpm install
-$ pnpm build
+$ mise run build
 ```
 
 ## Development Env
 
-To run WeTTY in dev mode you can run `pnpm dev`.
+To run WeTTY in dev mode you can run `mise run dev`.
 
 WeTTY will then be served from `http://localhost:3000` on your machine.
 
@@ -24,17 +24,51 @@ The sample config explicitly allows `http://localhost:3000`. Update `server.allo
 development server through another hostname or port. Production deployments must configure their browser-facing origins
 explicitly; the listen address and request Host are not trusted.
 
-The Dev server will rebuild WeTTY when ever a file is edited and restart the server with the new build. Any current ssh
-session in WeTTY will be killed and the user logged out.
+The dev server rebuilds whatever you edit (the client, the CLI, or the Rust server, with
+[watchexec](https://watchexec.github.io/)) and restarts WeTTY with the new build. Any current ssh session in WeTTY will
+be killed and the user logged out.
+
+Building needs a Rust toolchain as well as Node: the HTTP and terminal server is a Rust crate loaded as a native addon.
+`mise install` sets up both. `mise run build` compiles the client and CLI, and the addon to `build/wetty_server.node`
+(`mise run //crates/server:build --debug` for a faster, unoptimised addon).
+
+The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and
+`crates/server` is the Rust server, each with its own tasks. `mise tasks --all` lists them.
 
 ## Source Ownership
 
+- `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
+  follows [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`,
+  `services/` (no HTTP), `models/`, and `node.rs`, the bridge Node.js loads.
 - `src/client/` contains browser-only implementation, including the typed configuration editor.
-- `src/server/` contains Node-only configuration, observability, PTY, command, spawn, and socket-server implementation.
-- `src/protocol/` is the runtime-neutral client/server contract boundary and must not import either implementation tree.
+- `src/server/` contains Node-only configuration, logging, and the addon loader.
+- `src/protocol/` holds the wire protocol the client speaks (`messages.ts`). `src/protocol/fixtures/messages.json` is
+  the contract: the TypeScript tests check it against those types, and the Rust tests parse it with
+  `crates/server/src/models/protocol.rs`, so a change on either side that breaks the other fails a test.
+- `src/client/wetty/transport.ts` connects the browser: a WebSocket, falling back to server-sent events.
+- `crates/server/templates/` holds the server-rendered HTML ([Askama](https://askama.rs/) templates, checked at compile
+  time and HTML-escaped).
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
-- Feature entrypoints are explicit: `src/server/command/index.ts`, `src/server/spawn/index.ts`,
-  `src/server/socketServer/index.ts`, and `src/client/wetty/term/index.ts`.
+
+Run every project's tests with `mise run '//...:test'`, or one project's with `mise run test` (TypeScript) or
+`mise run //crates/server:test` (Rust, with cargo nextest). `mise run lint` runs ESLint and clippy, and
+`mise run format` runs Prettier, tombi and `cargo fmt`. `mise run check` runs every check, including the dependency
+audit and the GitHub Actions lint. CI runs these same tasks.
+
+## Releases
+
+npm users don't build Rust. Each release builds the addon for every platform in the matrix of
+`.github/workflows/addon.workflow.yml` and publishes it as its own package, such as `@wettyoss/wetty-linux-x64-gnu`.
+`mise run release:stage` generates those packages under `npm/` from the built addons, and lists them all as `wetty`'s
+`optionalDependencies`, so npm installs only the one that matches the machine. The addon loader
+(`src/server/native/addon.ts`) falls back to it when there is no `build/wetty_server.node`.
+
+To support a new platform, add a matrix entry to the addon workflow and teach `platformPackage` its name; a test checks
+the two agree. Publish a new package once by hand and add this repository as its npm trusted publisher before the
+release workflow can publish it.
+
+The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
+`cargo zigbuild`.
 
 Lifecycle state should follow the same pattern across runtimes: keep a small discriminated state inside a functional
 closure, expose named transitions, and make disposal idempotent. Use string-literal `status` unions instead of runtime

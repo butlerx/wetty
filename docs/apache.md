@@ -13,9 +13,9 @@ The following confs assume you want to serve WeTTY on the url `example.com/wetty
 Put the following configuration in apache's conf:
 
 ```apacheconf
-RewriteCond %{REQUEST_URI}  ^/wetty/socket.io [NC]
-RewriteCond %{QUERY_STRING} transport=websocket [NC]
-RewriteRule /wetty/socket.io/(.*) ws://localhost:3000/wetty/socket.io/$1 [P,L]
+RewriteEngine On
+RewriteCond %{HTTP:Upgrade} websocket [NC]
+RewriteRule ^/wetty/ws$ ws://localhost:3000/wetty/ws [P,L]
 
 <LocationMatch ^/wetty(.*)>
   DirectorySlash On
@@ -23,6 +23,12 @@ RewriteRule /wetty/socket.io/(.*) ws://localhost:3000/wetty/socket.io/$1 [P,L]
   ProxyPassMatch http://127.0.0.1:3000
   ProxyPassReverse /wetty/
 </LocationMatch>
+
+# Don't buffer the server-sent events fallback.
+<Location /wetty/events>
+  SetEnv proxy-sendchunked 1
+  SetEnv no-gzip 1
+</Location>
 ```
 
 ## SAML2 integration to auth users

@@ -8,7 +8,6 @@ import {
   type BrowserSessionDependencies,
   type SessionTerminal,
 } from './wetty/term/session';
-import type { Socket } from 'socket.io-client';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -40,7 +39,7 @@ function createSocketHarness() {
   };
 
   return {
-    socket: socket as unknown as Socket,
+    socket,
     emissions,
     listenerCount: (event: string) => listeners.get(event)?.size ?? 0,
     retained: (event: string, index: number) => retained.get(event)?.[index],

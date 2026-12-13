@@ -1,5 +1,4 @@
-import type { ClientToServerEvents, ServerToClientEvents } from '../../../protocol/socket-events.js';
-import type { Socket } from 'socket.io-client';
+import type { Transport } from '../transport.js';
 
 type BrowserSessionState = { status: 'active' } | { status: 'disposed' };
 type SessionControllerState = { status: 'active' } | { status: 'disposed' };
@@ -42,7 +41,7 @@ interface SessionWindowTarget {
 }
 
 export interface BrowserSessionDependencies {
-  socket: Socket<ServerToClientEvents, ClientToServerEvents>;
+  socket: Transport;
   windowTarget: SessionWindowTarget;
   beforeUnloadHandler: EventListener;
   createTerminal: () => SessionTerminal | undefined;
@@ -135,10 +134,6 @@ export function createBrowserSession(dependencies: BrowserSessionDependencies): 
     }
   }
 
-  function onError(error: string | null): void {
-    if (state.status === 'active' && error) onDisconnect(error);
-  }
-
   function cleanup(action: () => void): void {
     try {
       action();
@@ -166,9 +161,6 @@ export function createBrowserSession(dependencies: BrowserSessionDependencies): 
     cleanup(() => {
       socket.off('disconnect', onDisconnect);
     });
-    cleanup(() => {
-      socket.off('error', onError);
-    });
     for (const listener of terminalListeners) {
       cleanup(() => {
         listener.dispose();
@@ -190,7 +182,6 @@ export function createBrowserSession(dependencies: BrowserSessionDependencies): 
     socket.on('login', onLogin);
     socket.on('logout', onDisconnect);
     socket.on('disconnect', onDisconnect);
-    socket.on('error', onError);
     windowTarget.addEventListener('beforeunload', beforeUnloadHandler, false);
     beforeUnloadAttached = true;
     windowTarget.addEventListener('resize', onWindowResize, false);

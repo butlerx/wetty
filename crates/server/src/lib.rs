@@ -1,0 +1,163 @@
+//! The `WeTTY` server: HTTP pages, and a terminal per browser over a
+//! WebSocket or an event stream.
+//!
+//! Node.js loads it as a native addon ([`node`]); [`start`] is the same entry
+//! point without Node, for tests.
+
+pub mod config;
+pub mod error;
+pub mod metrics;
+pub mod middleware;
+pub mod models;
+#[cfg(feature = "node")]
+pub mod node;
+pub mod routes;
+pub mod services;
+pub mod shutdown;
+pub mod state;
+pub mod telemetry;
+
+use std::net::SocketAddr;
+
+use config::{CommandConfig, Listen, ServerConfig};
+use error::Error;
+use routes::Listener;
+use shutdown::{Shutdown, Trigger};
+use tokio::task::JoinHandle;
+
+/// Everything [`start`] needs.
+#[derive(Debug, Clone)]
+pub struct StartConfig {
+    pub server: ServerConfig,
+    pub commands: CommandConfig,
+}
+
+/// A started server.
+#[derive(Debug)]
+pub struct Running {
+    /// The TCP address it listens on; `None` on a Unix socket.
+    pub local_addr: Option<SocketAddr>,
+    /// Stops it.
+    pub trigger: Trigger,
+    /// Finishes once it has stopped.
+    pub task: JoinHandle<Result<(), Error>>,
+}
+
+/// Binds the listener and starts serving in the background. Returns once
+/// the server is listening, so a bad address fails here.
+///
+/// # Errors
+/// [`Error`] when the listener can't be bound, TLS can't be loaded, or the
+/// metrics recorder can't be installed.
+pub async fn start(config: StartConfig) -> Result<Running, Error> {
+    let StartConfig { server, commands } = config;
+    if commands.ssh.key.is_some() {
+        tracing::warn!(
+            key = commands.ssh.key.as_deref(),
+            "password-less auth enabled using a private key: anything that reaches the wetty server can run remote operations without authentication"
+        );
+    }
+    let metrics = metrics::install()?;
+    let listener = bind(&server).await?;
+    let local_addr = listener.local_addr();
+
+    let (trigger, shutdown) = Shutdown::new();
+    let state = state::AppState::new(
+        services::sessions::SessionService::new(commands, running_as_root()),
+        routes::pages::Page::new(&server.base, &server.title, server.transport, server.assets),
+        middleware::OriginGuard::new(server.origins.clone(), &server.base),
+        middleware::SecurityHeaders::new(server.framing, server.tls.is_some()),
+        metrics,
+        routes::terminals::Terminals::new(
+            server.ping_interval,
+            server.ping_timeout,
+            shutdown.clone(),
+        ),
+    );
+    let app = routes::router(state, &server);
+    tracing::info!(
+        address = ?local_addr,
+        listen = ?server.listen,
+        connection = if server.tls.is_some() { "https" } else { "http" },
+        base = server.base.index(),
+        "server started"
+    );
+    let task = tokio::spawn(routes::serve(
+        listener,
+        app,
+        shutdown,
+        server.shutdown_timeout,
+    ));
+    Ok(Running {
+        local_addr,
+        trigger,
+        task,
+    })
+}
+
+async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
+    match (&server.listen, &server.tls) {
+        (Listen::Tcp { host, port }, None) => tokio::net::TcpListener::bind((host.as_str(), *port))
+            .await
+            .map(Listener::Tcp)
+            .map_err(|source| Error::Bind {
+                address: format!("{host}:{port}"),
+                source,
+            }),
+        (Listen::Tcp { host, port }, Some(tls)) => {
+            // Installed once per process; a second call finds it already there.
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+                .await
+                .map_err(Error::Tls)?;
+            let listener = std::net::TcpListener::bind((host.as_str(), *port))
+                .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+                .map_err(|source| Error::Bind {
+                    address: format!("{host}:{port}"),
+                    source,
+                })?;
+            Ok(Listener::Tls(listener, config))
+        }
+        #[cfg(unix)]
+        (Listen::Unix(path), None) => {
+            remove_stale_socket(path);
+            tokio::net::UnixListener::bind(path)
+                .map(Listener::Unix)
+                .map_err(|source| Error::Bind {
+                    address: path.display().to_string(),
+                    source,
+                })
+        }
+        #[cfg(not(unix))]
+        (Listen::Unix(path), None) => Err(Error::Bind {
+            address: path.display().to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Unix sockets need a Unix system",
+            ),
+        }),
+        (Listen::Unix(_), Some(_)) => Err(config::ConfigError::TlsOnUnixSocket.into()),
+    }
+}
+
+/// Removes a socket file left by a previous run. Anything else at the path is left alone.
+#[cfg(unix)]
+fn remove_stale_socket(path: &std::path::Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Root on a local host runs `login` instead of SSH.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "getuid(2) has no safe wrapper in std")]
+fn running_as_root() -> bool {
+    // SAFETY: getuid takes no arguments and cannot fail.
+    unsafe { libc::getuid() == 0 }
+}
+
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
+}

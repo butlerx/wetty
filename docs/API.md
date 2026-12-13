@@ -3,18 +3,15 @@
 Create WeTTY server
 
 - [WeTTy](#module_WeTTy)
-  - [start](#module_WeTTy..start) ⇒ `Promise`
-  - [connection](#event_connection)
-  - [spawn](#event_spawn)
-  - [exit](#event_exit)
-  - [disconnect](#event_disconnect)
-  - [server](#event_server)
+  - [start](#module_WeTTy..start) ⇒ `Promise<ServerHandle>`
+  - [ServerHandle](#serverhandle)
 
-### WeTTy.start ⇒ `Promise`
+### WeTTy.start ⇒ `Promise<ServerHandle>`
 
 Starts WeTTY Server
 
-**Kind**: inner property of [`WeTTy`](#module_WeTTy) **Returns**: `Promise` - Promise resolves once server is running
+**Kind**: inner property of [`WeTTy`](#module_WeTTy) **Returns**: `Promise<ServerHandle>` - resolves once the server is
+listening; rejects if the configuration is invalid or the address can't be bound
 
 | Param                     | Type       | Default                               | Description                                                                                                            |
 | :------------------------ | ---------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -36,9 +33,10 @@ Starts WeTTY Server
 | [serverConf.socket]       | `string`   | `false`                               | Unix socket path to listen on (mutually exclusive with host/port)                                                      |
 | [serverConf.title]        | `string`   | `'WeTTY - The Web Terminal Emulator'` | Title of the server                                                                                                    |
 | [serverConf.allowIframe]  | `boolean`  | `false`                               | Allow WeTTY to be embedded in an iframe                                                                                |
-| [serverConf.pingInterval] | `number`   | `3000`                                | Milliseconds between socket.io heartbeat pings                                                                         |
+| [serverConf.pingInterval] | `number`   | `3000`                                | Milliseconds between heartbeat pings                                                                                   |
 | [serverConf.pingTimeout]  | `number`   | `7000`                                | Milliseconds to wait for a heartbeat pong before dropping the connection                                               |
-| serverConf.allowedOrigins | `string[]` | Required, nonempty                    | Trusted HTTP(S) browser origins allowed to connect to Socket.IO; never derived from request headers                    |
+| [serverConf.transport]    | `string`   | `'auto'`                              | `auto` (WebSocket, falling back to server-sent events), `websocket` or `sse`                                           |
+| serverConf.allowedOrigins | `string[]` | Required, nonempty                    | Trusted HTTP(S) browser origins allowed to open a terminal; never derived from request headers                         |
 | [command]                 | `string`   | `"'login'"`                           | The command to execute. If running as root and no host specified this will be login if a host is specified will be ssh |
 | [forcessh]                | `boolean`  | `false`                               | Connecting through ssh even if running as root                                                                         |
 | [ssl]                     | `Object`   |                                       | SSL settings                                                                                                           |
@@ -50,48 +48,14 @@ Starts WeTTY Server
 nondefault), but not the base path, credentials, query or fragment. There is no implicit localhost, listen-address or
 request-Host trust.
 
-### "connection"
+`serverConf.socket` and `ssl` can't be combined: terminate TLS in a proxy when listening on a Unix socket.
 
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
+### ServerHandle
 
-| Name | Type     | Description                 |
-| ---- | -------- | --------------------------- |
-| msg  | `string` | Message for logs            |
-| date | `Date`   | date and time of connection |
+| Method    | Returns         | Description                                                                  |
+| --------- | --------------- | ---------------------------------------------------------------------------- |
+| `close()` | `void`          | Starts a graceful shutdown: open terminals are closed and the listener stops |
+| `wait()`  | `Promise<void>` | Resolves once the server has stopped; rejects if it failed while serving     |
 
-### "spawn"
-
-Terminal process spawned
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name    | Type     | Description                            |
-| ------- | -------- | -------------------------------------- |
-| msg     | `string` | Message containing pid info and status |
-| pid     | `number` | Pid of the terminal                    |
-| address | `string` | address of connecting user             |
-
-### "exit"
-
-Terminal process exits
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name | Type     | Description                            |
-| ---- | -------- | -------------------------------------- |
-| code | `number` | the exit code                          |
-| msg  | `string` | Message containing pid info and status |
-
-### "disconnect"
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy)
-
-### "server"
-
-**Kind**: event emitted by [`WeTTy`](#module_WeTTy) **Properties**
-
-| Name       | Type     | Description                     |
-| ---------- | -------- | ------------------------------- |
-| msg        | `string` | Message for logging             |
-| port       | `number` | port sever is on                |
-| connection | `string` | connection type for web traffic |
+WeTTY 4 resolved to a `socket.io` `Server`. The server is now written in Rust and speaks plain WebSockets and
+server-sent events, so there is no `socket.io` instance to return.

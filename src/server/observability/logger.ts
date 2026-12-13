@@ -21,13 +21,21 @@ let globalLogger = winston.createLogger({
   ],
 });
 
-export function setLevel(level: typeof winston.level): void {
+let currentLevel: typeof winston.level = defaultLogLevel;
+
+/** The level set by {@link setLevel}, which the native server logs at too. */
+export function level(): typeof winston.level {
+  return currentLevel;
+}
+
+export function setLevel(newLevel: typeof winston.level): void {
+  currentLevel = newLevel;
   globalLogger = winston.createLogger({
     format: isDev ? dev : prod,
     transports: [
       // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
       new winston.transports.Console({
-        level,
+        level: newLevel,
         handleExceptions: true,
       }),
     ],

@@ -146,7 +146,7 @@ describe('build process execution', () => {
         { encoding: 'utf8', timeout: 30_000 },
       );
       expect(api.status, api.stderr).to.equal(0);
-      expect(api.stdout.trim()).to.equal('decorateServerWithSsh,getLogger,start');
+      expect(api.stdout.trim()).to.equal('getLogger,start');
       const cli = spawnSync(process.execPath, [resolve(packageRoot, 'build/main.js'), '--help'], {
         encoding: 'utf8',
         timeout: 30_000,
@@ -163,6 +163,8 @@ describe('build process execution', () => {
       ]) {
         expect(existsSync(resolve(packageRoot, asset)), asset).to.equal(true);
       }
+      // The addon ships in the per-platform packages, not in wetty itself.
+      expect(existsSync(resolve(packageRoot, 'build/wetty_server.node'))).to.equal(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

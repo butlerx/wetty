@@ -104,23 +104,29 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'boolean',
   })
   .option('ping-interval', {
-    description: 'Milliseconds between Socket.IO heartbeat pings sent to the client',
+    description: 'Milliseconds between heartbeat pings sent to the client',
     type: 'number',
   })
   .option('ping-timeout', {
     description:
-      'Milliseconds to wait for a Socket.IO heartbeat pong before considering the connection dead. Raise this on high-latency or lossy links to avoid spurious "transport close" disconnects',
+      'Milliseconds to wait for a heartbeat pong before considering the connection dead. Raise this on high-latency or lossy links to avoid spurious disconnects',
     type: 'number',
+  })
+  .option('transport', {
+    description:
+      'How the browser reaches its terminal: auto tries a WebSocket, then falls back to server-sent events for proxies that block WebSockets. Also accepts the TRANSPORT environment variable',
+    type: 'string',
+    choices: ['auto', 'websocket', 'sse'],
   })
   .option('allowed-origin', {
     description:
-      'Required trusted browser origin allowed to connect to Socket.IO. Repeat for multiple origins; also accepts ALLOWEDORIGINS',
+      'Required trusted browser origin allowed to open a terminal. Repeat for multiple origins; also accepts ALLOWEDORIGINS',
     type: 'string',
     array: true,
   })
   .option('allow-missing-origin', {
     description:
-      'Allow Socket.IO connections that have no Origin header (e.g. non-browser clients, CLI tools). Disabled by default. Also accepts the ALLOWMISSINGORIGIN environment variable',
+      'Allow terminal connections that have no Origin header (e.g. non-browser clients, CLI tools). Disabled by default. Also accepts the ALLOWMISSINGORIGIN environment variable',
     type: 'boolean',
   })
   .option('allow-remote-hosts', {
@@ -167,6 +173,12 @@ if (!opts.help) {
     .then((conf) => {
       setLevel(conf.logLevel);
       return start(conf.ssh, conf.server, conf.command, conf.forceSSH, conf.ssl);
+    })
+    .then((server) => {
+      process.once('SIGTERM', () => {
+        server.close();
+      });
+      return server.wait();
     })
     .catch((err: unknown) => {
       logger().error('error in server', {

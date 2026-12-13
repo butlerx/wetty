@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Publish the platform packages, then wetty, to npm with provenance"
+set -euo pipefail
+
+# The platform packages go first so the wetty release never points at a missing one.
+for dir in npm/*/; do
+  npm publish "$dir" --provenance --access public
+done
+npm publish --provenance --access public
