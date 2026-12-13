@@ -20,6 +20,8 @@ pub enum ConfigError {
     NoAllowedOrigins,
     #[error("Invalid allowed origin")]
     InvalidOrigin(#[from] crate::models::OriginError),
+    #[error("Invalid frame ancestor {0}")]
+    InvalidFrameAncestor(crate::models::OriginError),
     #[error(
         "SSL is not supported when listening on a Unix socket: use a TCP port, or terminate TLS in a proxy"
     )]

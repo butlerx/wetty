@@ -122,6 +122,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       port: opts.port,
       title: opts.title,
       allowIframe: opts['allow-iframe'],
+      frameAncestors: opts['frame-ancestor'],
       pingInterval: opts['ping-interval'],
       pingTimeout: opts['ping-timeout'],
       transport: opts.transport,

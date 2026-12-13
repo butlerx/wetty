@@ -63,8 +63,12 @@ Options:
   --host                  wetty listen host                              [string]
   --socket                Make wetty listen on unix socket               [string]
   --command, -c           command to run in shell                        [string]
-  --allow-iframe          Allow wetty to be embedded in an iframe,
-                          defaults to allowing same origin              [boolean]
+  --allow-iframe          Allow any site to embed WeTTY in an iframe.
+                          Defaults to same origin only; prefer
+                          --frame-ancestor to name the sites            [boolean]
+  --frame-ancestor        An origin allowed to embed WeTTY in an
+                          iframe, besides its own. Repeat for multiple
+                          origins; also accepts FRAMEANCESTORS            [array]
   --allow-remote-hosts    Allow wetty to use the host and port params
                           in a url as ssh destination                   [boolean]
   --allow-remote-command  Allow wetty to use the command and path

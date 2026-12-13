@@ -100,8 +100,15 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('allow-iframe', {
-    description: 'Allow WeTTY to be embedded in an iframe, defaults to allowing same origin',
+    description:
+      'Allow any site to embed WeTTY in an iframe. Defaults to same origin only; prefer --frame-ancestor to name the sites',
     type: 'boolean',
+  })
+  .option('frame-ancestor', {
+    description:
+      'An origin allowed to embed WeTTY in an iframe, besides its own. Repeat for multiple origins; also accepts FRAMEANCESTORS',
+    type: 'string',
+    array: true,
   })
   .option('ping-interval', {
     description: 'Milliseconds between heartbeat pings sent to the client',

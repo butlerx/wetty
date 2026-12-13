@@ -327,7 +327,8 @@ should be removed if you want the json to pass validation.
         "port": 3000, // Port to listen on
         "host": "0.0.0.0", // listen on all interfaces or can be 127.0.0.1 with nginx
         "title": "WeTTY - The Web Terminal Emulator", // Page title
-        "allowIframe": false, // Allow WeTTY to be embedded in an iframe
+        "allowIframe": false, // Allow any site to embed WeTTY in an iframe
+        "frameAncestors": [], // Origins allowed to embed WeTTY in an iframe, besides its own
         "pingInterval": 3000, // Milliseconds between heartbeat pings
         "pingTimeout": 7000, // Milliseconds to wait for a pong before disconnecting
         "transport": "auto" // auto, websocket or sse
@@ -364,6 +365,7 @@ KNOWNHOSTS
 FORCESSH
 COMMAND
 ALLOWIFRAME
+FRAMEANCESTORS
 PINGINTERVAL
 PINGTIMEOUT
 TRANSPORT
@@ -592,8 +594,12 @@ If you chose to not use a password to login in you should protect your instance 
   --host                  wetty listen host                              [string]   [default: "0.0.0.0"]
   --socket                Make wetty listen on unix socket               [string]
   --command, -c           command to run in shell                        [string]   [default: "login"]
-  --allow-iframe          Allow wetty to be embedded in an iframe,
-                          defaults to allowing same origin              [boolean]  [default: false]
+  --allow-iframe          Allow any site to embed WeTTY in an iframe.
+                          Defaults to same origin only; prefer
+                          --frame-ancestor to name the sites            [boolean]
+  --frame-ancestor        An origin allowed to embed WeTTY in an
+                          iframe, besides its own. Repeat for multiple
+                          origins; also accepts FRAMEANCESTORS            [array]  [default: false]
   --allow-remote-hosts    Allow wetty to use the host and port params
                           in a url as ssh destination                   [boolean]  [default: false]
   --allow-remote-command  Allow wetty to use the command and path

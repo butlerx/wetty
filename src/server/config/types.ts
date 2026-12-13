@@ -32,6 +32,8 @@ export interface Server {
   title: string;
   base: string;
   allowIframe: boolean;
+  /** Origins allowed to embed WeTTY in an iframe, besides its own. */
+  frameAncestors?: string[];
   pingInterval?: number;
   pingTimeout?: number;
   /** `auto`, `websocket` or `sse`. */

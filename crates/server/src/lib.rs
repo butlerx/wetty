@@ -66,7 +66,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         services::sessions::SessionService::new(commands, running_as_root()),
         routes::pages::Page::new(&server.base, &server.title, server.transport, server.assets),
         middleware::OriginGuard::new(server.origins.clone(), &server.base),
-        middleware::SecurityHeaders::new(server.framing, server.tls.is_some()),
+        middleware::SecurityHeaders::new(&server.framing, server.tls.is_some()),
         metrics,
         routes::terminals::Terminals::new(
             server.ping_interval,

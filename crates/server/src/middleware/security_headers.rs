@@ -11,9 +11,14 @@ use crate::config::Framing;
 use crate::state::AppState;
 
 /// The security header policy.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SecurityHeaders {
-    framing: Framing,
+    /// The CSP `frame-ancestors` directive, with its `;`; empty when any
+    /// site may frame the page.
+    frame_ancestors: String,
+    /// `X-Frame-Options: SAMEORIGIN`. It can't name other origins, so it's
+    /// sent only when the page may be framed by its own origin alone.
+    same_origin_only: bool,
     /// `wss://` when serving HTTPS, `ws://` otherwise: for `connect-src`.
     websocket_scheme: &'static str,
 }
@@ -60,19 +65,31 @@ const FIXED: [(HeaderName, HeaderValue); 10] = [
 
 impl SecurityHeaders {
     #[must_use]
-    pub const fn new(framing: Framing, tls: bool) -> Self {
+    pub fn new(framing: &Framing, tls: bool) -> Self {
+        let frame_ancestors = match framing {
+            Framing::SameOrigin => "frame-ancestors 'self';".to_owned(),
+            Framing::Origins(origins) => {
+                origins.iter().fold(
+                    "frame-ancestors 'self'".to_owned(),
+                    |mut directive, origin| {
+                        directive.push(' ');
+                        directive.push_str(origin.as_str());
+                        directive
+                    },
+                ) + ";"
+            }
+            Framing::Any => String::new(),
+        };
         Self {
-            framing,
+            frame_ancestors,
+            same_origin_only: *framing == Framing::SameOrigin,
             websocket_scheme: if tls { "wss://" } else { "ws://" },
         }
     }
 
     /// The Content-Security-Policy for a page served to `host`.
-    fn csp(self, host: &str) -> Option<HeaderValue> {
-        let frame_ancestors = match self.framing {
-            Framing::SameOrigin => "frame-ancestors 'self';",
-            Framing::Any => "",
-        };
+    fn csp(&self, host: &str) -> Option<HeaderValue> {
+        let frame_ancestors = &self.frame_ancestors;
         HeaderValue::try_from(format!(
             "default-src 'self';base-uri 'self';font-src 'self' data:;form-action 'self';{frame_ancestors}\
              img-src 'self' data:;object-src 'none';script-src 'self' 'unsafe-inline' 'unsafe-eval';\
@@ -83,11 +100,11 @@ impl SecurityHeaders {
         .ok()
     }
 
-    fn apply_to(self, host: &str, response: &mut Response) {
+    fn apply_to(&self, host: &str, response: &mut Response) {
         let csp = self
             .csp(host)
             .map(|csp| (header::CONTENT_SECURITY_POLICY, csp));
-        let frame = (self.framing == Framing::SameOrigin).then(|| {
+        let frame = self.same_origin_only.then(|| {
             (
                 header::X_FRAME_OPTIONS,
                 HeaderValue::from_static("SAMEORIGIN"),
@@ -116,7 +133,7 @@ pub async fn apply(State(state): State<Arc<AppState>>, request: Request, next: N
 mod tests {
     use super::*;
 
-    fn headers(policy: SecurityHeaders, host: &str) -> http::HeaderMap {
+    fn headers(policy: &SecurityHeaders, host: &str) -> http::HeaderMap {
         let mut response = Response::default();
         policy.apply_to(host, &mut response);
         response.headers().clone()
@@ -125,7 +142,7 @@ mod tests {
     #[test]
     fn connect_src_allows_the_page_hosts_websocket() {
         let plain = headers(
-            SecurityHeaders::new(Framing::SameOrigin, false),
+            &SecurityHeaders::new(&Framing::SameOrigin, false),
             "localhost:3000",
         );
         let csp = plain[header::CONTENT_SECURITY_POLICY]
@@ -136,7 +153,7 @@ mod tests {
             "{csp}"
         );
         let tls = headers(
-            SecurityHeaders::new(Framing::SameOrigin, true),
+            &SecurityHeaders::new(&Framing::SameOrigin, true),
             "example.com",
         );
         assert!(
@@ -149,7 +166,7 @@ mod tests {
 
     #[test]
     fn same_origin_framing_is_enforced_by_both_headers() {
-        let headers = headers(SecurityHeaders::new(Framing::SameOrigin, false), "h");
+        let headers = headers(&SecurityHeaders::new(&Framing::SameOrigin, false), "h");
         assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
         assert!(
             headers[header::CONTENT_SECURITY_POLICY]
@@ -161,7 +178,7 @@ mod tests {
 
     #[test]
     fn allowing_iframes_drops_both_framing_restrictions() {
-        let headers = headers(SecurityHeaders::new(Framing::Any, false), "h");
+        let headers = headers(&SecurityHeaders::new(&Framing::Any, false), "h");
         assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
         assert!(
             !headers[header::CONTENT_SECURITY_POLICY]
@@ -172,9 +189,30 @@ mod tests {
     }
 
     #[test]
+    fn listed_frame_ancestors_join_the_page_origin() {
+        let origins = ["https://portal.example.com", "http://localhost:8080"]
+            .map(|origin| crate::models::Origin::parse(origin).expect("valid"));
+        let headers = headers(
+            &SecurityHeaders::new(&Framing::Origins(origins.to_vec()), false),
+            "h",
+        );
+        // X-Frame-Options can't list origins, and would override nothing
+        // useful: browsers that know frame-ancestors ignore it.
+        assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
+        assert!(
+            headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .expect("ascii")
+                .contains(
+                    "frame-ancestors 'self' https://portal.example.com http://localhost:8080;"
+                )
+        );
+    }
+
+    #[test]
     fn a_host_that_is_not_a_valid_header_value_still_gets_the_fixed_headers() {
         let headers = headers(
-            SecurityHeaders::new(Framing::SameOrigin, false),
+            &SecurityHeaders::new(&Framing::SameOrigin, false),
             "bad\nhost",
         );
         assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));

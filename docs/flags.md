@@ -89,6 +89,18 @@ use the `--allow-remote-hosts` flag.
 By default WeTTY does not allow the `command` and `path` URL parameters to specify the command and working directory on
 the SSH host. To enable this, use the `--allow-remote-command` flag.
 
+## Embedding in an iframe
+
+By default only WeTTY's own origin may embed it in a frame (`Content-Security-Policy: frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`). To embed it in another site, name that site's origin:
+
+```sh
+wetty --allowed-origin https://wetty.example.com --frame-ancestor https://portal.example.com
+```
+
+Repeat `--frame-ancestor` for more origins, or set a comma-separated `FRAMEANCESTORS` list. `--allow-iframe` lets any
+site embed WeTTY; prefer naming the sites, since a page that frames WeTTY can try to trick users into typing into it.
+
 ## Transport
 
 The browser reaches its terminal over a WebSocket at `${base}/ws`. Some corporate proxies block WebSockets, so by

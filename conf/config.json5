@@ -13,6 +13,7 @@
     host: '0.0.0.0',
     title: 'WeTTY - The Web Terminal Emulator',
     allowIframe: false,
+    frameAncestors: [],
     pingInterval: 3000,
     pingTimeout: 7000,
     transport: 'auto',

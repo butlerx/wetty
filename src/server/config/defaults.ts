@@ -40,6 +40,10 @@ export const serverDefault: Server = {
   socket: false,
   title: process.env.TITLE ?? 'WeTTY - The Web Terminal Emulator',
   allowIframe: process.env.ALLOWIFRAME === 'true',
+  frameAncestors: (process.env.FRAMEANCESTORS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
   pingInterval: defaultPingInterval,
   pingTimeout: defaultPingTimeout,
   transport: process.env.TRANSPORT ?? 'auto',

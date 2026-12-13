@@ -108,11 +108,38 @@ impl Transport {
     }
 }
 
-/// Whether other sites may embed `WeTTY` in a frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which sites may embed `WeTTY` in a frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Framing {
+    /// Only `WeTTY`'s own origin.
     SameOrigin,
+    /// `WeTTY`'s own origin and these.
+    Origins(Vec<Origin>),
+    /// Any site.
     Any,
+}
+
+impl Framing {
+    /// `allow_any` lets any site frame `WeTTY`; otherwise `ancestors` lists
+    /// the sites that may, besides its own.
+    ///
+    /// # Errors
+    /// [`super::ConfigError::InvalidFrameAncestor`] when an ancestor isn't an origin.
+    pub fn new(allow_any: bool, ancestors: &[impl AsRef<str>]) -> Result<Self, super::ConfigError> {
+        if allow_any {
+            return Ok(Self::Any);
+        }
+        if ancestors.is_empty() {
+            return Ok(Self::SameOrigin);
+        }
+        ancestors
+            .iter()
+            .map(|origin| {
+                Origin::parse(origin.as_ref()).map_err(super::ConfigError::InvalidFrameAncestor)
+            })
+            .collect::<Result<_, _>>()
+            .map(Self::Origins)
+    }
 }
 
 /// Which client bundle the page loads.
@@ -212,6 +239,28 @@ impl OriginPolicy {
 mod tests {
     use super::*;
     use crate::config::ConfigError;
+
+    #[test]
+    fn framing_follows_the_options() {
+        let none: [&str; 0] = [];
+        assert_eq!(Framing::new(false, &none).unwrap(), Framing::SameOrigin);
+        assert_eq!(
+            Framing::new(true, &["https://a.example"]).unwrap(),
+            Framing::Any
+        );
+        assert_eq!(
+            Framing::new(false, &["https://a.example"]).unwrap(),
+            Framing::Origins(vec![Origin::parse("https://a.example").unwrap()])
+        );
+        assert!(matches!(
+            Framing::new(false, &["*"]),
+            Err(ConfigError::InvalidFrameAncestor(_))
+        ));
+        assert!(matches!(
+            Framing::new(false, &["https://a.example/path"]),
+            Err(ConfigError::InvalidFrameAncestor(_))
+        ));
+    }
 
     fn policy(missing: MissingOrigin) -> OriginPolicy {
         OriginPolicy::new(

@@ -19,7 +19,7 @@ fn app(base: &str) -> axum::Router {
         SessionService::new(command_config(None), false),
         Page::new(&server.base, &server.title, server.transport, server.assets),
         OriginGuard::new(server.origins.clone(), &server.base),
-        SecurityHeaders::new(server.framing, false),
+        SecurityHeaders::new(&server.framing, false),
         wetty_server::metrics::install().expect("metrics recorder"),
         Terminals::new(server.ping_interval, server.ping_timeout, Shutdown::new().1),
     );

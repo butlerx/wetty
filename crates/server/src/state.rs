@@ -53,8 +53,8 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn security_headers(&self) -> SecurityHeaders {
-        self.security_headers
+    pub fn security_headers(&self) -> &SecurityHeaders {
+        &self.security_headers
     }
 
     #[must_use]

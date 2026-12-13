@@ -29,6 +29,7 @@ export interface NativeServerOptions {
   socket?: string;
   title: string;
   allowIframe: boolean;
+  frameAncestors: string[];
   pingInterval?: number;
   pingTimeout?: number;
   transport?: string;

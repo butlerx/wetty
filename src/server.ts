@@ -50,6 +50,7 @@ export const start = (
       socket: typeof serverConf.socket === 'string' ? optional(serverConf.socket) : undefined,
       title: serverConf.title,
       allowIframe: serverConf.allowIframe,
+      frameAncestors: serverConf.frameAncestors ?? [],
       pingInterval: serverConf.pingInterval,
       pingTimeout: serverConf.pingTimeout,
       transport: serverConf.transport,

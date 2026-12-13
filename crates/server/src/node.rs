@@ -48,6 +48,8 @@ pub struct ServerOptions {
     pub socket: Option<String>,
     pub title: String,
     pub allow_iframe: bool,
+    /// Origins that may embed `WeTTY` in a frame, besides its own.
+    pub frame_ancestors: Vec<String>,
     pub ping_interval: Option<f64>,
     pub ping_timeout: Option<f64>,
     /// `auto`, `websocket` or `sse`; `auto` when missing.
@@ -172,11 +174,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
             },
         },
         title: server.title,
-        framing: if server.allow_iframe {
-            Framing::Any
-        } else {
-            Framing::SameOrigin
-        },
+        framing: Framing::new(server.allow_iframe, &server.frame_ancestors)?,
         ping_interval: heartbeat(
             server.ping_interval,
             ServerConfig::DEFAULT_PING_INTERVAL,
