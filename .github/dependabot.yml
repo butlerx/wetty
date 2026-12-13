@@ -46,6 +46,7 @@ updates:
       opentelemetry:
         patterns:
           - 'opentelemetry*'
+          - 'tracing-opentelemetry'
           - 'tower-telemetry'
           - 'metrics*'
       napi:

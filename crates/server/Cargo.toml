@@ -42,8 +42,12 @@ url                         = "2"
 
 # The Node.js bridge. Only the .node build turns it on (`--features node`):
 # `cargo test` links without Node's C symbols.
-napi        = { version = "3", default-features = false, features = ["async", "napi6"], optional = true }
-napi-derive = { version = "3", optional = true }
+napi                  = { version = "3", default-features = false, features = ["async", "napi6"], optional = true }
+napi-derive           = { version = "3", optional = true }
+opentelemetry         = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp    = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry_sdk     = { version = "0.33", default-features = false, features = ["trace"] }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 
 [dev-dependencies]
 http-body-util    = "0.1"

@@ -153,6 +153,24 @@ WeTTY 5 renamed these metrics. `http_requests_total`, `http_request_duration_sec
 `http_response_length_bytes` and the `nodejs_*` metrics are gone; update dashboards to the names above.
 `wetty_connections` is unchanged.
 
+## Tracing
+
+Every request gets an OpenTelemetry span. WeTTY continues the trace when a proxy in front of it sends a W3C
+`traceparent` header, and returns a `traceparent` on every response, so a request can be found in your tracing backend.
+
+Spans stay in the process unless you configure an exporter with the standard OpenTelemetry environment variables. WeTTY
+exports over OTLP/HTTP (protobuf):
+
+| Variable                                                              | Effect                                                   |
+| --------------------------------------------------------------------- | -------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Turns exporting on, e.g. `http://collector:4318`         |
+| `OTEL_EXPORTER_OTLP_HEADERS`                                          | Headers for the collector, e.g. `authorization=Bearer …` |
+| `OTEL_SERVICE_NAME`                                                   | The `service.name` on spans; `wetty` by default          |
+| `OTEL_TRACES_EXPORTER=otlp`                                           | Exports to the default endpoint, `http://localhost:4318` |
+| `OTEL_TRACES_EXPORTER=none` or `OTEL_SDK_DISABLED=true`               | Turns exporting off                                      |
+
+gRPC isn't built in: point WeTTY at a collector's HTTP port (4318).
+
 ## Log Level
 
 You can set the log level of the WeTTY server using the `--log-level` flag. Accepts standard log levels (e.g. `debug`,

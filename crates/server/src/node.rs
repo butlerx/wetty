@@ -115,7 +115,10 @@ impl ServerHandle {
             let Some(task) = task.lock().await.take() else {
                 return Ok(());
             };
-            match task.await {
+            let result = task.await;
+            // Spans still batched would be lost if Node exits next.
+            let _ = tokio::task::spawn_blocking(telemetry::flush).await;
+            match result {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(error)) => Err(napi_error(&error)),
                 Err(error) => Err(Error::from_reason(error.to_string())),
