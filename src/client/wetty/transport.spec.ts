@@ -89,7 +89,7 @@ function environment(protocol = 'http:') {
   const timers: { callback: () => void; ms: number; cleared: boolean }[] = [];
   const posts: Post[] = [];
   const env: TransportEnvironment = {
-    location: { protocol, host: 'wetty.example' },
+    location: { protocol, host: 'wetty.example', pathname: '/wetty/ssh/bob', search: '?command=top' },
     WebSocket: FakeWebSocket as unknown as TransportEnvironment['WebSocket'],
     EventSource: FakeEventSource as unknown as TransportEnvironment['EventSource'],
     fetch: (url, init) =>
@@ -154,7 +154,7 @@ describe('terminal transport', () => {
     it('connects under the base path, matching the page scheme', () => {
       const { env } = environment('https:');
       connect('/wetty', 'websocket', env);
-      expect(socket().url).to.equal('wss://wetty.example/wetty/ws');
+      expect(socket().url).to.equal('wss://wetty.example/wetty/ws?page=%2Fwetty%2Fssh%2Fbob%3Fcommand%3Dtop');
       expect(socket().binaryType).to.equal('arraybuffer');
     });
 
@@ -200,7 +200,7 @@ describe('terminal transport', () => {
     it('streams output and control events', () => {
       const { env } = environment();
       const seen = record(connect('/wetty', 'sse', env));
-      expect(source().url).to.equal('/wetty/events');
+      expect(source().url).to.equal('/wetty/events?page=%2Fwetty%2Fssh%2Fbob%3Fcommand%3Dtop');
       source().event('session', 'token');
       source().event('data', '"hello\\r\\n"');
       source().event('data', 'not json');

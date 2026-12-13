@@ -70,7 +70,15 @@ mod websocket {
     type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
     async fn open(address: SocketAddr, origin: Option<&str>) -> Result<Socket, WsError> {
-        let mut request = format!("ws://{address}/ws")
+        open_path(address, "/ws", origin).await
+    }
+
+    async fn open_path(
+        address: SocketAddr,
+        path: &str,
+        origin: Option<&str>,
+    ) -> Result<Socket, WsError> {
+        let mut request = format!("ws://{address}{path}")
             .into_client_request()
             .expect("valid request");
         if let Some(origin) = origin {
@@ -142,6 +150,17 @@ mod websocket {
             output.to_lowercase().contains("port 1"),
             "ssh output: {output}"
         );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn the_page_names_the_user_without_a_referer() {
+        let running = server(None).await;
+        let mut socket = open_path(address(&running), "/ws?page=%2Fssh%2Falice", Some(ORIGIN))
+            .await
+            .expect("allowed origin connects");
+        // No username prompt: the session starts ssh as alice straight away.
+        assert_eq!(next_seen(&mut seen(&mut socket)).await, Seen::Login);
         running.trigger.fire();
     }
 

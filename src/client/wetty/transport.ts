@@ -31,7 +31,7 @@ export interface Transport {
 
 /** What the transports need from the browser; tests pass fakes. */
 export interface TransportEnvironment {
-  location: Pick<Location, 'protocol' | 'host'>;
+  location: Pick<Location, 'protocol' | 'host' | 'pathname' | 'search'>;
   WebSocket: { new (url: string): WebSocket; readonly OPEN: number };
   EventSource: new (url: string) => EventSource;
   fetch: (url: string, init: RequestInit) => Promise<Pick<Response, 'status'>>;
@@ -67,6 +67,15 @@ interface Channel {
 export function basePath(pathname: string): string {
   const trim = (path: string): string => path.replace(/\/*$/, '');
   return trim(trim(pathname).replace(/ssh\/[^/]+$/, ''));
+}
+
+/**
+ * `?page=` naming the page the terminal is on, path and query. The server
+ * reads the user from `/ssh/<user>` and the session's URL options from it;
+ * browsers don't reliably send a `Referer` on a WebSocket handshake.
+ */
+export function pageQuery(location: Pick<Location, 'pathname' | 'search'>): string {
+  return `?page=${encodeURIComponent(location.pathname + location.search)}`;
 }
 
 /** The page's `data-transport`, or `auto`. */
@@ -163,7 +172,7 @@ function openWebSocket(url: string, env: TransportEnvironment, handlers: Channel
 }
 
 function openEventStream(base: string, env: TransportEnvironment, handlers: ChannelHandlers): Channel {
-  const source = new env.EventSource(`${base}/events`);
+  const source = new env.EventSource(`${base}/events${pageQuery(env.location)}`);
   const queue: Outgoing[] = [];
   let token: string | undefined;
   let posting = false;
@@ -293,7 +302,7 @@ export function connect(base: string, mode: TransportMode, env: TransportEnviron
     transport.use(openEventStream(base, env, handlers()));
   };
   const scheme = env.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${scheme}//${env.location.host}${base}/ws`;
+  const url = `${scheme}//${env.location.host}${base}/ws${pageQuery(env.location)}`;
 
   if (mode === 'sse') {
     eventStream();

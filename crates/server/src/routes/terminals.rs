@@ -174,6 +174,17 @@ enum Delivery {
     Ended,
 }
 
+/// The page the client says the terminal is on (`?page=/ssh/bob?command=top`),
+/// as a URL the session reads like a `Referer`. Browsers don't reliably send
+/// a `Referer` on a WebSocket handshake, so the client names its page. Only a
+/// path is taken: the session needs nothing from the host.
+fn page(query: Option<&str>) -> Option<String> {
+    let page = url::form_urlencoded::parse(query?.as_bytes())
+        .find(|(key, _)| key == "page")?
+        .1;
+    (page.starts_with('/') && !page.starts_with("//")).then(|| format!("http://localhost{page}"))
+}
+
 /// What the request says about the browser, for the session's command.
 #[derive(Debug, Clone)]
 pub struct Browser(Connection);
@@ -193,7 +204,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Browser {
                 .map(str::to_owned)
         };
         let connection = Connection {
-            referer: header("referer"),
+            referer: page(parts.uri.query()).or_else(|| header("referer")),
             remote_user: header("remote-user"),
             remote_address: parts
                 .extensions
@@ -217,6 +228,19 @@ mod tests {
         drop(rx);
         assert!(outbox.data("lost").is_err());
         assert!(outbox.login().is_err());
+    }
+
+    #[test]
+    fn the_page_parameter_stands_in_for_the_referer() {
+        assert_eq!(
+            page(Some("page=%2Fwetty%2Fssh%2Fbob%3Fcommand%3Dtop")).as_deref(),
+            Some("http://localhost/wetty/ssh/bob?command=top")
+        );
+        assert_eq!(page(Some("other=1")), None);
+        assert_eq!(page(None), None);
+        // A host would change nothing, but only paths are taken.
+        assert_eq!(page(Some("page=%2F%2Fevil.example%2Fssh%2Fbob")), None);
+        assert_eq!(page(Some("page=https%3A%2F%2Fevil.example%2F")), None);
     }
 
     #[tokio::test]
