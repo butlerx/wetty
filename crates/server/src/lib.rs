@@ -101,7 +101,7 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
             }),
         (Listen::Tcp { host, port }, Some(tls)) => {
             // Installed once per process; a second call finds it already there.
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
                 .await
                 .map_err(Error::Tls)?;
