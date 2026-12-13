@@ -25,8 +25,8 @@ futures-util                = { version = "0.3", default-features = false, featu
 getrandom                   = "0.4"
 http                        = "1"
 libc                        = "0.2"
-metrics                     = "0.24.6"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics                     = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 portable-pty                = "0.9"
 rustls                      = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde                       = { version = "1", features = ["derive"] }
