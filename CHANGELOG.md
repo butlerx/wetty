@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.0](https://github.com/butlerx/wetty/compare/v5.0.0...v5.1.0) (2026-12-14)
+
+
+### Features
+
+* ship prebuilt servers for FreeBSD and NetBSD x64 ([c9ef284](https://github.com/butlerx/wetty/commit/c9ef284e752f2dce58682723a0a75fd9dc1a2e8c))
+
 ## [5.0.0](https://github.com/butlerx/wetty/compare/v5.0.0-rc.1...v5.0.0) (2026-12-13)
 
 
