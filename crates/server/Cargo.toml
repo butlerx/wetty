@@ -36,7 +36,7 @@ thiserror                   = "2"
 tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower                       = "0.5"
 tower-http                  = { version = "0.7", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
-tower-telemetry             = { version = "0.3.2", features = ["axum", "process-metrics", "runtime-metrics"] }
+tower-telemetry             = { version = "0.3.2", features = ["axum", "runtime-metrics"] }
 tracing                     = "0.1"
 tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url                         = "2"
@@ -58,6 +58,11 @@ tokio-tungstenite = "0.30"
 
 [build-dependencies]
 napi-build = { version = "2", optional = true }
+
+# metrics-process samples the process only on these systems; elsewhere, such as
+# NetBSD, the server builds without process metrics.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+tower-telemetry = { version = "0.3.2", features = ["process-metrics"] }
 
 [lints]
 workspace = true

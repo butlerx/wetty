@@ -40,6 +40,16 @@ jobs:
             target: armv7-unknown-linux-musleabihf
             flags: --zig
             runner: ubuntu-latest
+          # zig cross-compiles the BSDs too. Their arm64 Rust targets are tier 3, with no prebuilt std, and
+          # OpenBSD's x64 target is tier 3 as well: those build from source.
+          - platform: freebsd-x64
+            target: x86_64-unknown-freebsd
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: netbsd-x64
+            target: x86_64-unknown-netbsd
+            flags: --zig
+            runner: ubuntu-latest
           - platform: darwin-x64
             target: x86_64-apple-darwin
             flags: ''

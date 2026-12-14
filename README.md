@@ -25,9 +25,11 @@ block WebSockets.
 - one of the platforms WeTTY ships a prebuilt server for, installed automatically with the package:
   - Linux x64, arm64 or armv7, with glibc 2.17 or later, or musl (Alpine)
   - macOS x64 or arm64
+  - FreeBSD x64 (14 or later) or NetBSD x64
 
-Nothing is compiled on install, so you don't need a compiler, `make` or Python. On any other platform, build from
-source: [mise](https://mise.jdx.dev/) is all you need, see [the development docs](./docs/development.md).
+Nothing is compiled on install, so you don't need a compiler, `make` or Python. On any other platform, such as OpenBSD
+or the BSDs on arm64, build from source: [mise](https://mise.jdx.dev/) is all you need, see
+[the development docs](./docs/development.md).
 
 ## Install
 

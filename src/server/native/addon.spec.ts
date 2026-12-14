@@ -20,6 +20,11 @@ describe('platformPackage', () => {
     expect(platformPackage('linux', 'arm', musl)).to.equal('@wettyoss/wetty-linux-arm-musleabihf');
   });
 
+  it('names the BSD packages by architecture', () => {
+    expect(platformPackage('freebsd', 'x64', glibc)).to.equal('@wettyoss/wetty-freebsd-x64');
+    expect(platformPackage('netbsd', 'x64', glibc)).to.equal('@wettyoss/wetty-netbsd-x64');
+  });
+
   it('names a package for every platform the release builds', () => {
     // The addon workflow's matrix is the list of published platforms.
     const workflow = readFileSync(resolve('.github/workflows/addon.workflow.yml'), 'utf8');
@@ -29,13 +34,15 @@ describe('platformPackage', () => {
     const named = [
       platformPackage('darwin', 'arm64', glibc),
       platformPackage('darwin', 'x64', glibc),
+      platformPackage('freebsd', 'x64', glibc),
+      platformPackage('netbsd', 'x64', glibc),
       ...['x64', 'arm64', 'arm'].flatMap((arch) => [
         platformPackage('linux', arch, glibc),
         platformPackage('linux', arch, musl),
       ]),
     ];
     const byName = (a: string, b: string) => a.localeCompare(b);
-    expect(built).to.have.length(8);
+    expect(built).to.have.length(10);
     expect([...named].sort(byName)).to.deep.equal([...built].sort(byName));
   });
 });

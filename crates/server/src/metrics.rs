@@ -56,6 +56,13 @@ pub fn install() -> Result<PrometheusHandle, metrics_exporter_prometheus::BuildE
     gauge!(CONNECTIONS).set(0);
     tower_telemetry::metrics::install_panic_counter("process.panics");
     // Detached on purpose: the samplers run for the life of the process.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "freebsd",
+        target_os = "openbsd"
+    ))]
     let _process = tower_telemetry::metrics::export_process_metrics();
     let _runtime = tower_telemetry::metrics::export_runtime_metrics();
     tokio::spawn({

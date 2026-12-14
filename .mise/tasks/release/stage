@@ -21,7 +21,7 @@ const addons = process.env.usage_addons;
 if (addons === undefined) throw new Error('pass the directory of downloaded addons');
 
 /** @param {string} os */
-const osName = (os) => ({ linux: 'Linux', darwin: 'macOS' })[os] ?? os;
+const osName = (os) => ({ linux: 'Linux', darwin: 'macOS', freebsd: 'FreeBSD', netbsd: 'NetBSD' })[os] ?? os;
 /** @param {string} cpu */
 const cpuName = (cpu) => (cpu === 'arm' ? 'armv7' : cpu);
 
