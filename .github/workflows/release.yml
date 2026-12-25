@@ -9,6 +9,10 @@ on:
         description: Existing release tag to publish or recover, such as v5.1.1
         required: true
         type: string
+      publish_npm:
+        description: Publish npm packages; disable to recover Docker only
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -70,7 +74,9 @@ jobs:
   addon:
     name: Native Addon
     needs: release-ref
-    if: ${{ !cancelled() && needs.release-ref.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && needs.release-ref.result == 'success' &&
+          (github.event_name != 'workflow_dispatch' || inputs.publish_npm) }}
     uses: ./.github/workflows/addon.workflow.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read

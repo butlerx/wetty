@@ -40,6 +40,9 @@ describe('release source selection', () => {
     checkout = join(dir, 'checkout');
     git(dir, 'clone', '--no-tags', remote, checkout);
     git(checkout, 'checkout', '--detach', eventSha);
+    git(checkout, 'branch', '--delete', '--force', 'main');
+    git(checkout, 'update-ref', '-d', 'refs/remotes/origin/main');
+    git(checkout, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
     bin = join(dir, 'bin');
     mkdirSync(bin);
     writeFileSync(
@@ -126,6 +129,53 @@ describe('release source selection', () => {
       expect(result.stderr).to.include('release tag');
       expect(result.stdout, tag).to.equal('');
     }
+  });
+
+  function metadataTag(tag: string, sha = releaseSha) {
+    git(checkout, 'checkout', '--detach', sha);
+    const workflow = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
+    const runBlock = /- name: Fetch release tag for Docker metadata\n(?:[^\n]*\n)*? {8}run: \|\n((?: {10}[^\n]*\n)+)/;
+    const script = runBlock.exec(workflow)?.[1];
+    if (script === undefined) throw new Error('Docker metadata tag script missing');
+    return spawnSync('bash', ['-e', '-c', script.replace(/^ {10}/gm, '')], {
+      cwd: checkout,
+      encoding: 'utf8',
+      env: { ...process.env, RELEASE_TAG: tag },
+    });
+  }
+
+  it('makes a pinned detached Docker checkout discoverable as its release tag', () => {
+    expect(git(checkout, 'tag', '--list')).to.equal('');
+    expect(git(checkout, 'for-each-ref', '--format=%(refname)')).to.equal('');
+    const result = metadataTag('v5.1.1');
+    expect(result.status, result.stderr).to.equal(0);
+    expect(git(checkout, 'rev-parse', 'HEAD')).to.equal(releaseSha);
+    expect(git(checkout, 'show', '-s', '--pretty=%D')).to.include('tag: v5.1.1');
+  });
+
+  it('makes annotated tags discoverable without changing the pinned Docker commit', () => {
+    const remote = join(dir, 'remote');
+    git(remote, 'tag', '--delete', 'v5.1.1');
+    git(remote, '-c', 'tag.gpgsign=false', 'tag', '--annotate', 'v5.1.1', '--message', 'Release 5.1.1');
+    const result = metadataTag('v5.1.1');
+    expect(result.status, result.stderr).to.equal(0);
+    expect(git(checkout, 'rev-parse', 'HEAD')).to.equal(releaseSha);
+    expect(git(checkout, 'show', '-s', '--pretty=%D')).to.include('tag: v5.1.1');
+  });
+
+  it('refuses a Docker release tag that differs from the pinned checkout', () => {
+    const result = metadataTag('v5.1.1', eventSha);
+    expect(result.status).not.to.equal(0);
+    expect(result.stdout).to.include('pinned Docker source');
+    expect(git(checkout, 'rev-parse', 'HEAD')).to.equal(eventSha);
+  });
+
+  it('can recover Docker without attempting to republish npm packages', () => {
+    const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+    expect(workflow).to.include('publish_npm:');
+    expect(workflow).to.include("github.event_name != 'workflow_dispatch' || inputs.publish_npm");
+    const docker = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
+    expect(docker.match(/name: Fetch release tag for Docker metadata/g)).to.have.length(2);
   });
 
   it('passes the resolved release SHA to publishing and reusable artifact builds', () => {
