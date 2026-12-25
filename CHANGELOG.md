@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.1.1](https://github.com/butlerx/wetty/compare/v5.1.0...v5.1.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **server:** accept same-origin requests with explicit default ports ([826d4c4](https://github.com/butlerx/wetty/commit/826d4c408bdd13b19034f3f90ead9fdf49e71ca7)), refs [#782](https://github.com/butlerx/wetty/issues/782)
+
 ## [5.1.0](https://github.com/butlerx/wetty/compare/v5.0.0...v5.1.0) (2026-12-14)
 
 
