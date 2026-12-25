@@ -315,6 +315,38 @@ mod events {
     }
 
     #[tokio::test]
+    async fn a_same_origin_stream_without_origin_accepts_an_explicit_default_port() {
+        let mut config = server_config("/");
+        config.origins = wetty_server::config::OriginPolicy::new(
+            ["https://wetty.example.com"],
+            wetty_server::config::server::MissingOrigin::SameOriginOnly,
+        )
+        .expect("valid origins");
+        let running = wetty_server::start(StartConfig {
+            server: config,
+            commands: command_config(None),
+        })
+        .await
+        .expect("server starts");
+        let address = address(&running);
+        for host in ["wetty.example.com", "wetty.example.com:443"] {
+            let response = client()
+                .get(format!("http://{address}/events?page=%2F"))
+                .header("host", host)
+                .header("sec-fetch-site", "same-origin")
+                .send()
+                .await
+                .expect("request");
+            // The browser's public HTTPS origin is independent of the plain HTTP
+            // connection from its proxy to WeTTY. No Origin header is needed.
+            let stream = opened(response).await;
+            assert!(!stream.token.is_empty());
+            drop(stream);
+        }
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
     async fn a_session_runs_over_the_stream_and_posts() {
         let running = server(None).await;
         let address = address(&running);

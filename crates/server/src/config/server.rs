@@ -161,8 +161,6 @@ pub struct TlsConfig {
 #[derive(Debug, Clone)]
 pub struct OriginPolicy {
     origins: HashSet<Origin>,
-    /// `Host` values of the allowed origins, for same-origin requests that send no `Origin`.
-    hosts: HashSet<String>,
     missing: MissingOrigin,
 }
 
@@ -196,15 +194,7 @@ impl OriginPolicy {
         if origins.is_empty() {
             return Err(super::ConfigError::NoAllowedOrigins);
         }
-        let hosts = origins
-            .iter()
-            .map(|origin| origin.authority().to_owned())
-            .collect();
-        Ok(Self {
-            origins,
-            hosts,
-            missing,
-        })
+        Ok(Self { origins, missing })
     }
 
     /// The origins a browser on this machine uses to reach `WeTTY` on `port`,
@@ -240,10 +230,24 @@ impl OriginPolicy {
             // same-origin, so Fetch Metadata alone isn't enough: pin the Host to the
             // configured origins rather than trust any Host.
             None => (fetch_site == Some("same-origin")
-                && host.is_some_and(|host| self.hosts.contains(&host.to_ascii_lowercase())))
+                && host.is_some_and(|host| self.allows_host(host)))
             .then_some(())
             .ok_or(OriginRefusal::Missing),
         }
+    }
+
+    fn allows_host(&self, host: &str) -> bool {
+        // Host is an authority, not a URL: reject paths even though Origin accepts
+        // a trailing slash. A proxy's backend scheme needn't be the browser's.
+        if host.parse::<http::uri::Authority>().is_err() {
+            return false;
+        }
+        // Each scheme normalizes only its own default port; non-default ports
+        // still have to match an explicitly configured origin.
+        ["http", "https"].iter().any(|scheme| {
+            Origin::parse(&format!("{scheme}://{host}"))
+                .is_ok_and(|origin| self.origins.contains(&origin))
+        })
     }
 }
 
@@ -400,6 +404,89 @@ mod tests {
             policy.check(None, Some("same-origin"), None),
             Err(OriginRefusal::Missing)
         );
+    }
+
+    #[test]
+    fn a_missing_origin_matches_default_ports_for_each_allowed_scheme() {
+        for (origin, host) in [
+            ("https://wetty.example.com", "wetty.example.com:443"),
+            ("http://wetty.example.com", "wetty.example.com:80"),
+            ("https://wetty.example.com:443", "WETTY.example.com:443"),
+            ("http://wetty.example.com:80", "WETTY.example.com:80"),
+            ("https://wetty.example.com", "wetty.example.com:0443"),
+            ("https://[::1]", "[::1]:443"),
+            ("http://[::1]", "[::1]:80"),
+            ("https://wetty.example.com:8443", "wetty.example.com:8443"),
+        ] {
+            let policy =
+                OriginPolicy::new([origin], MissingOrigin::SameOriginOnly).expect("valid policy");
+            assert_eq!(
+                policy.check(None, Some("same-origin"), Some(host)),
+                Ok(()),
+                "{origin} with Host {host}"
+            );
+            for fetch_site in [None, Some("same-site"), Some("cross-site"), Some("none")] {
+                assert_eq!(
+                    policy.check(None, fetch_site, Some(host)),
+                    Err(OriginRefusal::Missing),
+                    "{origin} with Host {host} and Fetch Metadata {fetch_site:?}"
+                );
+            }
+            for origin in ["null", "https://evil.example.com"] {
+                assert_eq!(
+                    policy.check(Some(origin), Some("same-origin"), Some(host)),
+                    Err(OriginRefusal::NotAllowed),
+                    "{origin} with Host {host}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_origin_preserves_scheme_specific_and_non_default_ports() {
+        for (origin, host) in [
+            ("https://wetty.example.com", "wetty.example.com:80"),
+            ("http://wetty.example.com", "wetty.example.com:443"),
+            ("https://wetty.example.com", "wetty.example.com:8443"),
+            ("http://wetty.example.com", "wetty.example.com:8080"),
+            ("https://wetty.example.com:8443", "wetty.example.com"),
+            ("https://wetty.example.com:8443", "wetty.example.com:443"),
+            ("https://wetty.example.com:80", "wetty.example.com"),
+            ("http://wetty.example.com:443", "wetty.example.com"),
+            ("https://[::1]", "[::1]:80"),
+        ] {
+            let policy =
+                OriginPolicy::new([origin], MissingOrigin::SameOriginOnly).expect("valid policy");
+            assert_eq!(
+                policy.check(None, Some("same-origin"), Some(host)),
+                Err(OriginRefusal::Missing),
+                "{origin} with Host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_origin_refuses_malformed_host_authorities() {
+        let policy = policy(MissingOrigin::SameOriginOnly);
+        for host in [
+            "",
+            "wetty.example.com/",
+            "wetty.example.com/path",
+            "wetty.example.com?query",
+            "wetty.example.com#fragment",
+            "user@wetty.example.com",
+            "wetty.example.com\\evil",
+            " wetty.example.com",
+            "wetty.example.com,evil.example.com",
+            "wetty.example.com:invalid",
+            "wetty.example.com:65536",
+        ] {
+            assert_eq!(
+                policy.check(None, Some("same-origin"), Some(host)),
+                Err(OriginRefusal::Missing),
+                "Host {host:?}"
+            );
+        }
     }
 
     #[test]
