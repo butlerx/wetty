@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Resolve an existing release tag to its version-checked source commit"
+#USAGE arg "<tag>" help="Existing published GitHub release tag, such as v5.1.1"
+set -euo pipefail
+
+tag=${usage_tag:?pass a release tag}
+if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  printf 'Expected a release tag such as v5.1.1, got %q\n' "$tag" >&2
+  exit 1
+fi
+
+release=$(gh release view "$tag" --repo "${GITHUB_REPOSITORY:?}" --json tagName,isDraft --jq '[.tagName, .isDraft] | @tsv')
+if [[ $release != "$tag"$'\tfalse' ]]; then
+  printf '%s must identify a published GitHub release\n' "$tag" >&2
+  exit 1
+fi
+
+# The workflow's triggering commit can precede the release commit. Fetch the
+# exact tag, not moving main, and peel annotated tags to an immutable commit.
+git fetch --no-tags --depth=1 origin "refs/tags/$tag"
+sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+version=$(git show "$sha:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
+if [[ $version != "${tag#v}" ]]; then
+  printf 'Package version %s does not match release tag %s\n' "$version" "$tag" >&2
+  exit 1
+fi
+
+# Emit outputs only after every check passes; no publishing job may fall back
+# to the event SHA or continue with mismatched package versions.
+printf 'tag_name=%s\nsha=%s\n' "$tag" "$sha"

@@ -3,6 +3,12 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish or recover, such as v5.1.1
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -14,6 +20,7 @@ jobs:
 
   release-please:
     name: Release Please
+    if: github.event_name == 'push'
     needs: test
     runs-on: ubuntu-latest
     permissions:
@@ -30,20 +37,54 @@ jobs:
         with:
           token: ${{ secrets.AUTOMERGE_TOKEN }}
 
+  release-ref:
+    name: Resolve release source
+    needs:
+      - test
+      - release-please
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.test.result == 'success' &&
+          (needs.release-please.outputs.release_created == 'true' ||
+           github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.source.outputs.tag_name }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Run the validator from this workflow's immutable source,
+          # not the input tag.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Resolve and validate the release tag
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          usage_tag: >-
+            ${{ inputs.tag || needs.release-please.outputs.tag_name }}
+        run: bash .mise/tasks/release/ref >> "$GITHUB_OUTPUT"
+
   addon:
     name: Native Addon
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: release-ref
+    if: ${{ !cancelled() && needs.release-ref.result == 'success' }}
     uses: ./.github/workflows/addon.workflow.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
+    with:
+      ref: ${{ needs.release-ref.outputs.sha }}
 
   publish:
     name: Publish to npm
     needs:
-      - release-please
+      - release-ref
       - addon
-    if: needs.release-please.outputs.release_created == 'true'
+    if: >-
+      ${{ !cancelled() && needs.release-ref.result == 'success' &&
+          needs.addon.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,6 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-ref.outputs.sha }}
           persist-credentials: false
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -80,8 +122,8 @@ jobs:
 
   docker:
     name: Docker Publish
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: release-ref
+    if: ${{ !cancelled() && needs.release-ref.result == 'success' }}
     uses: ./.github/workflows/docker.workflow.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -91,4 +133,5 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     with:
       push: true
-      tag: ${{ needs.release-please.outputs.tag_name }}
+      tag: ${{ needs.release-ref.outputs.tag_name }}
+      ref: ${{ needs.release-ref.outputs.sha }}
