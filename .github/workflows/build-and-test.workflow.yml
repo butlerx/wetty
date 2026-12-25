@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
       - name: Cache Dependencies
         uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2

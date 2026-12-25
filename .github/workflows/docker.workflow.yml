@@ -103,7 +103,7 @@ jobs:
           outputs: "type=image,\"name=wettyoss/wetty,ghcr.io/butlerx/wetty\",push-by-digest=true,name-canonical=true,push=true"
           cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest
           cache-to: type=inline
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         if: inputs.push
         with:
           # The docker tasks only need tools the runner has.
@@ -136,7 +136,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # The docker tasks only need tools the runner has.
           install: false
