@@ -1,11 +1,14 @@
 import 'mocha';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from 'chai';
 import { ESLint } from 'eslint';
+import { JSDOM } from 'jsdom';
+import { compile } from 'sass';
+import { compileAsync } from 'sass-embedded';
 
 const buildModule = pathToFileURL(resolve('build.js')).href;
 const editorOutput = resolve('build/client/xterm_config');
@@ -16,6 +19,36 @@ function runBuild() {
     encoding: 'utf8',
     timeout: 60_000,
   });
+}
+
+function assertTerminalStyles(css: string): void {
+  const dom = new JSDOM(`<!doctype html>
+    <div id="terminal"><div class="xterm"><div class="xterm-viewport"></div></div></div>
+    <div id="options"><iframe class="editor"></iframe></div>`);
+  try {
+    const { document } = dom.window;
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = css;
+    document.head.append(stylesheet);
+    const terminal = document.querySelector('#terminal');
+    const viewport = document.querySelector('.xterm-viewport');
+    const options = document.querySelector('#options');
+    const editor = document.querySelector('.editor');
+    if (terminal === null || viewport === null || options === null || editor === null) {
+      throw new Error('Terminal stylesheet fixture is incomplete');
+    }
+
+    expect(dom.window.getComputedStyle(terminal).display).to.equal('flex');
+    expect(dom.window.getComputedStyle(terminal).height).to.equal('100%');
+    expect(dom.window.getComputedStyle(viewport).overflowY).to.equal('hidden');
+    expect(dom.window.getComputedStyle(editor).display).to.equal('none');
+    options.classList.add('opened');
+    expect(dom.window.getComputedStyle(editor).display).to.equal('flex');
+    options.classList.remove('opened');
+    expect(dom.window.getComputedStyle(editor).display).to.equal('none');
+  } finally {
+    dom.window.close();
+  }
 }
 
 function waitForWatchReady(child: ReturnType<typeof spawn>): Promise<void> {
@@ -51,6 +84,24 @@ function runCommand(body: string) {
     },
   );
 }
+
+describe('compiled terminal stylesheet', () => {
+  // Exercise both dependencies: the production build uses the embedded compiler.
+  for (const [name, compileStylesheet] of [
+    ['direct Sass', compile],
+    ['embedded Sass', compileAsync],
+  ] as const) {
+    for (const style of ['expanded', 'compressed'] as const) {
+      it(`preserves terminal and options behavior with ${name} in ${style} mode`, async () => {
+        const { css } = await compileStylesheet(resolve('src/assets/scss/styles.scss'), {
+          loadPaths: [resolve('node_modules')],
+          style,
+        });
+        assertTerminalStyles(css);
+      });
+    }
+  }
+});
 
 describe('build process execution', () => {
   it('resolves when the child process exits successfully', () => {
@@ -98,7 +149,7 @@ describe('build process execution', () => {
     expect(result.stderr).to.include('ENOENT');
   });
 
-  it('creates the same single-bundle editor inventory across clean builds', () => {
+  it('preserves editor assets and terminal styles across clean builds', () => {
     mkdirSync(editorOutput, { recursive: true });
     writeFileSync(resolve(editorOutput, 'stale.js'), 'stale');
     const expectedInventory = ['functionality.js', 'functionality.js.map', 'index.html', 'style.css'];
@@ -107,11 +158,13 @@ describe('build process execution', () => {
     expect(firstResult.error).to.equal(undefined);
     expect(firstResult.status, `${firstResult.stdout}\n${firstResult.stderr}`).to.equal(0);
     expect(readdirSync(editorOutput).sort()).to.deep.equal(expectedInventory);
+    assertTerminalStyles(readFileSync(resolve('build/client/wetty.css'), 'utf8'));
 
     const secondResult = runBuild();
     expect(secondResult.error).to.equal(undefined);
     expect(secondResult.status, `${secondResult.stdout}\n${secondResult.stderr}`).to.equal(0);
     expect(readdirSync(editorOutput).sort()).to.deep.equal(expectedInventory);
+    assertTerminalStyles(readFileSync(resolve('build/client/wetty.css'), 'utf8'));
     expect(existsSync(resolve('build/server.js'))).to.equal(true);
   }).timeout(120_000);
 

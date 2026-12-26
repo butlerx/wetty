@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 //MISE description="Generate an npm package per CI-built addon and list them as wetty's optionalDependencies"
+//MISE quiet=true
 //USAGE arg "<addons>" help="Directory holding one addon-<platform>/wetty_server.node per platform"
 /**
  * Generates npm/<platform>/ for every addon the release built, from the

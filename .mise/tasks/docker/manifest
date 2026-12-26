@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Merge per-platform image digests into tagged multi-platform manifests"
+#MISE quiet=true
 #USAGE arg "<dir>" help="Directory of digest files, from docker:digest"
 #USAGE arg "<image>" help="Registry image the digests were pushed to, like ghcr.io/butlerx/wetty"
 set -euo pipefail

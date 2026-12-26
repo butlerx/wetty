@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Resolve an existing release tag to its version-checked source commit"
+#MISE quiet=true
 #USAGE arg "<tag>" help="Existing published GitHub release tag, such as v5.1.1"
 set -euo pipefail
 

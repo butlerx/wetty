@@ -21,7 +21,7 @@ jobs:
         run: mise run install
 
       - name: Run the prek hooks
-        run: mise run pre-commit
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
 
   commitlint:
     name: Lint Commits

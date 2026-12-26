@@ -59,6 +59,27 @@ Run every project's tests with `mise run '//...:test'`, or one project's with `m
 `mise run format` runs Prettier, tombi and `cargo fmt`. `mise run check` runs every check, including the dependency
 audit and the GitHub Actions lint. CI runs these same tasks.
 
+## Git Hooks
+
+WeTTY uses [prek](https://prek.j178.dev/) for Git hooks, configured in `prek.toml`. After installing the tools and npm
+dependencies above, enable the hooks once per checkout:
+
+```sh
+mise run hooks
+```
+
+This installs both `pre-commit` (formatting and linting) and `commit-msg` (Conventional Commits). It replaces old Husky
+hooks and clears the legacy local `core.hooksPath = .husky` setting, if present.
+
+To run every pre-commit check without making a commit:
+
+```sh
+mise run pre-commit
+```
+
+CI runs the same `prek.toml` checks with `j178/prek-action`. Node and pnpm must be available when committing for the
+ESLint and Prettier hooks; activate mise in your shell as described in its getting-started guide.
+
 ## Releases
 
 npm users don't build Rust. Each release builds the addon for every platform in the matrix of

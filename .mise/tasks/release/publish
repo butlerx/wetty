@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Publish the platform packages, then wetty, to npm with provenance"
+#MISE quiet=true
 set -euo pipefail
 
 # A prerelease such as 5.0.0-rc.1 goes to the next dist-tag, so `npm install

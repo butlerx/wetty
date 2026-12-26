@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Record a pushed image digest as an empty file named after it"
+#MISE quiet=true
 #USAGE arg "<digest>" help="The image digest, sha256:..."
 #USAGE arg "<dir>" help="Directory to record it in"
 set -euo pipefail

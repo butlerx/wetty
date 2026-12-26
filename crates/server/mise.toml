@@ -6,35 +6,43 @@
 "cargo:cargo-nextest" = "latest"
 
 [tasks.test]
+quiet       = true
 description = "Run the Rust tests"
 usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
 run         = "cargo nextest run --workspace ${usage_args:-}"
 
 [tasks.lint]
+quiet       = true
 description = "Lint Rust with clippy"
 usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo clippy"'
 run         = "cargo clippy --workspace --all-targets --all-features ${usage_args:-} -- -D warnings"
 
 [tasks."lint:fix"]
+quiet       = true
 description = "Fix clippy lint issues"
 run         = "cargo clippy --workspace --all-targets --all-features --fix --allow-dirty -- -D warnings"
 
 [tasks.format]
+quiet       = true
 description = "Format Rust"
 run         = "cargo fmt --all"
 
 [tasks."format:check"]
+quiet       = true
 description = "Check Rust formatting"
 run         = "cargo fmt --all --check"
 
 [tasks.audit]
+quiet       = true
 description = "Audit Rust dependencies for known vulnerabilities"
 run         = "cargo audit --file {{config_root}}/../../Cargo.lock"
 
 [tasks."check:msrv"]
+quiet       = true
 description = "Check the server builds on its minimum supported Rust version"
 run         = "mise exec rust@1.88 -- cargo check --locked --all-features --lib"
 
 [tasks.clean]
+quiet       = true
 description = "Remove Rust build artifacts"
 run         = "cargo clean"

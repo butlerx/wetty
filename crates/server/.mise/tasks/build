@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Build the native addon and copy it into the package's build/"
+#MISE quiet=true
 #USAGE arg "[target]" help="Rust target, the host by default; with --zig a gnu target may carry a glibc version, like x86_64-unknown-linux-gnu.2.17"
 #USAGE flag "--debug" help="Unoptimised build, for development"
 #USAGE flag "--zig" help="Cross-compile with cargo-zigbuild"

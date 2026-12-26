@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Install the prek git hooks, replacing legacy Husky hooks"
+#MISE quiet=true
+set -euo pipefail
+
+if [ "$(git config --local --get core.hooksPath)" = ".husky" ]; then
+  git config --local --unset core.hooksPath
+fi
+prek install --prepare-hooks --force

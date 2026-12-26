@@ -20,7 +20,9 @@ experimental   = true
 lockfile       = true
 cargo.binstall = true
 
+# Quiet wrapper commands while retaining tool output and errors.
 [tasks.install]
+quiet       = true
 description = "Install the npm dependencies from the lockfile"
 run         = "pnpm install --frozen-lockfile"
 
@@ -30,11 +32,13 @@ depends     = ["build:js", "//crates/server:build"]
 alias       = "b"
 
 [tasks."build:js"]
+quiet       = true
 description = "Build the client and the CLI"
 usage       = 'arg "[args]" var=#true help="build.js flags, such as --watch"'
 run         = "node build.js ${usage_args:-}"
 
 [tasks.test]
+quiet       = true
 description = "Run the TypeScript tests"
 depends     = ["build"]
 usage       = 'arg "[args]" var=#true help="Additional arguments passed to mocha"'
@@ -42,16 +46,19 @@ run         = "pnpm exec mocha ${usage_args:-}"
 alias       = "t"
 
 [tasks.lint]
+quiet       = true
 description = "Lint everything: TypeScript with ESLint, Rust with clippy"
 depends     = ["//crates/server:lint"]
 run         = "pnpm exec eslint src"
 
 [tasks."lint:fix"]
+quiet       = true
 description = "Fix ESLint and clippy issues"
 depends     = ["//crates/server:lint:fix"]
 run         = "pnpm exec eslint --fix src"
 
 [tasks."lint:commits"]
+quiet       = true
 description = "Check commit messages follow Conventional Commits"
 usage       = '''
 arg "<from>" help="The first commit to check, exclusive"
@@ -60,12 +67,14 @@ arg "<to>" help="The last commit to check"
 run         = 'pnpm exec commitlint --from "$usage_from" --to "$usage_to" --verbose'
 
 [tasks.format]
+quiet       = true
 description = "Format everything: Markdown, JSON, SCSS, TOML and Rust"
 depends     = ["//crates/server:format"]
 run         = ["pnpm exec prettier --write .", "tombi format"]
 alias       = "f"
 
 [tasks."format:check"]
+quiet       = true
 description = "Check formatting of Markdown, JSON, SCSS, TOML and Rust"
 depends     = ["//crates/server:format:check"]
 run         = ["pnpm exec prettier --check .", "tombi format --check"]
@@ -77,18 +86,21 @@ depends     = ["dev:addon", "dev:js", "dev:serve"]
 # Every watcher waits for one full build, so WeTTY never starts without an
 # addon, or on a stale one it restarts moments later.
 [tasks."dev:prepare"]
+quiet       = true
 description = "Build the debug addon, client and CLI once"
 hide        = true
 run         = ["mise run //crates/server:build --debug", "node build.js"]
 
 # --postpone: dev:prepare has just built it.
 [tasks."dev:addon"]
+quiet       = true
 description = "Rebuild the debug addon when the Rust server changes"
 hide        = true
 depends     = ["dev:prepare"]
 run         = "watchexec --postpone --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/server:build --debug"
 
 [tasks."dev:js"]
+quiet       = true
 description = "Rebuild the client and CLI on change"
 hide        = true
 depends     = ["dev:prepare"]
@@ -96,6 +108,7 @@ run         = "node build.js --watch"
 
 # build/ is gitignored, which watchexec skips unless told not to.
 [tasks."dev:serve"]
+quiet       = true
 description = "Restart WeTTY when its build or config changes"
 hide        = true
 depends     = ["dev:prepare"]
@@ -103,32 +116,33 @@ env         = { NODE_ENV = "development" }
 run         = "watchexec --restart --no-vcs-ignore --debounce 200ms -w build -i 'build/client/**' -w conf/config.json5 -- node build/main.js --conf conf/config.json5"
 
 [tasks.start]
+quiet       = true
 description = "Run the built WeTTY"
 usage       = 'arg "[args]" var=#true help="WeTTY flags, such as --port or --allowed-origin"'
 env         = { NODE_ENV = "production" }
 run         = "node ./build/main.js ${usage_args:-}"
 
 [tasks.clean]
+quiet       = true
 description = "Remove build artifacts"
 run         = "rm -rf build"
 
 [tasks.contributor]
+quiet       = true
 description = "Manage the contributors list"
 usage       = 'arg "[args]" var=#true help="all-contributors arguments, such as add <user> <type>"'
 run         = "pnpm exec all-contributors ${usage_args:-}"
 
 [tasks.pre-commit]
+quiet       = true
 description = "Run every prek hook over the whole repository"
 run         = "prek run --all-files"
 
 [tasks."check:actions"]
+quiet       = true
 description = "Lint GitHub Actions workflows"
 run         = "zizmor --no-progress .github"
 
 [tasks.check]
 description = "Run every project's checks (format, lint, test, audit, actions)"
 depends     = ["format:check", "lint", "//...:test", "//crates/server:audit", "check:actions"]
-
-[tasks.hooks]
-description = "Install the prek git hooks"
-run         = "prek install --install-hooks --hook-type pre-commit --hook-type commit-msg"
