@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.1.2](https://github.com/butlerx/wetty/compare/v5.1.1...v5.1.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** build release artifacts from the tagged commit ([15a41ed](https://github.com/butlerx/wetty/commit/15a41ed88e7fb153b6b146ab0e4c051035ecd854))
+* **ci:** resolve Docker metadata for pinned release checkouts ([32722c8](https://github.com/butlerx/wetty/commit/32722c818a0260d57d75ff3d408561f9e643b758))
+
 ## [5.1.1](https://github.com/butlerx/wetty/compare/v5.1.0...v5.1.1) (2026-12-25)
 
 
