@@ -6,12 +6,14 @@ import type { Config, SSH, Server, SSL } from './types.js';
 import type winston from 'winston';
 import type { Arguments } from 'yargs';
 
-type confValue = boolean | string | number | string[] | undefined | SSH | Server | SSL;
+type confValue = boolean | string | number | string[] | Record<string, string> | undefined | SSH | Server | SSL;
 
 const cloneSSH = (ssh: SSH): SSH => ({ ...ssh });
 const cloneServer = (server: Server): Server => ({
   ...server,
   allowedOrigins: server.allowedOrigins === undefined ? undefined : [...server.allowedOrigins],
+  trustedProxies: server.trustedProxies === undefined ? undefined : [...server.trustedProxies],
+  rexUserSockets: server.rexUserSockets === undefined ? undefined : { ...server.rexUserSockets },
 });
 
 /**
@@ -128,6 +130,15 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       transport: opts.transport,
       allowedOrigins: opts['allowed-origin'],
       allowMissingOrigin: opts['allow-missing-origin'],
+      backend: opts.backend,
+      rexSocket: opts['rex-socket'],
+      rexOwnershipFile: opts['rex-ownership-file'],
+      rexUserSockets: config.server.rexUserSockets,
+      authMode: opts['auth-mode'],
+      pamService: opts['pam-service'],
+      trustedProxies: opts['trusted-proxy'],
+      authSessionTimeout: opts['auth-session-timeout'],
+      allowInsecureAuth: opts['allow-insecure-auth'],
     } as Record<string, confValue>) as Server,
   );
   return {

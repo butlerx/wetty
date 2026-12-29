@@ -35,6 +35,32 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
     description: 'path to SSL certificate',
   })
+  .option('backend', {
+    description: 'terminal backend (PTY, library-backed SSH, or local Rex)',
+    choices: ['pty', 'ssh', 'rex'] as const,
+    type: 'string',
+  })
+  .option('rex-socket', {
+    type: 'string',
+    description: 'legacy shared socket; use server.rexUserSockets for isolated Rex',
+  })
+  .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
+  .option('auth-mode', {
+    choices: ['pam', 'proxy', 'disabled'] as const,
+    type: 'string',
+    description: 'browser authentication source (default: pam; disabling is explicit)',
+  })
+  .option('pam-service', { type: 'string', description: 'PAM service policy (default: wetty)' })
+  .option('trusted-proxy', {
+    type: 'string',
+    array: true,
+    description: 'actual proxy peer IP permitted to assert identity',
+  })
+  .option('auth-session-timeout', { type: 'number', description: 'absolute visit authentication lifetime in seconds' })
+  .option('allow-insecure-auth', {
+    type: 'boolean',
+    description: 'explicitly permit PAM credentials without TLS beyond loopback',
+  })
   .option('ssh-host', {
     description: 'ssh server host',
     type: 'string',
@@ -56,16 +82,16 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('ssh-pass', {
-    description: 'ssh password',
+    description: 'remote SSH password; browser authentication is still required',
     type: 'string',
   })
   .option('ssh-key', {
     demand: false,
-    description: 'path to an optional client private key (connection will be password-less and insecure!)',
+    description: 'remote SSH private key; browser authentication is still required',
     type: 'string',
   })
   .option('ssh-config', {
-    description: 'Specifies an alternative ssh configuration file. For further details see "-F" option in ssh(1)',
+    description: 'legacy OpenSSH configuration file (-F); rejected by the in-process SSH backend',
     type: 'string',
   })
   .option('force-ssh', {

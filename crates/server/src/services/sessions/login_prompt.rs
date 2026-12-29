@@ -67,6 +67,48 @@ pub async fn ask<C: Client>(
     }
 }
 
+/// Remote SSH password input is separate from the browser's PAM authentication.
+/// Never echo or log it, and bound the amount retained in memory.
+pub async fn ask_password<C: Client>(
+    client: &C,
+    inbox: &mut mpsc::Receiver<Incoming>,
+) -> Result<String, SessionEnd> {
+    client
+        .data("Remote SSH password: ")
+        .map_err(|_| SessionEnd::SocketDisconnect)?;
+    let mut password = String::new();
+    loop {
+        let bytes = match inbox.recv().await {
+            None | Some(Incoming::Disconnected) => return Err(SessionEnd::SocketDisconnect),
+            Some(Incoming::Event(ClientEvent::Input(bytes))) => bytes,
+            Some(Incoming::Event(_)) => continue,
+        };
+        let text = String::from_utf8(bytes).map_err(|_| SessionEnd::LoginRejected)?;
+        if text.starts_with('\u{1b}') {
+            continue;
+        }
+        for character in text.chars() {
+            match character {
+                '\r' | '\n' => {
+                    client
+                        .data("\r\n")
+                        .map_err(|_| SessionEnd::SocketDisconnect)?;
+                    return Ok(password);
+                }
+                '\u{3}' | '\u{4}' => return Err(SessionEnd::LoginRejected),
+                '\u{7f}' | '\u{8}' => {
+                    password.pop();
+                }
+                character if character.is_control() => {}
+                character if password.len() + character.len_utf8() <= 1024 => {
+                    password.push(character);
+                }
+                _ => return Err(SessionEnd::LoginRejected),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

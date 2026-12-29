@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import { isDev } from './environment.js';
 import type { SSH, Server } from './types.js';
 
@@ -8,7 +11,7 @@ export const sshDefault: SSH = {
   pass: process.env.SSHPASS ?? undefined,
   key: process.env.SSHKEY ?? undefined,
   port: parseInt(process.env.SSHPORT ?? '22', 10),
-  knownHosts: process.env.KNOWNHOSTS ?? '/dev/null',
+  knownHosts: process.env.KNOWNHOSTS ?? join(homedir(), '.ssh', 'known_hosts'),
   allowRemoteHosts: false,
   allowRemoteCommand: false,
   config: process.env.SSHCONFIG ?? undefined,
@@ -52,6 +55,17 @@ export const serverDefault: Server = {
     .map((origin) => origin.trim())
     .filter(Boolean),
   allowMissingOrigin: process.env.ALLOWMISSINGORIGIN === 'true',
+  backend: process.env.BACKEND as Server['backend'],
+  rexSocket: process.env.REXSOCKET,
+  rexOwnershipFile: process.env.REXOWNERSHIPFILE,
+  authMode: (process.env.AUTHMODE ?? 'pam') as Server['authMode'],
+  pamService: process.env.PAMSERVICE ?? 'wetty',
+  trustedProxies: (process.env.TRUSTEDPROXIES ?? '')
+    .split(',')
+    .map((peer) => peer.trim())
+    .filter(Boolean),
+  authSessionTimeout: positiveIntOr(process.env.AUTHSESSIONTIMEOUT, 3600),
+  allowInsecureAuth: process.env.ALLOWINSECUREAUTH === 'true',
 };
 
 export const forceSSHDefault = process.env.FORCESSH === 'true';

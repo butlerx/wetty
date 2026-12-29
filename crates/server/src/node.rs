@@ -13,8 +13,8 @@ use tokio::task::JoinHandle;
 
 use crate::config::server::MissingOrigin;
 use crate::config::{
-    AssetMode, BasePath, CommandConfig, ConfigError, Framing, Listen, OriginPolicy, Secret,
-    ServerConfig, SshConfig, TlsConfig, Transport,
+    AssetMode, AuthConfig, AuthMode, BackendKind, BasePath, CommandConfig, ConfigError, Framing,
+    Listen, OriginPolicy, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig, Transport,
 };
 use crate::error::Error as ServerError;
 use crate::shutdown::Trigger;
@@ -38,6 +38,12 @@ pub struct SshOptions {
     pub config: Option<String>,
 }
 
+#[napi(object)]
+pub struct RexUserSocket {
+    pub username: String,
+    pub socket: String,
+}
+
 /// Server options, as the CLI resolved them.
 #[napi(object)]
 pub struct ServerOptions {
@@ -56,6 +62,15 @@ pub struct ServerOptions {
     pub transport: Option<String>,
     pub allowed_origins: Vec<String>,
     pub allow_missing_origin: bool,
+    pub backend: Option<String>,
+    pub rex_socket: Option<String>,
+    pub rex_ownership_file: Option<String>,
+    pub rex_user_sockets: Option<Vec<RexUserSocket>>,
+    pub auth_mode: Option<String>,
+    pub pam_service: Option<String>,
+    pub trusted_proxies: Option<Vec<String>>,
+    pub auth_session_timeout: Option<f64>,
+    pub allow_insecure_auth: Option<bool>,
 }
 
 #[napi(object)]
@@ -162,6 +177,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
     } = options;
     let port =
         |port: u32| u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)));
+    let (backend, rex, auth) = backend_options(&server)?;
     let missing = if server.allow_missing_origin {
         MissingOrigin::Allow
     } else {
@@ -238,7 +254,91 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
     Ok(StartConfig {
         server: server_config,
         commands,
+        backend,
+        rex,
+        auth,
     })
+}
+
+/// Check backend/provider options separately from the listener and asset configuration.
+fn backend_options(
+    server: &ServerOptions,
+) -> std::result::Result<(Option<BackendKind>, RexConfig, AuthConfig), ConfigError> {
+    let backend = server
+        .backend
+        .as_deref()
+        .map(|value| {
+            BackendKind::parse(value)
+                .ok_or_else(|| ConfigError::Backend("Backend must be pty, ssh, or rex".into()))
+        })
+        .transpose()?;
+    let mut rex = RexConfig::default();
+    if let Some(socket) = &server.rex_socket {
+        rex.socket = PathBuf::from(socket);
+    }
+    if let Some(path) = &server.rex_ownership_file {
+        rex.ownership_file = PathBuf::from(path);
+    }
+    for entry in server.rex_user_sockets.as_deref().unwrap_or_default() {
+        if rex
+            .user_sockets
+            .insert(entry.username.clone(), PathBuf::from(&entry.socket))
+            .is_some()
+        {
+            return Err(ConfigError::Backend(
+                "Duplicate Rex username mapping".into(),
+            ));
+        }
+    }
+    let mode = match server.auth_mode.as_deref().unwrap_or("pam") {
+        "pam" => AuthMode::Pam,
+        "proxy" => AuthMode::Proxy,
+        "disabled" => AuthMode::Disabled,
+        _ => {
+            return Err(ConfigError::Authentication(
+                "Authentication mode must be pam, proxy, or disabled".into(),
+            ));
+        }
+    };
+    let pam_service = server.pam_service.clone().unwrap_or_else(|| "wetty".into());
+    if pam_service.is_empty()
+        || pam_service.len() > 64
+        || !pam_service
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(ConfigError::Authentication(
+            "PAM service must be a simple policy name".into(),
+        ));
+    }
+    let timeout = server.auth_session_timeout.unwrap_or(3600.0);
+    if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
+        return Err(ConfigError::Authentication(
+            "Authentication visit lifetime must be an integer between 1 and 86400 seconds".into(),
+        ));
+    }
+    let trusted_proxies = server
+        .trusted_proxies
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|peer| {
+            peer.parse::<std::net::IpAddr>().map_err(|_| {
+                ConfigError::Authentication(
+                    "Trusted proxies must be actual peer IP addresses".into(),
+                )
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let auth = AuthConfig {
+        mode,
+        pam_service,
+        trusted_proxies,
+        session_timeout: Duration::from_secs_f64(timeout),
+        allow_insecure: server.allow_insecure_auth.unwrap_or(false),
+        secure_transport: false,
+    };
+    Ok((backend, rex, auth))
 }
 
 /// A heartbeat in milliseconds. A non-positive or fractional value would

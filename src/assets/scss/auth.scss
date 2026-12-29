@@ -1,0 +1,111 @@
+#app {
+  color: #ddd;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+
+  [hidden] {
+    display: none !important;
+  }
+
+  button,
+  select,
+  input {
+    background: #191919;
+    border: 1px solid #555;
+    border-radius: 2px;
+    color: #eee;
+    font: inherit;
+    padding: 0.35rem 0.55rem;
+  }
+
+  button {
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    background: #303030;
+  }
+  button:disabled {
+    color: #aaa;
+    cursor: default;
+    opacity: 0.65;
+  }
+  :focus-visible {
+    outline: 2px solid #9ecbff;
+    outline-offset: 2px;
+  }
+}
+
+body:not([data-authenticated]) {
+  #options,
+  #functions {
+    display: none;
+  }
+}
+
+.auth-form {
+  background: #101010;
+  border: 1px solid #444;
+  box-sizing: border-box;
+  margin: auto;
+  max-width: 25rem;
+  padding: 1.5rem;
+  width: calc(100% - 2rem);
+
+  h1 {
+    font-size: 1.4rem;
+    margin: 0 0 0.75rem;
+  }
+  p {
+    color: #ccc;
+    line-height: 1.5;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin: 1rem 0;
+  }
+  input {
+    min-width: 0;
+  }
+  button {
+    width: 100%;
+  }
+  [role='status'] {
+    font-size: 0.875rem;
+    min-height: 2.6em;
+  }
+}
+
+.visit-toolbar {
+  align-items: center;
+  background: #161616;
+  border-bottom: 1px solid #444;
+  display: flex;
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  gap: 1rem;
+  justify-content: space-between;
+  padding: 0.35rem 3rem 0.35rem 0.65rem;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.visit-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+
+  #terminal {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+}

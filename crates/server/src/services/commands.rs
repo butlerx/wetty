@@ -10,8 +10,9 @@ use std::net::IpAddr;
 
 pub use log_safety::LogSafeArgs;
 pub use shell::escape_username;
+pub(crate) use ssh::remote_command;
 
-use crate::config::CommandConfig;
+use crate::config::{BackendKind, CommandConfig};
 
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
@@ -22,6 +23,10 @@ pub struct Connection {
     pub remote_user: Option<String>,
     /// The peer's address; `None` on a Unix socket.
     pub remote_address: Option<IpAddr>,
+    /// Verified browser identity and bounded authorization lease, never a raw header.
+    pub authorization: Option<crate::services::auth::Authorized>,
+    pub session_id: Option<String>,
+    pub block_id: Option<String>,
 }
 
 /// The command for a session, or what is still needed to build it.
@@ -34,10 +39,20 @@ pub enum Plan {
 }
 
 impl CommandConfig {
+    /// Legacy selection when an explicit backend was not configured.
+    #[must_use]
+    pub fn default_backend(&self, is_root: bool) -> BackendKind {
+        if !self.force_ssh && is_root && is_localhost(&self.ssh.host) {
+            BackendKind::Pty
+        } else {
+            BackendKind::Ssh
+        }
+    }
+
     /// Plans the command for `connection`.
     #[must_use]
     pub fn plan(&self, connection: &Connection, is_root: bool) -> Plan {
-        if !self.force_ssh && is_root && is_localhost(&self.ssh.host) {
+        if self.default_backend(is_root) == BackendKind::Pty {
             return Plan::Ready(login_command(&self.command, connection.remote_address));
         }
         username(connection, self.ssh.user.as_deref()).map_or(Plan::NeedsUsername, |user| {
@@ -77,7 +92,7 @@ fn is_localhost(host: &str) -> bool {
 }
 
 /// `login -h <address>` for the `login` command, otherwise the command alone.
-fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
+pub(crate) fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
     if command == "login" {
         let host = remote_address.map_or_else(
             || "localhost".to_owned(),
@@ -91,7 +106,10 @@ fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
 
 /// The username from, in order: the `Remote-User` header, a `/ssh/<user>`
 /// page, or the configured user.
-fn username<'a>(connection: &'a Connection, configured: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn username<'a>(
+    connection: &'a Connection,
+    configured: Option<&'a str>,
+) -> Option<&'a str> {
     connection
         .remote_user
         .as_deref()
@@ -109,7 +127,7 @@ fn user_from_path(referer: &str) -> Option<&str> {
 }
 
 /// The query parameters of the referer the config lets choose the session.
-fn url_overrides(
+pub(crate) fn url_overrides(
     referer: Option<&str>,
     allow_remote_hosts: bool,
     allow_remote_command: bool,

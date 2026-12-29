@@ -1,0 +1,1217 @@
+//! In-process SSH terminals. Host keys must already be pinned in `known_hosts`.
+
+use std::collections::VecDeque;
+use std::net::{Shutdown, TcpStream as StdTcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::client::{self, Handle, Msg};
+use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
+
+use super::{BackendError, RemoteInput, RemoteIo, Spawned};
+use crate::config::CommandConfig;
+use crate::services::commands;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const DISCONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const WINDOW_SIZE: u32 = 256 * 1024;
+const FAILED_EXIT: u32 = 255;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    PublicKey,
+    Password,
+}
+
+fn methods(auth: &str) -> Result<Vec<Method>, BackendError> {
+    // This legacy value means no PreferredAuthentications restriction, not
+    // the SSH "none" authentication request (which would skip credentials).
+    if auth == "none" {
+        return Ok(vec![Method::PublicKey, Method::Password]);
+    }
+    let mut methods = Vec::new();
+    for method in auth.split(',') {
+        let method = match method.trim() {
+            "publickey" => Method::PublicKey,
+            "password" => Method::Password,
+            _ => return Err(BackendError::Configuration(
+                "SSH authentication supports only password, publickey, or legacy none; keyboard-interactive is not supported".into(),
+            )),
+        };
+        if methods.contains(&method) {
+            return Err(BackendError::Configuration(
+                "duplicate SSH authentication method".into(),
+            ));
+        }
+        methods.push(method);
+    }
+    Ok(methods)
+}
+
+/// Refuse options that cannot be honored by the in-process backend.
+///
+/// # Errors
+/// Returns [`BackendError::Configuration`] for unsupported options or unsafe host-key configuration.
+pub fn validate(config: &CommandConfig) -> Result<(), BackendError> {
+    if config.ssh.config.is_some() {
+        return Err(BackendError::Configuration(
+            "SSH config files (-F) are not supported by the in-process backend".into(),
+        ));
+    }
+    methods(&config.ssh.auth)?;
+    let known_hosts = configured_path(&config.ssh.known_hosts)?;
+    if known_hosts == Path::new("/dev/null")
+        || known_hosts
+            .canonicalize()
+            .is_ok_and(|path| path == Path::new("/dev/null"))
+    {
+        return Err(BackendError::Configuration(
+            "SSH known_hosts must pin the remote host key; /dev/null is not supported".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn configured_path(value: &str) -> Result<PathBuf, BackendError> {
+    if value.is_empty() {
+        return Err(BackendError::Configuration(
+            "SSH file paths must not be empty".into(),
+        ));
+    }
+    if let Some(relative) = value.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| {
+                BackendError::Configuration(
+                    "cannot expand SSH path without a home directory".into(),
+                )
+            })?;
+        return Ok(PathBuf::from(home).join(relative));
+    }
+    Ok(PathBuf::from(value))
+}
+
+struct Destination {
+    host: String,
+    port: u16,
+    user: String,
+    command: Option<String>,
+}
+
+impl Destination {
+    fn new(
+        config: &CommandConfig,
+        connection: &commands::Connection,
+        user: &str,
+    ) -> Result<Self, BackendError> {
+        let overrides = commands::url_overrides(
+            connection.referer.as_deref(),
+            config.ssh.allow_remote_hosts,
+            config.ssh.allow_remote_command,
+        );
+        let destination = overrides.get("host").unwrap_or(&config.ssh.host);
+        let (user, host) = destination.rsplit_once('@').unwrap_or((user, destination));
+        let host = if host.starts_with('[') || host.ends_with(']') {
+            host.strip_prefix('[')
+                .and_then(|host| host.strip_suffix(']'))
+                .filter(|host| host.parse::<std::net::Ipv6Addr>().is_ok())
+                .ok_or_else(|| BackendError::Configuration("invalid bracketed SSH host".into()))?
+        } else {
+            host
+        };
+        if host.is_empty()
+            || user.is_empty()
+            || host
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+            || host.contains(['/', '\\', '[', ']', '?', '#'])
+            || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
+            || user.chars().any(char::is_control)
+        {
+            return Err(BackendError::Configuration(
+                "SSH destination and username must be valid and nonempty".into(),
+            ));
+        }
+        let port = overrides
+            .get("port")
+            .map_or(Ok(config.ssh.port), |port| port.parse::<u16>())
+            .map_err(|_| BackendError::Configuration("invalid SSH destination port".into()))?;
+        if port == 0 {
+            return Err(BackendError::Configuration(
+                "SSH destination port must be nonzero".into(),
+            ));
+        }
+        let command = overrides.get("command").unwrap_or(&config.command);
+        let command = commands::remote_command(command, overrides.get("path").map(String::as_str));
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            user: user.to_owned(),
+            command,
+        })
+    }
+}
+
+struct HostKeyCheck {
+    host: String,
+    port: u16,
+    known_hosts: PathBuf,
+}
+
+impl HostKeyCheck {
+    async fn check(&self, presented: &PublicKeyOrCertificate) -> Result<bool, BackendError> {
+        // Checking only the embedded key would silently omit CA, principal,
+        // expiry and revocation checks. Certificates are not supported.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
+            return Err(BackendError::Connection(
+                "SSH host certificates are not supported; pin a plain host key".into(),
+            ));
+        };
+        let host = self.host.clone();
+        let port = self.port;
+        let path = self.known_hosts.clone();
+        let key = key.clone();
+        tokio::task::spawn_blocking(move || {
+            if !path.metadata().map_err(connection_error)?.is_file() {
+                return Err(BackendError::Configuration(
+                    "SSH known_hosts must be a regular file".into(),
+                ));
+            }
+            let contents = std::fs::read_to_string(&path).map_err(connection_error)?;
+            // russh's basic pin checker skips OpenSSH marker records. Enforce
+            // revocation ourselves before accepting an ordinary matching pin.
+            for line in contents.lines() {
+                let mut fields = line.split_whitespace();
+                if fields.next() != Some("@revoked") {
+                    continue;
+                }
+                let _hosts = fields.next().ok_or_else(|| {
+                    BackendError::Configuration("Malformed revoked host key record".into())
+                })?;
+                let kind = fields.next().ok_or_else(|| {
+                    BackendError::Configuration("Malformed revoked host key record".into())
+                })?;
+                let encoded = fields.next().ok_or_else(|| {
+                    BackendError::Configuration("Malformed revoked host key record".into())
+                })?;
+                let revoked = keys::PublicKey::from_openssh(&format!("{kind} {encoded}"))
+                    .map_err(connection_error)?;
+                if revoked.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256) {
+                    return Err(BackendError::Connection(
+                        "SSH destination host key has been revoked".into(),
+                    ));
+                }
+            }
+            match keys::check_known_hosts_path(&host, port, &key, &path) {
+                Ok(true) => Ok(true),
+                Ok(false) => Err(BackendError::Connection(
+                    "SSH destination has no matching key in known_hosts".into(),
+                )),
+                Err(keys::Error::KeyChanged { .. }) => Err(BackendError::Connection(
+                    "SSH destination host key does not match known_hosts".into(),
+                )),
+                Err(error) => Err(connection_error(error)),
+            }
+        })
+        .await
+        .map_err(connection_error)?
+    }
+}
+
+impl From<russh::Error> for BackendError {
+    fn from(error: russh::Error) -> Self {
+        connection_error(error)
+    }
+}
+
+impl client::Handler for HostKeyCheck {
+    type Error = BackendError;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        self.check(key).await
+    }
+
+    async fn check_server_key_rekey(
+        &mut self,
+        key: client::RekeyServerKey<'_>,
+    ) -> Result<bool, Self::Error> {
+        self.check(key.presented).await
+    }
+}
+
+fn connection_error(error: impl std::fmt::Display) -> BackendError {
+    BackendError::Connection(error.to_string())
+}
+
+// Dropping russh's Handle alone does not abort its background task. A cloned
+// socket gives us an unconditional shutdown even if its message queue or a
+// remote write is blocked. This guard also covers cancelled/timed-out setup.
+struct Transport(StdTcpStream);
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+struct Connected {
+    handle: Handle<HostKeyCheck>,
+    _transport: Transport,
+}
+
+async fn connect(
+    destination: &Destination,
+    known_hosts: PathBuf,
+) -> Result<Connected, BackendError> {
+    let stream = TcpStream::connect((destination.host.as_str(), destination.port))
+        .await
+        .map_err(connection_error)?;
+    stream.set_nodelay(true).map_err(connection_error)?;
+    let stream = stream.into_std().map_err(connection_error)?;
+    let transport = Transport(stream.try_clone().map_err(connection_error)?);
+    let stream = TcpStream::from_std(stream).map_err(connection_error)?;
+    let mut config = client::Config::default();
+    config.window_size = WINDOW_SIZE;
+    config.max_channels = 1;
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_max = 3;
+    config.nodelay = true;
+    let config = Arc::new(config);
+    let handler = HostKeyCheck {
+        host: destination.host.clone(),
+        port: destination.port,
+        known_hosts,
+    };
+    let handle = client::connect_stream(config, stream, handler).await?;
+    Ok(Connected {
+        handle,
+        _transport: transport,
+    })
+}
+
+async fn authenticate(
+    ssh: &mut Handle<HostKeyCheck>,
+    config: &CommandConfig,
+    user: &str,
+    password: Option<String>,
+) -> Result<(), BackendError> {
+    let password = password.or_else(|| {
+        config
+            .ssh
+            .pass
+            .as_ref()
+            .map(|pass| pass.expose().to_owned())
+    });
+    for method in methods(&config.ssh.auth)? {
+        let success = match method {
+            Method::Password => {
+                if let Some(password) = password.as_ref() {
+                    ssh.authenticate_password(user, password.clone())
+                        .await?
+                        .success()
+                } else {
+                    false
+                }
+            }
+            Method::PublicKey => authenticate_key(ssh, config, user).await?,
+        };
+        if success {
+            return Ok(());
+        }
+    }
+    Err(BackendError::Authentication)
+}
+
+async fn authenticate_key(
+    ssh: &mut Handle<HostKeyCheck>,
+    config: &CommandConfig,
+    user: &str,
+) -> Result<bool, BackendError> {
+    let hash = ssh
+        .best_supported_rsa_hash()
+        .await?
+        .unwrap_or(Some(HashAlg::Sha512));
+    if let Some(path) = &config.ssh.key {
+        let path = configured_path(path)?;
+        let key = tokio::task::spawn_blocking(move || {
+            if !path.metadata().map_err(connection_error)?.is_file() {
+                return Err(BackendError::Configuration(
+                    "SSH private key must be a regular file".into(),
+                ));
+            }
+            keys::load_secret_key(path, None).map_err(|error| {
+                BackendError::Configuration(format!(
+                    "cannot load SSH private key (encrypted keys are not supported): {error}"
+                ))
+            })
+        })
+        .await
+        .map_err(connection_error)??;
+        if ssh
+            .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+            .await?
+            .success()
+        {
+            return Ok(true);
+        }
+    }
+    authenticate_agent(ssh, user, hash).await
+}
+
+#[cfg(unix)]
+async fn authenticate_agent(
+    ssh: &mut Handle<HostKeyCheck>,
+    user: &str,
+    hash: Option<HashAlg>,
+) -> Result<bool, BackendError> {
+    use keys::agent::{AgentIdentity, client::AgentClient};
+
+    if std::env::var_os("SSH_AUTH_SOCK").is_none() {
+        return Ok(false);
+    }
+    let mut agent = match AgentClient::connect_env().await {
+        Ok(agent) => agent,
+        Err(error) => {
+            tracing::debug!(%error, "SSH agent unavailable; continuing allowed authentication methods");
+            return Ok(false);
+        }
+    };
+    let identities = match agent.request_identities().await {
+        Ok(identities) => identities,
+        Err(error) => {
+            tracing::debug!(%error, "SSH agent identities unavailable");
+            return Ok(false);
+        }
+    };
+    for identity in identities {
+        // Do not strip a certificate and pretend to authenticate with it.
+        if let AgentIdentity::PublicKey { key, .. } = identity {
+            let hash = key.algorithm().is_rsa().then_some(hash).flatten();
+            match ssh
+                .authenticate_publickey_with(user, key, hash, &mut agent)
+                .await
+            {
+                Ok(result) if result.success() => return Ok(true),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "SSH agent signing failed; continuing allowed authentication methods");
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+async fn authenticate_agent(
+    _ssh: &mut Handle<HostKeyCheck>,
+    _user: &str,
+    _hash: Option<HashAlg>,
+) -> Result<bool, BackendError> {
+    if std::env::var_os("SSH_AUTH_SOCK").is_some() {
+        return Err(BackendError::Configuration(
+            "SSH agent authentication is only supported on Unix".into(),
+        ));
+    }
+    Ok(false)
+}
+
+/// Connect, authenticate and wait for both PTY and shell/exec acceptance before
+/// returning a terminal. Passwords are retained only during authentication.
+/// Starts an authenticated remote PTY without a local subprocess.
+///
+/// # Errors
+/// Returns [`BackendError`] if configuration, host trust, authentication, or remote PTY setup fails.
+pub async fn spawn(
+    config: &CommandConfig,
+    connection: &commands::Connection,
+    user: &str,
+    password: Option<String>,
+) -> Result<Spawned, BackendError> {
+    validate(config)?;
+    let destination = Destination::new(config, connection, user)?;
+    let mut ssh = timeout(
+        CONNECT_TIMEOUT,
+        connect(&destination, configured_path(&config.ssh.known_hosts)?),
+    )
+    .await
+    .map_err(|_| BackendError::Connection("SSH connection timed out".into()))??;
+    let authentication = timeout(
+        AUTH_TIMEOUT,
+        authenticate(&mut ssh.handle, config, &destination.user, password),
+    )
+    .await
+    .map_err(|_| BackendError::Connection("SSH authentication timed out".into()))
+    .and_then(std::convert::identity);
+    if let Err(error) = authentication {
+        disconnect(&ssh.handle).await;
+        return Err(error);
+    }
+    let setup = async {
+        let mut channel = ssh.handle.channel_open_session().await?;
+        let mut pending = VecDeque::new();
+        channel
+            .request_pty(true, "xterm-256color", 80, 30, 0, 0, &[])
+            .await?;
+        wait_reply(&mut channel, &mut pending, "PTY").await?;
+        if let Some(command) = destination.command {
+            channel.exec(true, command).await?;
+        } else {
+            channel.request_shell(true).await?;
+        }
+        wait_reply(&mut channel, &mut pending, "shell/exec").await?;
+        Ok::<_, BackendError>((channel, pending))
+    };
+    let setup = timeout(REQUEST_TIMEOUT, setup)
+        .await
+        .map_err(|_| BackendError::Connection("SSH terminal request timed out".into()))
+        .and_then(std::convert::identity);
+    let (channel, pending) = match setup {
+        Ok(value) => value,
+        Err(error) => {
+            disconnect(&ssh.handle).await;
+            return Err(error);
+        }
+    };
+    let (spawned, io) = RemoteIo::new();
+    tokio::spawn(run(ssh, channel, pending, io));
+    Ok(spawned)
+}
+
+async fn wait_reply(
+    channel: &mut Channel<Msg>,
+    pending: &mut VecDeque<ChannelMsg>,
+    request: &str,
+) -> Result<(), BackendError> {
+    let mut bytes = 0;
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Failure) => {
+                return Err(BackendError::Connection(format!(
+                    "SSH server rejected {request} request"
+                )));
+            }
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                return Err(BackendError::Connection(format!(
+                    "SSH channel closed before accepting {request} request"
+                )));
+            }
+            Some(message) => {
+                bytes += match &message {
+                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => data.len(),
+                    _ => 1,
+                };
+                if bytes > WINDOW_SIZE as usize || pending.len() >= 1024 {
+                    return Err(BackendError::Connection(
+                        "SSH server sent excessive data before accepting terminal request".into(),
+                    ));
+                }
+                pending.push_back(message);
+            }
+        }
+    }
+}
+
+async fn disconnect(ssh: &Handle<HostKeyCheck>) {
+    let _ = timeout(
+        DISCONNECT_TIMEOUT,
+        ssh.disconnect(Disconnect::ByApplication, "terminal detached", ""),
+    )
+    .await;
+}
+
+async fn run(
+    ssh: Connected,
+    channel: Channel<Msg>,
+    pending: VecDeque<ChannelMsg>,
+    mut io: RemoteIo,
+) {
+    let (mut read, write) = channel.split();
+    let code = pump(&mut read, &write, pending, &mut io).await;
+    let _ = timeout(DISCONNECT_TIMEOUT, write.close()).await;
+    disconnect(&ssh.handle).await;
+    // Also shutdown the socket immediately rather than trusting the peer to
+    // process a disconnect. Dropped output handles cannot hold a session open.
+    drop(ssh);
+    if let Some(code) = code {
+        io.finish(code);
+    }
+}
+
+async fn forward_input(
+    input: &mut mpsc::Receiver<RemoteInput>,
+    channel: &ChannelWriteHalf<Msg>,
+) -> Result<(), russh::Error> {
+    while let Some(input) = input.recv().await {
+        match input {
+            RemoteInput::Bytes(bytes) => channel.data_bytes(bytes).await?,
+            RemoteInput::Resize(dimensions) => {
+                channel
+                    .window_change(u32::from(dimensions.cols), u32::from(dimensions.rows), 0, 0)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn pump(
+    read: &mut ChannelReadHalf,
+    write: &ChannelWriteHalf<Msg>,
+    mut pending: VecDeque<ChannelMsg>,
+    io: &mut RemoteIo,
+) -> Option<u32> {
+    let input = forward_input(&mut io.input, write);
+    tokio::pin!(input);
+    let mut output = OutputState::default();
+    loop {
+        let paused = *io.paused.borrow();
+        let message = tokio::select! {
+            biased;
+            _ = &mut io.stop => return None,
+            changed = io.paused.changed() => {
+                if changed.is_err() { return None; }
+                continue;
+            },
+            result = &mut input => {
+                return result.err().map(|_| FAILED_EXIT);
+            },
+            message = async {
+                if let Some(message) = pending.pop_front() { Some(message) } else { read.wait().await }
+            }, if !paused => message,
+        };
+        match output.accept(message) {
+            OutputEvent::Pending => {}
+            OutputEvent::Text(text) => {
+                if !send_output(&io.output, &mut io.paused, &mut io.stop, text).await {
+                    return None;
+                }
+            }
+            OutputEvent::End { text, code } => {
+                if !send_output(&io.output, &mut io.paused, &mut io.stop, text).await {
+                    return None;
+                }
+                return Some(code);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct OutputState {
+    stdout: Utf8Decoder,
+    stderr: Utf8Decoder,
+    status: Option<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OutputEvent {
+    Pending,
+    Text(String),
+    End { text: String, code: u32 },
+}
+
+impl OutputState {
+    fn accept(&mut self, message: Option<ChannelMsg>) -> OutputEvent {
+        match message {
+            Some(ChannelMsg::Data { data }) => OutputEvent::Text(self.stdout.decode(&data)),
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                OutputEvent::Text(self.stderr.decode(&data))
+            }
+            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                self.status = Some(exit_status);
+                OutputEvent::Pending
+            }
+            Some(ChannelMsg::ExitSignal { .. }) => {
+                self.status = Some(FAILED_EXIT);
+                OutputEvent::Pending
+            }
+            Some(ChannelMsg::Close) | None => OutputEvent::End {
+                text: self.stdout.finish() + &self.stderr.finish(),
+                code: self.status.unwrap_or(FAILED_EXIT),
+            },
+            // EOF ends the byte stream, not the channel: status and final
+            // output may still arrive before Close. Never report success here.
+            _ => OutputEvent::Pending,
+        }
+    }
+}
+
+async fn send_output(
+    output: &mpsc::Sender<String>,
+    paused: &mut watch::Receiver<bool>,
+    stop: &mut oneshot::Receiver<()>,
+    text: String,
+) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    loop {
+        let is_paused = *paused.borrow();
+        tokio::select! {
+            biased;
+            _ = &mut *stop => return false,
+            changed = paused.changed() => if changed.is_err() { return false; },
+            permit = output.reserve(), if !is_paused => match permit {
+                Ok(permit) => { permit.send(text); return true; },
+                Err(_) => return false,
+            },
+        }
+    }
+}
+
+// Keep incomplete codepoints across SSH packets, separately for stdout and
+// extended data so an interleaved stderr packet cannot corrupt stdout UTF-8.
+#[derive(Default)]
+struct Utf8Decoder(Vec<u8>);
+
+impl Utf8Decoder {
+    fn decode(&mut self, bytes: &[u8]) -> String {
+        self.0.extend_from_slice(bytes);
+        let mut text = String::new();
+        let mut consumed = 0;
+        while consumed < self.0.len() {
+            match std::str::from_utf8(&self.0[consumed..]) {
+                Ok(valid) => {
+                    text.push_str(valid);
+                    consumed = self.0.len();
+                }
+                Err(error) => {
+                    let end = consumed + error.valid_up_to();
+                    text.push_str(std::str::from_utf8(&self.0[consumed..end]).unwrap_or_default());
+                    consumed = end;
+                    let Some(length) = error.error_len() else {
+                        break;
+                    };
+                    text.push(char::REPLACEMENT_CHARACTER);
+                    consumed += length;
+                }
+            }
+        }
+        self.0.drain(..consumed);
+        text
+    }
+
+    fn finish(&mut self) -> String {
+        let text = String::from_utf8_lossy(&self.0).into_owned();
+        self.0.clear();
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::config::SshConfig;
+
+    use super::*;
+
+    fn config() -> CommandConfig {
+        CommandConfig {
+            ssh: SshConfig {
+                user: Some("alice".into()),
+                host: "ssh.example.com".into(),
+                auth: "password".into(),
+                port: 22,
+                known_hosts: "known_hosts".into(),
+                allow_remote_hosts: false,
+                allow_remote_command: false,
+                pass: None,
+                key: None,
+                config: None,
+            },
+            command: "login".into(),
+            force_ssh: true,
+        }
+    }
+
+    fn referer(pairs: &[(&str, &str)]) -> commands::Connection {
+        let mut url = url::Url::parse("https://wetty.example.com/ssh/alice").expect("valid URL");
+        url.query_pairs_mut().extend_pairs(pairs.iter().copied());
+        commands::Connection {
+            referer: Some(url.to_string()),
+            ..commands::Connection::default()
+        }
+    }
+
+    #[test]
+    fn validation_accepts_only_supported_authentication_methods() {
+        for auth in [
+            "password",
+            "publickey",
+            "password,publickey",
+            "publickey,password",
+            "none",
+        ] {
+            let mut config = config();
+            config.ssh.auth = auth.into();
+            assert!(validate(&config).is_ok(), "supported method {auth}");
+        }
+        assert_eq!(
+            methods("none").expect("legacy restriction"),
+            [Method::PublicKey, Method::Password]
+        );
+        assert_eq!(
+            methods("password, publickey").expect("ordered methods"),
+            [Method::Password, Method::PublicKey]
+        );
+    }
+
+    #[test]
+    fn validation_rejects_unsupported_empty_and_duplicate_methods() {
+        for auth in [
+            "",
+            " ",
+            "keyboard-interactive",
+            "gssapi-with-mic",
+            "hostbased",
+            "password,keyboard-interactive",
+            "none,password",
+            "password,",
+            "password,password",
+            "publickey,publickey",
+            "password,publickey,password",
+        ] {
+            let mut config = config();
+            config.ssh.auth = auth.into();
+            assert!(
+                matches!(validate(&config), Err(BackendError::Configuration(_))),
+                "invalid method {auth}"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_config_files_instead_of_ignoring_them() {
+        for path in ["/etc/ssh/config", ""] {
+            let mut config = config();
+            config.ssh.config = Some(path.into());
+            assert!(
+                matches!(validate(&config), Err(BackendError::Configuration(message)) if message.contains("-F"))
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_host_key_bypass_and_empty_paths() {
+        for path in ["/dev/null", ""] {
+            let mut config = config();
+            config.ssh.known_hosts = path.into();
+            assert!(matches!(
+                validate(&config),
+                Err(BackendError::Configuration(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validation_rejects_a_symlink_to_dev_null() {
+        let file = TestFile::new("");
+        std::fs::remove_file(&file.0).expect("remove fixture");
+        std::os::unix::fs::symlink("/dev/null", &file.0).expect("create alias");
+        let mut config = config();
+        config.ssh.known_hosts = file.0.to_string_lossy().into_owned();
+        assert!(matches!(
+            validate(&config),
+            Err(BackendError::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn destination_requests_a_shell_for_login_and_exec_for_other_commands() {
+        let mut config = config();
+        let connection = commands::Connection::default();
+        let shell = Destination::new(&config, &connection, "alice").expect("shell target");
+        assert!(shell.command.is_none());
+        config.command = "printf '%s' 'hello; world'".into();
+        let exec = Destination::new(&config, &connection, "alice").expect("exec target");
+        assert_eq!(exec.command.as_deref(), Some("printf '%s' 'hello; world'"));
+    }
+
+    #[test]
+    fn destination_ignores_url_overrides_without_permission() {
+        let config = config();
+        let connection = referer(&[
+            ("host", "mallory@other.example.com"),
+            ("port", "2022"),
+            ("command", "id"),
+            ("path", "/srv"),
+        ]);
+        let destination =
+            Destination::new(&config, &connection, "alice").expect("configured target");
+        assert_eq!(destination.host, "ssh.example.com");
+        assert_eq!(destination.user, "alice");
+        assert_eq!(destination.port, 22);
+        assert!(destination.command.is_none());
+    }
+
+    #[test]
+    fn destination_preserves_allowed_host_port_command_and_path_overrides() {
+        let mut config = config();
+        config.ssh.allow_remote_hosts = true;
+        config.ssh.allow_remote_command = true;
+        let connection = referer(&[
+            ("host", "bob@[::1]"),
+            ("port", "2022"),
+            ("command", "printf SAFE"),
+            ("path", "/srv/it's here"),
+        ]);
+        let destination = Destination::new(&config, &connection, "alice").expect("URL target");
+        assert_eq!(destination.host, "::1");
+        assert_eq!(destination.user, "bob");
+        assert_eq!(destination.port, 2022);
+        assert_eq!(
+            destination.command.as_deref(),
+            Some(r"$SHELL -c 'cd '\''/srv/it'\''\'\'''\''s here'\'';printf SAFE'")
+        );
+    }
+
+    #[test]
+    fn a_login_working_directory_uses_the_existing_quoted_shell_wrapper() {
+        let mut config = config();
+        config.ssh.allow_remote_command = true;
+        let destination = Destination::new(&config, &referer(&[("path", "/srv")]), "alice")
+            .expect("working directory");
+        assert_eq!(
+            destination.command.as_deref(),
+            Some(r"$SHELL -c 'cd '\''/srv'\'';$SHELL'")
+        );
+    }
+
+    #[test]
+    fn destination_rejects_invalid_hosts_usernames_and_ports() {
+        for host in [
+            "",
+            "alice@",
+            "@host",
+            "white space",
+            "host\0name",
+            "[::1",
+            "::1]",
+            "[not-ipv6]",
+            "example.com:2222",
+            "host/path",
+            "host?query",
+        ] {
+            let mut config = config();
+            config.ssh.host = host.into();
+            assert!(
+                matches!(
+                    Destination::new(&config, &commands::Connection::default(), "alice"),
+                    Err(BackendError::Configuration(_))
+                ),
+                "invalid host {host:?}"
+            );
+        }
+        for user in ["", "alice\0suffix", "alice\nsuffix"] {
+            assert!(Destination::new(&config(), &commands::Connection::default(), user).is_err());
+        }
+        let mut config = config();
+        config.ssh.port = 0;
+        assert!(Destination::new(&config, &commands::Connection::default(), "alice").is_err());
+        config.ssh.port = 22;
+        config.ssh.allow_remote_hosts = true;
+        for port in ["", "0", "-1", "65536", "port"] {
+            assert!(Destination::new(&config, &referer(&[("port", port)]), "alice").is_err());
+        }
+    }
+
+    fn public_key(seed: u8) -> keys::PublicKey {
+        let key = keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
+        keys::PrivateKey::from(key).public_key().clone()
+    }
+
+    struct TestFile(PathBuf);
+
+    impl TestFile {
+        fn new(contents: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "wetty-ssh-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .expect("unique fixture file");
+            file.write_all(contents.as_bytes()).expect("write fixture");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn host_key_check_accepts_only_the_actual_pinned_host_and_port() {
+        let key = public_key(1);
+        let file = TestFile::new(&format!(
+            "[target.example.com]:2022 {}\n",
+            key.to_openssh().expect("public key")
+        ));
+        let mut check = HostKeyCheck {
+            host: "target.example.com".into(),
+            port: 2022,
+            known_hosts: file.0.clone(),
+        };
+        let presented = PublicKeyOrCertificate::from(key);
+        assert!(check.check(&presented).await.expect("pinned key"));
+        check.port = 22;
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Connection(_))
+        ));
+        check.port = 2022;
+        check.host = "configured.example.com".into();
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Connection(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn host_key_check_rejects_unknown_and_changed_keys() {
+        let key = public_key(2);
+        let unknown = TestFile::new("");
+        let mut check = HostKeyCheck {
+            host: "target.example.com".into(),
+            port: 22,
+            known_hosts: unknown.0.clone(),
+        };
+        assert!(
+            matches!(check.check(&PublicKeyOrCertificate::from(key.clone())).await, Err(BackendError::Connection(message)) if message.contains("no matching key"))
+        );
+        let pinned = TestFile::new(&format!(
+            "target.example.com {}\n",
+            public_key(3).to_openssh().expect("public key")
+        ));
+        check.known_hosts = pinned.0.clone();
+        assert!(
+            matches!(check.check(&PublicKeyOrCertificate::from(key)).await, Err(BackendError::Connection(message)) if message.contains("does not match"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revoked_key_is_denied_even_when_an_ordinary_pin_matches() {
+        let key = public_key(5);
+        let encoded = key.to_openssh().expect("public key");
+        let file = TestFile::new(&format!(
+            "target.example.com {encoded}\n@revoked target.example.com {encoded}\n"
+        ));
+        let check = HostKeyCheck {
+            host: "target.example.com".into(),
+            port: 22,
+            known_hosts: file.0.clone(),
+        };
+        assert!(
+            matches!(check.check(&PublicKeyOrCertificate::from(key)).await, Err(BackendError::Connection(message)) if message.contains("revoked"))
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_known_hosts_is_not_trusted() {
+        let file = TestFile::new("");
+        let check = HostKeyCheck {
+            host: "target.example.com".into(),
+            port: 22,
+            known_hosts: file.0.clone(),
+        };
+        drop(file);
+        assert!(matches!(
+            check
+                .check(&PublicKeyOrCertificate::from(public_key(4)))
+                .await,
+            Err(BackendError::Connection(_))
+        ));
+    }
+
+    #[test]
+    fn decoder_joins_split_utf8_and_replaces_invalid_or_final_truncated_bytes() {
+        let mut decoder = Utf8Decoder::default();
+        let text: String = "é€😀"
+            .as_bytes()
+            .iter()
+            .map(|byte| decoder.decode(&[*byte]))
+            .collect();
+        assert_eq!(text, "é€😀");
+        assert_eq!(decoder.finish(), "");
+        assert_eq!(decoder.decode(b"a\xffb\xe2\x82"), "a�b");
+        assert_eq!(decoder.finish(), "�");
+        assert_eq!(decoder.finish(), "");
+    }
+
+    #[test]
+    fn eof_does_not_finish_or_report_success_without_exit_status() {
+        let mut output = OutputState::default();
+        assert_eq!(output.accept(Some(ChannelMsg::Eof)), OutputEvent::Pending);
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Close)),
+            OutputEvent::End {
+                text: String::new(),
+                code: FAILED_EXIT
+            }
+        );
+        assert_eq!(
+            OutputState::default().accept(None),
+            OutputEvent::End {
+                text: String::new(),
+                code: FAILED_EXIT
+            }
+        );
+    }
+
+    #[test]
+    fn exit_status_and_final_output_are_preserved_until_channel_close() {
+        let mut output = OutputState::default();
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Data {
+                data: bytes::Bytes::from_static(b"\xe2")
+            })),
+            OutputEvent::Text(String::new())
+        );
+        assert_eq!(
+            output.accept(Some(ChannelMsg::ExtendedData {
+                data: bytes::Bytes::from_static(b"stderr"),
+                ext: 1
+            })),
+            OutputEvent::Text("stderr".into())
+        );
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Data {
+                data: bytes::Bytes::from_static(b"\x82\xac")
+            })),
+            OutputEvent::Text("€".into())
+        );
+        assert_eq!(
+            output.accept(Some(ChannelMsg::ExitStatus { exit_status: 7 })),
+            OutputEvent::Pending
+        );
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Data {
+                data: bytes::Bytes::from_static(b"tail\xe2")
+            })),
+            OutputEvent::Text("tail".into())
+        );
+        assert_eq!(output.accept(Some(ChannelMsg::Eof)), OutputEvent::Pending);
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Close)),
+            OutputEvent::End {
+                text: "�".into(),
+                code: 7
+            }
+        );
+    }
+
+    #[test]
+    fn a_status_received_after_eof_is_not_lost() {
+        let mut output = OutputState::default();
+        assert_eq!(output.accept(Some(ChannelMsg::Eof)), OutputEvent::Pending);
+        assert_eq!(
+            output.accept(Some(ChannelMsg::ExitStatus { exit_status: 0 })),
+            OutputEvent::Pending
+        );
+        assert_eq!(
+            output.accept(Some(ChannelMsg::Close)),
+            OutputEvent::End {
+                text: String::new(),
+                code: 0
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_terminal_interrupts_a_backpressured_output_send() {
+        let (spawned, mut io) = RemoteIo::new();
+        while io.output.try_send("queued".into()).is_ok() {}
+        let send = send_output(&io.output, &mut io.paused, &mut io.stop, "blocked".into());
+        tokio::pin!(send);
+        assert!(timeout(Duration::from_millis(20), &mut send).await.is_err());
+        drop(spawned.terminal);
+        assert!(
+            !timeout(Duration::from_secs(1), send)
+                .await
+                .expect("stop interrupts queue wait")
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_output_waits_for_resume_and_is_still_cancellable() {
+        let (mut spawned, mut io) = RemoteIo::new();
+        spawned.terminal.pause();
+        let send = send_output(
+            &io.output,
+            &mut io.paused,
+            &mut io.stop,
+            "after resume".into(),
+        );
+        tokio::pin!(send);
+        assert!(timeout(Duration::from_millis(20), &mut send).await.is_err());
+        assert!(spawned.output.try_recv().is_err());
+        spawned.terminal.resume();
+        assert!(
+            timeout(Duration::from_secs(1), send)
+                .await
+                .expect("resume delivers output")
+        );
+        assert_eq!(spawned.output.recv().await.as_deref(), Some("after resume"));
+
+        let (spawned, mut io) = RemoteIo::new();
+        spawned.terminal.pause();
+        let send = send_output(
+            &io.output,
+            &mut io.paused,
+            &mut io.stop,
+            "never delivered".into(),
+        );
+        tokio::pin!(send);
+        assert!(timeout(Duration::from_millis(20), &mut send).await.is_err());
+        drop(spawned.terminal);
+        assert!(
+            !timeout(Duration::from_secs(1), send)
+                .await
+                .expect("stop interrupts paused output")
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_drop_closes_the_socket_without_a_peer_disconnect_reply() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("listener");
+        let stream = TcpStream::connect(listener.local_addr().expect("address"))
+            .await
+            .expect("connection");
+        let (mut peer, _) = listener.accept().await.expect("accepted connection");
+        let transport = Transport(stream.into_std().expect("standard socket"));
+        drop(transport);
+        let mut byte = [0];
+        assert_eq!(
+            timeout(Duration::from_secs(1), peer.read(&mut byte))
+                .await
+                .expect("socket closes promptly")
+                .expect("EOF"),
+            0
+        );
+    }
+}

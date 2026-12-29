@@ -19,7 +19,7 @@ pub mod telemetry;
 
 use std::net::SocketAddr;
 
-use config::{CommandConfig, Listen, ServerConfig};
+use config::{AuthConfig, AuthMode, BackendKind, CommandConfig, Listen, RexConfig, ServerConfig};
 use error::Error;
 use routes::Listener;
 use shutdown::{Shutdown, Trigger};
@@ -30,6 +30,23 @@ use tokio::task::JoinHandle;
 pub struct StartConfig {
     pub server: ServerConfig,
     pub commands: CommandConfig,
+    /// Omission preserves legacy PTY/SSH selection; explicit configuration selects one backend.
+    pub backend: Option<BackendKind>,
+    pub rex: RexConfig,
+    pub auth: AuthConfig,
+}
+
+impl StartConfig {
+    #[must_use]
+    pub fn new(server: ServerConfig, commands: CommandConfig) -> Self {
+        Self {
+            server,
+            commands,
+            backend: None,
+            rex: RexConfig::default(),
+            auth: AuthConfig::default(),
+        }
+    }
 }
 
 /// A started server.
@@ -50,20 +67,57 @@ pub struct Running {
 /// [`Error`] when the listener can't be bound, TLS can't be loaded, or the
 /// metrics recorder can't be installed.
 pub async fn start(config: StartConfig) -> Result<Running, Error> {
-    let StartConfig { server, commands } = config;
-    if commands.ssh.key.is_some() {
-        tracing::warn!(
-            key = commands.ssh.key.as_deref(),
-            "password-less auth enabled using a private key: anything that reaches the wetty server can run remote operations without authentication"
-        );
+    let StartConfig {
+        server,
+        commands,
+        backend,
+        rex,
+        mut auth,
+    } = config;
+    let is_root = running_as_root();
+    let backend = backend.unwrap_or_else(|| commands.default_backend(is_root));
+    if backend == BackendKind::Ssh {
+        services::backends::ssh::validate(&commands)
+            .map_err(|error| config::ConfigError::Backend(error.to_string()))?;
     }
+    if backend == BackendKind::Rex && auth.mode != AuthMode::Pam {
+        return Err(config::ConfigError::Authentication(
+            "Untrusted-user Rex isolation requires PAM: proxy IP identity can be forged by local shell users".into(),
+        )
+        .into());
+    }
+    if auth.mode == AuthMode::Proxy && auth.trusted_proxies.is_empty() {
+        return Err(config::ConfigError::Authentication(
+            "Proxy authentication requires explicitly configured trusted proxy peer IPs".into(),
+        )
+        .into());
+    }
+    if auth.session_timeout.is_zero()
+        || auth.session_timeout > std::time::Duration::from_secs(86400)
+    {
+        return Err(config::ConfigError::Authentication(
+            "Authentication visit lifetime must be between 1 and 86400 seconds".into(),
+        )
+        .into());
+    }
+    auth.secure_transport = server.tls.is_some() || matches!(server.listen, Listen::Unix(_));
+    let authentication = services::auth::AuthService::new(auth);
+    let rex = if backend == BackendKind::Rex {
+        Some(
+            services::rex::RexService::new(rex)
+                .await
+                .map_err(|error| config::ConfigError::Backend(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let metrics = metrics::install()?;
     let listener = bind(&server).await?;
     let local_addr = listener.local_addr();
 
     let (trigger, shutdown) = Shutdown::new();
     let state = state::AppState::new(
-        services::sessions::SessionService::new(commands, running_as_root()),
+        services::sessions::SessionService::with_backend(commands, backend, rex.clone()),
         routes::pages::Page::new(&server.base, &server.title, server.transport, server.assets),
         middleware::OriginGuard::new(server.origins.clone(), &server.base),
         middleware::SecurityHeaders::new(&server.framing, server.tls.is_some()),
@@ -73,7 +127,9 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
             server.ping_timeout,
             shutdown.clone(),
         ),
-    );
+    )
+    .with_auth(authentication.clone())
+    .with_rex(rex);
     let app = routes::router(state, &server);
     tracing::info!(
         address = ?local_addr,
@@ -82,12 +138,11 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         base = server.base.index(),
         "server started"
     );
-    let task = tokio::spawn(routes::serve(
-        listener,
-        app,
-        shutdown,
-        server.shutdown_timeout,
-    ));
+    let task = tokio::spawn(async move {
+        let result = routes::serve(listener, app, shutdown, server.shutdown_timeout).await;
+        let _ = authentication.shutdown();
+        result
+    });
     Ok(Running {
         local_addr,
         trigger,

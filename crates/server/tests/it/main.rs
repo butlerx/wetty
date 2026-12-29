@@ -6,6 +6,7 @@
     reason = "test fixtures"
 )]
 
+mod auth;
 mod pages;
 mod terminals;
 
@@ -65,7 +66,10 @@ pub fn command_config(user: Option<&str>) -> CommandConfig {
             host: "127.0.0.1".into(),
             auth: "password".into(),
             port: 1,
-            known_hosts: "/dev/null".into(),
+            known_hosts: build_dir()
+                .join("known_hosts")
+                .to_string_lossy()
+                .into_owned(),
             allow_remote_hosts: false,
             allow_remote_command: false,
             pass: None,

@@ -22,6 +22,7 @@ pub struct OriginGuard {
     policy: OriginPolicy,
     /// Every path a terminal is opened or driven through, under the base.
     paths: Vec<String>,
+    workspace: String,
 }
 
 impl OriginGuard {
@@ -29,14 +30,26 @@ impl OriginGuard {
     pub fn new(policy: OriginPolicy, base: &BasePath) -> Self {
         let paths = terminals::PATHS
             .iter()
+            .copied()
+            .chain([
+                "/auth",
+                "/auth/login",
+                "/auth/logout",
+                "/backend",
+                "/workspace",
+            ])
             .map(|path| base.join(path))
             .collect();
-        Self { policy, paths }
+        Self {
+            policy,
+            paths,
+            workspace: base.join("/workspace/"),
+        }
     }
 
     fn guards(&self, path: &str) -> bool {
         let path = path.strip_suffix('/').unwrap_or(path);
-        self.paths.iter().any(|guarded| guarded == path)
+        self.paths.iter().any(|guarded| guarded == path) || path.starts_with(&self.workspace)
     }
 }
 
@@ -79,7 +92,7 @@ mod tests {
     use crate::config::server::MissingOrigin;
 
     #[test]
-    fn only_the_terminal_paths_are_guarded() {
+    fn terminal_authentication_and_workspace_paths_are_guarded() {
         let policy =
             OriginPolicy::new(["http://localhost"], MissingOrigin::SameOriginOnly).expect("valid");
         let guard = OriginGuard::new(policy, &BasePath::parse("/wetty"));
@@ -88,10 +101,22 @@ mod tests {
             "/wetty/events",
             "/wetty/input",
             "/wetty/control/",
+            "/wetty/auth",
+            "/wetty/auth/login",
+            "/wetty/auth/logout",
+            "/wetty/backend",
+            "/wetty/workspace",
+            "/wetty/workspace/session:123",
         ] {
             assert!(guard.guards(path), "{path}");
         }
-        for path in ["/wetty", "/wetty/wsx", "/ws", "/wetty/client/wetty.js"] {
+        for path in [
+            "/wetty",
+            "/wetty/wsx",
+            "/wetty/workspacex",
+            "/ws",
+            "/wetty/client/wetty.js",
+        ] {
             assert!(!guard.guards(path), "{path}");
         }
     }

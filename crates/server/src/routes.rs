@@ -1,10 +1,12 @@
 //! The HTTP surface: the router, and serving it.
 
 pub mod assets;
+pub mod auth;
 pub mod metrics;
 pub mod pages;
 pub mod problem;
 pub mod terminals;
+pub mod workspace;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -53,7 +55,26 @@ pub fn router(state: AppState, server: &ServerConfig) -> Router {
     Router::new()
         // Beside the page stack, not in it: its timeout would cut sessions
         // off, and its compression would hold back the event stream.
-        .merge(terminals::routes(&server.base))
+        .merge(
+            Router::new()
+                .merge(terminals::routes(&server.base))
+                .merge(
+                    workspace::routes(&server.base).layer(TimeoutLayer::with_status_code(
+                        StatusCode::REQUEST_TIMEOUT,
+                        REQUEST_TIMEOUT,
+                    )),
+                )
+                .route_layer(from_fn_with_state(
+                    Arc::clone(&state),
+                    middleware::auth_guard::check,
+                )),
+        )
+        .merge(
+            auth::routes(&server.base).layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                REQUEST_TIMEOUT,
+            )),
+        )
         .merge(pages)
         // A browser on another site never reaches a terminal.
         .layer(from_fn_with_state(

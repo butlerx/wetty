@@ -27,6 +27,7 @@ pub async fn upgrade(
     Browser(connection): Browser,
 ) -> Response {
     upgrade
+        .protocols(["wetty"])
         .max_message_size(MAX_TERMINAL_INPUT_BYTES.max(MAX_CONTROL_BYTES))
         .on_upgrade(move |socket| run(socket, state, connection))
 }
@@ -42,11 +43,20 @@ enum End {
     Silent,
     /// The server is stopping.
     Shutdown,
+    Unauthorized,
 }
 
 async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
     let terminals = state.terminals();
     let (interval, timeout) = (terminals.ping_interval(), terminals.ping_timeout());
+    let authorization = connection.authorization.clone();
+    let expired = async move {
+        match authorization {
+            Some(authorization) => authorization.expired().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(expired);
     let Session { inbox, mut outbox } = start(&state, connection);
     let (mut sink, mut stream) = socket.split();
 
@@ -58,10 +68,16 @@ async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
 
     let end = loop {
         tokio::select! {
+            biased;
+            () = &mut expired => break End::Unauthorized,
+            () = &mut shutdown => break End::Shutdown,
             outgoing = outbox.recv() => {
                 let Some(outgoing) = outgoing else { break End::SessionOver };
-                if sink.send(frame(outgoing)).await.is_err() {
-                    break End::BrowserGone;
+                tokio::select! {
+                    biased;
+                    () = &mut expired => break End::Unauthorized,
+                    () = &mut shutdown => break End::Shutdown,
+                    sent = sink.send(frame(outgoing)) => if sent.is_err() { break End::BrowserGone; },
                 }
             }
             message = stream.next() => {
@@ -86,11 +102,13 @@ async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
                 if last_heard.elapsed() > interval + timeout {
                     break End::Silent;
                 }
-                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
-                    break End::BrowserGone;
+                tokio::select! {
+                    biased;
+                    () = &mut expired => break End::Unauthorized,
+                    () = &mut shutdown => break End::Shutdown,
+                    sent = sink.send(Message::Ping(Bytes::new())) => if sent.is_err() { break End::BrowserGone; },
                 }
             }
-            () = &mut shutdown => break End::Shutdown,
         }
     };
 
@@ -100,6 +118,7 @@ async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
     let close = match end {
         End::SessionOver => Some((close_code::NORMAL, "session over")),
         End::Shutdown => Some((close_code::AWAY, "server shutting down")),
+        End::Unauthorized => Some((4001, "Authentication expired")),
         End::Silent => Some((close_code::POLICY, "no pong within the ping timeout")),
         End::BrowserGone => None,
     };
@@ -108,7 +127,11 @@ async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
             code,
             reason: reason.into(),
         };
-        let _ = sink.send(Message::Close(Some(frame))).await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            sink.send(Message::Close(Some(frame))),
+        )
+        .await;
     }
 }
 

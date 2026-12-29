@@ -4,6 +4,8 @@
 @use './overlay';
 @use './options';
 @use './terminal';
+@use './auth';
+@use './workspace';
 
 html,
 body {

@@ -11,11 +11,13 @@ use std::time::Duration;
 use tokio::sync::{OnceCell, mpsc};
 use tokio::time::Instant;
 
-use crate::config::CommandConfig;
+use crate::config::{BackendKind, CommandConfig};
 use crate::metrics::ConnectionGuard;
 use crate::models::{ClientEvent, SessionEnd};
-use crate::services::commands::{Connection, LogSafeArgs, Plan};
-use crate::services::terminals::{EnvSplit, Spawned, Terminal};
+use crate::services::backends::{self, BackendError, Spawned, Terminal};
+use crate::services::commands::{self, Connection};
+use crate::services::rex::RexService;
+use crate::services::terminals::EnvSplit;
 use flow_control::FlowControl;
 use output_buffer::OutputBuffer;
 
@@ -60,20 +62,37 @@ pub struct SessionService {
 #[derive(Debug)]
 struct Inner {
     commands: CommandConfig,
-    is_root: bool,
+    backend: BackendKind,
+    rex: Option<RexService>,
     split: OnceCell<EnvSplit>,
 }
 
 impl SessionService {
     #[must_use]
     pub fn new(commands: CommandConfig, is_root: bool) -> Self {
+        let backend = commands.default_backend(is_root);
+        Self::with_backend(commands, backend, None)
+    }
+
+    #[must_use]
+    pub fn with_backend(
+        commands: CommandConfig,
+        backend: BackendKind,
+        rex: Option<RexService>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 commands,
-                is_root,
+                backend,
+                rex,
                 split: OnceCell::new(),
             }),
         }
+    }
+
+    #[must_use]
+    pub fn backend(&self) -> BackendKind {
+        self.inner.backend
     }
 
     /// Runs one session to its end, and says why it ended.
@@ -84,7 +103,18 @@ impl SessionService {
         mut inbox: mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let _connection = ConnectionGuard::new();
-        let end = self.serve(&client, &connection, &mut inbox).await;
+        let authorization = connection.authorization.clone();
+        let expired = async move {
+            match authorization {
+                Some(authorization) => authorization.expired().await,
+                None => std::future::pending().await,
+            }
+        };
+        let end = tokio::select! {
+            biased;
+            () = expired => { client.logout(); SessionEnd::LoginRejected }
+            end = self.serve(&client, &connection, &mut inbox) => end,
+        };
         tracing::info!(reason = end.label(), "session ended");
         end
     }
@@ -96,30 +126,69 @@ impl SessionService {
         inbox: &mut mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let commands = &self.inner.commands;
-        let args = match commands.plan(connection, self.inner.is_root) {
-            Plan::Ready(args) => args,
-            Plan::NeedsUsername => match login_prompt::ask(client, inbox).await {
-                Ok(user) => commands.ssh_command(connection, &user),
-                Err(end) => return end,
+        let result = match self.inner.backend {
+            BackendKind::Pty => {
+                let args = commands::login_command(&commands.command, connection.remote_address);
+                let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
+                Terminal::spawn(args, split).await.map_err(|_| {
+                    BackendError::Connection("couldn't start the local terminal".into())
+                })
+            }
+            BackendKind::Ssh => {
+                let user = commands::username(connection, commands.ssh.user.as_deref())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        connection
+                            .authorization
+                            .as_ref()
+                            .map(|authorization| authorization.identity().username.clone())
+                            .filter(|user| user != "anonymous")
+                    });
+                let user = match user {
+                    Some(user) => user,
+                    None => match login_prompt::ask(client, inbox).await {
+                        Ok(user) => user,
+                        Err(end) => return end,
+                    },
+                };
+                let initial = backends::ssh::spawn(commands, connection, &user, None).await;
+                if matches!(initial, Err(BackendError::Authentication))
+                    && commands.ssh.pass.is_none()
+                {
+                    let password = match login_prompt::ask_password(client, inbox).await {
+                        Ok(password) => password,
+                        Err(end) => return end,
+                    };
+                    backends::ssh::spawn(commands, connection, &user, Some(password)).await
+                } else {
+                    initial
+                }
+            }
+            BackendKind::Rex => match (
+                &self.inner.rex,
+                &connection.authorization,
+                &connection.session_id,
+                &connection.block_id,
+            ) {
+                (Some(rex), Some(authorization), Some(session), Some(block)) => {
+                    rex.terminal(&authorization.identity().username, session, block)
+                        .await
+                }
+                _ => Err(BackendError::Configuration(
+                    "Rex requires an authenticated session and terminal block".into(),
+                )),
             },
         };
-        tracing::debug!(command = %LogSafeArgs(&args), "command generated");
-
-        let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
-        let address = destination(&args).to_owned();
-        let spawned = match Terminal::spawn(args, split).await {
+        let spawned = match result {
             Ok(spawned) => spawned,
             Err(error) => {
-                tracing::warn!(error = %error, "couldn't start the terminal");
+                tracing::warn!(error = %error, backend = ?self.inner.backend, "couldn't start the terminal");
+                let _ = client.data(&format!("\r\n{error}\r\n"));
                 client.logout();
                 return SessionEnd::SpawnFailure;
             }
         };
-        tracing::info!(
-            pid = spawned.terminal.pid(),
-            address,
-            "process started on behalf of user"
-        );
+        tracing::info!(pid = spawned.terminal.pid(), backend = ?self.inner.backend, "terminal ready");
         if client.login().is_err() {
             return SessionEnd::SocketDisconnect;
         }
@@ -197,14 +266,6 @@ async fn sleep_until(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-/// The SSH destination, or `localhost` for a local command.
-fn destination(args: &[String]) -> &str {
-    args.iter()
-        .position(|arg| arg == "--")
-        .and_then(|dashes| args.get(dashes + 1))
-        .map_or("localhost", String::as_str)
 }
 
 #[cfg(all(test, unix))]

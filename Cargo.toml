@@ -4,7 +4,7 @@ members  = ["crates/*"]
 
 [workspace.package]
 edition      = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 repository   = "https://github.com/butlerx/wetty"
 license      = "MIT"
 

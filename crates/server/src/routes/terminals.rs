@@ -189,29 +189,46 @@ fn page(query: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct Browser(Connection);
 
-impl<S: Send + Sync> FromRequestParts<S> for Browser {
-    type Rejection = std::convert::Infallible;
+impl FromRequestParts<Arc<AppState>> for Browser {
+    type Rejection = crate::services::auth::AuthError;
 
     fn from_request_parts(
         parts: &mut Parts,
-        _state: &S,
+        state: &Arc<AppState>,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let header = |name: &str| {
-            parts
-                .headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
-        let connection = Connection {
-            referer: page(parts.uri.query()).or_else(|| header("referer")),
-            remote_user: header("remote-user"),
-            remote_address: parts
+        let result = (|| {
+            let peer = parts
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip()),
-        };
-        std::future::ready(Ok(Self(connection)))
+                .map(|info| info.0);
+            let authorization = state.auth().authorize(&parts.headers, peer)?;
+            let selectors = parts
+                .uri
+                .query()
+                .map(|query| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .into_owned()
+                        .collect::<std::collections::HashMap<_, _>>()
+                })
+                .unwrap_or_default();
+            let connection = Connection {
+                referer: page(parts.uri.query()).or_else(|| {
+                    parts
+                        .headers
+                        .get("referer")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                }),
+                // Identity comes from AuthService, never a browser-provided username header.
+                remote_user: None,
+                remote_address: peer.map(|peer| peer.ip()),
+                authorization: Some(authorization),
+                session_id: selectors.get("session_id").cloned(),
+                block_id: selectors.get("block_id").cloned(),
+            };
+            Ok(Self(connection))
+        })();
+        std::future::ready(result)
     }
 }
 

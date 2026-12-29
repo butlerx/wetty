@@ -5,3 +5,10 @@ proseWrap     = "always"
 printWidth    = 120
 endOfLine     = "lf"
 tabWidth      = 2
+
+# Keep the shipped JSON5 sample valid strict JSON as well.
+[[overrides]]
+files = ["conf/config.json5"]
+
+[overrides.options]
+parser = "json"

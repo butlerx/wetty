@@ -35,6 +35,15 @@ export interface NativeServerOptions {
   transport?: string;
   allowedOrigins: string[];
   allowMissingOrigin: boolean;
+  backend?: string;
+  rexSocket?: string;
+  rexOwnershipFile?: string;
+  rexUserSockets?: { username: string; socket: string }[];
+  authMode?: string;
+  pamService?: string;
+  trustedProxies?: string[];
+  authSessionTimeout?: number;
+  allowInsecureAuth?: boolean;
 }
 
 export interface NativeStartOptions {

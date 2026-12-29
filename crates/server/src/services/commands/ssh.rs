@@ -64,7 +64,7 @@ pub fn command(options: &Options<'_>) -> Vec<String> {
 
 /// The remote command, if any. A working directory is quoted twice: the
 /// remote login shell parses the line once, then `$SHELL -c` parses the script.
-fn remote_command(command: &str, path: Option<&str>) -> Option<String> {
+pub(crate) fn remote_command(command: &str, path: Option<&str>) -> Option<String> {
     match (command, path) {
         ("login", None) => None,
         (command, None) => Some(command.to_owned()),

@@ -25,7 +25,7 @@ export interface SSLBuffer {
 }
 
 export interface Server {
-  [s: string]: string | number | boolean | string[] | undefined;
+  [s: string]: string | number | boolean | string[] | Record<string, string> | undefined;
   port: number;
   host: string;
   socket: string | boolean;
@@ -40,6 +40,18 @@ export interface Server {
   transport?: string;
   allowedOrigins?: string[];
   allowMissingOrigin?: boolean;
+  /** Explicit terminal backend; omission retains legacy PTY/SSH selection. */
+  backend?: 'pty' | 'ssh' | 'rex';
+  rexSocket?: string;
+  rexOwnershipFile?: string;
+  /** Map canonical OS usernames to account-isolated local Rex sockets. */
+  rexUserSockets?: Record<string, string>;
+  /** PAM is required by default. Proxy and disabled are explicit alternatives. */
+  authMode?: 'pam' | 'proxy' | 'disabled';
+  pamService?: string;
+  trustedProxies?: string[];
+  authSessionTimeout?: number;
+  allowInsecureAuth?: boolean;
 }
 
 export interface Config {

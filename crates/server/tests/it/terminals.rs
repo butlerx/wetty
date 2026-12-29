@@ -18,6 +18,12 @@ async fn server(user: Option<&str>) -> Running {
     wetty_server::start(StartConfig {
         server: server_config("/"),
         commands: command_config(user),
+        backend: None,
+        rex: wetty_server::config::RexConfig::default(),
+        auth: wetty_server::config::AuthConfig {
+            mode: wetty_server::config::AuthMode::Disabled,
+            ..Default::default()
+        },
     })
     .await
     .expect("server starts")
@@ -142,13 +148,12 @@ mod websocket {
         send(&mut socket, Message::binary(b"bob".to_vec())).await;
         send(&mut socket, Message::binary(b"\r".to_vec())).await;
 
-        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
-        assert!(echoed.contains("bob"), "{echoed}");
-        // Nothing listens on port 1, so ssh reports it and exits.
+        // The library handshake fails before a terminal is ready: no login control is sent.
         let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        assert!(output.contains("bob"), "{output}");
         assert!(
-            output.to_lowercase().contains("port 1"),
-            "ssh output: {output}"
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
         );
         running.trigger.fire();
     }
@@ -159,8 +164,13 @@ mod websocket {
         let mut socket = open_path(address(&running), "/ws?page=%2Fssh%2Falice", Some(ORIGIN))
             .await
             .expect("allowed origin connects");
-        // No username prompt: the session starts ssh as alice straight away.
-        assert_eq!(next_seen(&mut seen(&mut socket)).await, Seen::Login);
+        // The URL supplies the remote username, but the failed handshake is not a ready terminal.
+        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        assert!(!output.contains("Enter your username"), "{output}");
+        assert!(
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
+        );
         running.trigger.fire();
     }
 
@@ -186,9 +196,13 @@ mod websocket {
         .await;
         send(&mut socket, Message::binary(b"eve\r".to_vec())).await;
 
-        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
-        assert!(echoed.contains("Enter your username"), "{echoed}");
-        assert!(echoed.contains("eve"), "{echoed}");
+        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        assert!(output.contains("Enter your username"), "{output}");
+        assert!(output.contains("eve"), "{output}");
+        assert!(
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
+        );
         running.trigger.fire();
     }
 
@@ -325,6 +339,12 @@ mod events {
         let running = wetty_server::start(StartConfig {
             server: config,
             commands: command_config(None),
+            backend: None,
+            rex: wetty_server::config::RexConfig::default(),
+            auth: wetty_server::config::AuthConfig {
+                mode: wetty_server::config::AuthMode::Disabled,
+                ..Default::default()
+            },
         })
         .await
         .expect("server starts");
@@ -369,12 +389,11 @@ mod events {
         );
         assert_eq!(post(address, "/input", &opened.token, "bob\r").await, 204);
 
-        let echoed = output_until(&mut opened.events, &Seen::Login).await;
-        assert!(echoed.contains("bob"), "{echoed}");
         let output = output_until(&mut opened.events, &Seen::Logout).await;
+        assert!(output.contains("bob"), "{output}");
         assert!(
-            output.to_lowercase().contains("port 1"),
-            "ssh output: {output}"
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
         );
         running.trigger.fire();
     }
@@ -436,6 +455,12 @@ async fn a_port_another_process_holds_on_loopback_is_refused() {
     let started = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
+        backend: None,
+        rex: wetty_server::config::RexConfig::default(),
+        auth: wetty_server::config::AuthConfig {
+            mode: wetty_server::config::AuthMode::Disabled,
+            ..Default::default()
+        },
     })
     .await;
     assert!(
@@ -454,6 +479,12 @@ async fn the_wildcard_address_still_binds_a_free_port() {
     let running = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
+        backend: None,
+        rex: wetty_server::config::RexConfig::default(),
+        auth: wetty_server::config::AuthConfig {
+            mode: wetty_server::config::AuthMode::Disabled,
+            ..Default::default()
+        },
     })
     .await
     .expect("a free port binds");

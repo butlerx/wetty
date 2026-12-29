@@ -7,6 +7,7 @@
 - [HTTPS Support](./https.md)
   - [Using NGINX](./nginx.md)
   - [Using Apache](./apache.md)
+- [Terminal Backends and Authentication](./backends.md)
 - [Automatic Login](./auto-login.md)
 - [Downloading Files](./downloading-files.md)
 - [Development Docs](./development.md)

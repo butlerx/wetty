@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf8" />
+    <meta charset="utf-8" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#1e1e1e" />
@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="{{ base }}/client/wetty.css" />
   </head>
   <body data-transport="{{ transport }}">
-    <div id="overlay">
+    <div id="overlay" style="display: none" role="alert">
       <div class="error">
         <div id="msg"></div>
         <input type="button" onclick="location.reload()" value="reconnect" />
@@ -37,7 +37,10 @@
       <a class="toggler" href="#" alt="Toggle options"><i class="fas fa-cogs"></i></a>
       <iframe class="editor" src="{{ base }}/client/xterm_config/index.html"></iframe>
     </div>
-    <div id="terminal"></div>
+    <main id="app" aria-label="WeTTY">
+      <div id="terminal" hidden></div>
+      <noscript>JavaScript is required to sign in and open a terminal.</noscript>
+    </main>
     {%- for script in scripts %}
     <script type="module" src="{{ base }}/client/{{ script }}"></script>
     {%- endfor %}

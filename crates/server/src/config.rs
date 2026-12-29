@@ -3,8 +3,13 @@
 //! The Node.js CLI reads the config file, environment and flags; [`crate::node`]
 //! turns what it passes into these types, refusing what can't work.
 
+pub mod auth;
+pub mod backend;
 pub mod server;
 pub mod ssh;
+
+pub use auth::{AuthConfig, AuthMode};
+pub use backend::{BackendKind, RexConfig};
 
 pub use server::{
     AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
@@ -30,6 +35,10 @@ pub enum ConfigError {
     InvalidPort(f64),
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
+    #[error("{0}")]
+    Backend(String),
+    #[error("{0}")]
+    Authentication(String),
 }
 
 /// Everything a session needs to decide what command to run.
