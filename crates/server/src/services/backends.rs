@@ -163,11 +163,13 @@ impl RemoteIo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
-    #[error("remote authentication failed")]
+    #[error(
+        "SSH authentication failed. Check the remote username and password, or the configured private key and SSH agent."
+    )]
     Authentication,
     #[error("{0}")]
     Configuration(String),
-    #[error("the remote terminal connection failed: {0}")]
+    #[error("Cannot open the remote terminal: {0}")]
     Connection(String),
 }
 

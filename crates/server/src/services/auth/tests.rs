@@ -385,7 +385,7 @@ async fn pam_requires_configured_security_or_actual_loopback_not_forwarded_proto
                 )
                 .await
                 .expect_err("insecure request"),
-            AuthError::Unauthorized
+            AuthError::InsecureTransport
         );
     }
     for socket in [
@@ -799,6 +799,7 @@ fn errors_have_generic_statuses_and_are_not_cacheable() {
         (AuthError::Unauthorized, StatusCode::UNAUTHORIZED),
         (AuthError::RateLimited, StatusCode::TOO_MANY_REQUESTS),
         (AuthError::Internal, StatusCode::INTERNAL_SERVER_ERROR),
+        (AuthError::InsecureTransport, StatusCode::FORBIDDEN),
     ] {
         let response = error.into_response();
         assert_eq!(response.status(), status);

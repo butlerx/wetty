@@ -26,15 +26,23 @@ const OUTPUT_CHUNK: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RexError {
-    #[error("Workspace not found")]
+    #[error("This workspace is unavailable. Refresh the session list or select another session.")]
     NotFound,
-    #[error("Invalid workspace request")]
+    #[error(
+        "The workspace request is invalid. Refresh your session selection and check its labels and split ratio."
+    )]
     Invalid,
-    #[error("Workspace is in use or cannot perform this action")]
+    #[error(
+        "The workspace action could not complete. A native client may control the pane; release it and refresh before retrying."
+    )]
     Conflict,
-    #[error("Rex connection unavailable")]
+    #[error(
+        "Cannot connect to or verify Rex. Ask the administrator to check the per-user socket mapping, Rex server, and server logs."
+    )]
     Connection,
-    #[error("Private Rex ownership storage unavailable")]
+    #[error(
+        "Workspace ownership storage is unavailable. Ask the administrator to check its permissions and the server logs."
+    )]
     Storage,
 }
 
@@ -57,7 +65,6 @@ impl From<RexError> for BackendError {
     fn from(error: RexError) -> Self {
         match error {
             RexError::Storage => Self::Configuration(error.to_string()),
-            RexError::NotFound | RexError::Conflict => Self::Authentication,
             _ => Self::Connection(error.to_string()),
         }
     }
@@ -247,14 +254,15 @@ impl RexService {
             let selected = accounts::configured(&config.user_sockets)?;
             let mut accounts = BTreeMap::new();
             for account in selected {
-                let path = account.ownership_path(&config.ownership_file)?;
-                let child = SingleAccountService::load(account, &path)?;
+                let path = account.ownership_path(&config.ownership_file).map_err(|_| BackendError::Configuration("Rex ownership file must be an absolute filename beneath a service-private directory. Set server.rexOwnershipFile.".into()))?;
+                let name = account.name.clone();
+                let child = SingleAccountService::load(account, &path).map_err(|_| BackendError::Configuration(format!("Cannot initialize Rex ownership storage {} for {name}. Use a WeTTY-owned directory with mode 0700 and files with mode 0600; check for unsafe ancestors, malformed or mismatched records, and another WeTTY process holding the lock.", path.display())))?;
                 accounts.insert(child.inner.account.name.clone(), child);
             }
-            Ok::<_, RexError>(accounts)
+            Ok::<_, BackendError>(accounts)
         })
         .await
-        .map_err(|_| BackendError::Configuration("Rex ownership initialization failed".into()))??;
+        .map_err(|_| BackendError::Configuration("Rex initialization worker failed. Check the server logs before retrying.".into()))??;
         Ok(Self {
             accounts: Arc::new(accounts),
         })

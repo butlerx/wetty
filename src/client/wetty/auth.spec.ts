@@ -99,8 +99,71 @@ describe('visit authentication', () => {
     await flush();
     root.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
     await flush();
-    expect(root.querySelector('[role="status"]')?.textContent).to.equal('Sign-in failed. Try again.');
+    expect(root.querySelector('[role="status"]')?.textContent).to.equal(
+      'Sign-in failed. Check your username and password, then try again.',
+    );
     expect(calls.some(({ path }) => path.endsWith('/backend'))).to.equal(false);
+    expect(auth.token).to.equal(undefined);
+  });
+
+  it('shows the retry delay for rate-limited login without treating it as bad credentials', async () => {
+    const limited = new VisitAuth('/wetty', (input) =>
+      Promise.resolve(
+        typeof input === 'string' && input.endsWith('/auth')
+          ? json({ mode: 'pam', required: true })
+          : new Response(JSON.stringify({ status: 429, code: 'authentication-rate-limited', detail: 'Rate limited' }), {
+              status: 429,
+              headers: { 'Content-Type': 'application/json', 'Retry-After': '37' },
+            }),
+      ),
+    );
+    dispose = mountAuth(root, limited, () => Promise.reject(new Error('must not authenticate')));
+    await flush();
+    root.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+    await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).to.equal(
+      'Too many sign-in attempts. Wait 37 seconds before trying again.',
+    );
+    expect(limited.token).to.equal(undefined);
+    limited.clear();
+  });
+
+  (
+    [
+      [500, 'authentication-unavailable', 'Ask the administrator to check the PAM policy.'],
+      [403, 'authentication-insecure-transport', 'Password sign-in requires HTTPS.'],
+    ] as const
+  ).forEach(([status, code, detail]) => {
+    it(`shows ${code} errors instead of suggesting another password attempt`, async () => {
+      const unavailable = new VisitAuth('/wetty', (input) =>
+        Promise.resolve(
+          typeof input === 'string' && input.endsWith('/auth')
+            ? json({ mode: 'pam', required: true })
+            : new Response(JSON.stringify({ status, code, detail }), {
+                status,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+        ),
+      );
+      dispose = mountAuth(root, unavailable, () => Promise.reject(new Error('must not authenticate')));
+      await flush();
+      root.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+      await flush();
+      expect(root.querySelector('[role="status"]')?.textContent).to.equal(detail);
+      expect(unavailable.token).to.equal(undefined);
+      dispose();
+      unavailable.clear();
+    });
+  });
+
+  it('points rejected proxy logins to the gateway rather than asking for a password', async () => {
+    mode = 'proxy';
+    loginStatus = 401;
+    dispose = mountAuth(root, auth, () => Promise.reject(new Error('must not authenticate')));
+    await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).to.equal(
+      'No trusted identity was provided. Sign in through the configured authentication gateway.',
+    );
     expect(auth.token).to.equal(undefined);
   });
 

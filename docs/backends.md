@@ -174,6 +174,25 @@ socket, files, and programs. This is not a container sandbox: normal filesystem 
 account privileges, and service secrets remain part of the deployment's security boundary. Do not give mapped users
 privilege to become the WeTTY account or another mapped account.
 
+## Troubleshooting
+
+Sign-in and workspace errors include a next step rather than a generic connection failure:
+
+- **Too many sign-in attempts:** wait the displayed retry interval before submitting again.
+- **Password sign-in requires HTTPS:** use the secure browser-facing URL. Only explicitly permit insecure auth on a
+  trusted proxy-to-server connection.
+- **Authentication unavailable:** an administrator should check the configured PAM policy, installed modules, and server
+  permissions. Server logs include the PAM service and error code, never the password.
+- **Rex setup failure:** startup diagnostics identify missing account mappings, invalid sockets, unsafe permissions, and
+  service-account collisions. Configure a running, account-specific socket in `server.rexUserSockets`.
+- **Ownership storage unavailable:** verify the service-owned `0700` directory, `0600` records, server binding, and
+  single-writer lock.
+- **Workspace conflict:** release the pane from a native client, refresh the workspace, and retry.
+
+Invalid credentials and unavailable or unauthorized workspace IDs intentionally remain indistinguishable. Detailed Rex
+configuration diagnostics are operator-facing; runtime errors do not expose other users' usernames, paths, or session
+metadata.
+
 ## Build and verification
 
 The draft requires Rust 1.89 or newer. On Debian/Ubuntu, native Linux builds additionally need PAM development headers

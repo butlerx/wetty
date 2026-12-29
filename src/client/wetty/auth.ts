@@ -1,4 +1,6 @@
 /* eslint-disable max-classes-per-file -- credential owner and its typed authentication error */
+import { responseError } from './errors';
+
 export interface AuthMode {
   mode: 'pam' | 'proxy' | 'disabled';
   required: boolean;
@@ -12,7 +14,7 @@ export interface LoginResult {
 
 export class AuthenticationRequired extends Error {
   constructor() {
-    super('Please sign in again.');
+    super('Your sign-in is missing, expired, or was revoked. Sign in again.');
   }
 }
 
@@ -35,8 +37,17 @@ export class VisitAuth {
   }
 
   async discover(): Promise<AuthMode> {
-    const response = await this.fetcher(`${this.base}/auth`, { cache: 'no-store', credentials: 'same-origin' });
-    if (!response.ok) throw new Error('Cannot reach the sign-in service.');
+    const response = await this.fetcher(`${this.base}/auth`, { cache: 'no-store', credentials: 'same-origin' }).catch(
+      () => {
+        throw new Error('Cannot reach the sign-in service. Check your network connection and retry.');
+      },
+    );
+    if (!response.ok) {
+      throw await responseError(
+        response,
+        'The sign-in service is unavailable. Retry or ask the administrator to check the server logs.',
+      );
+    }
     const mode = (await response.json()) as AuthMode;
     if (!['pam', 'proxy', 'disabled'].includes(mode.mode)) throw new Error('Unsupported authentication mode.');
     return mode;
@@ -50,9 +61,21 @@ export class VisitAuth {
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(credentials),
+    }).catch(() => {
+      throw new Error('Cannot reach the sign-in service. Check your network connection and retry.');
     });
-    if (response.status === 401 || response.status === 403) throw new AuthenticationRequired();
-    if (!response.ok) throw new Error('Sign-in service unavailable. Try again.');
+    if (response.status === 401) throw new AuthenticationRequired();
+    if (response.status === 429) {
+      const retry = Number(response.headers.get('retry-after'));
+      const seconds = Number.isInteger(retry) && retry > 0 && retry <= 3600 ? retry : 60;
+      throw new Error(`Too many sign-in attempts. Wait ${String(seconds)} seconds before trying again.`);
+    }
+    if (!response.ok) {
+      throw await responseError(
+        response,
+        'The sign-in service is unavailable. Ask the administrator to check the authentication configuration and server logs.',
+      );
+    }
     const result = (await response.json()) as LoginResult;
     if (
       !result.token ||
@@ -95,6 +118,11 @@ export class VisitAuth {
         throw new AuthenticationRequired();
       }
       return response;
+    } catch (error) {
+      if (generation !== this.#generation || error instanceof AuthenticationRequired) {
+        throw new AuthenticationRequired();
+      }
+      throw new Error('Cannot reach WeTTY. Check your network connection and retry.');
     } finally {
       this.#requests.delete(controller);
     }
@@ -191,8 +219,15 @@ export function mountAuth(
       await onAuthenticated(result);
     } catch (error) {
       if (isDisposed()) return;
-      status.textContent =
-        error instanceof AuthenticationRequired ? 'Sign-in failed. Try again.' : 'Cannot connect. Try again.';
+      if (error instanceof AuthenticationRequired) {
+        status.textContent =
+          mode.mode === 'pam'
+            ? 'Sign-in failed. Check your username and password, then try again.'
+            : 'No trusted identity was provided. Sign in through the configured authentication gateway.';
+      } else {
+        status.textContent =
+          error instanceof Error ? error.message : 'Cannot connect. Check your network connection and retry.';
+      }
       password.focus();
     } finally {
       busy = false;
@@ -213,9 +248,9 @@ export function mountAuth(
       if (mode.mode === 'pam') username.focus();
       else if (autoConnect) await login();
       else status.textContent = 'Signed out. Connect to start a new visit.';
-    } catch {
+    } catch (error) {
       if (isDisposed()) return;
-      status.textContent = 'Sign-in service unavailable. Retry to connect.';
+      status.textContent = error instanceof Error ? error.message : 'Sign-in service unavailable. Retry to connect.';
       submit.textContent = 'Retry';
       submit.disabled = false;
     }

@@ -120,10 +120,16 @@ impl fmt::Debug for LoginResult {
 pub enum AuthError {
     #[error("Authentication failed")]
     Unauthorized,
-    #[error("Too many authentication attempts")]
+    #[error("Too many authentication attempts. Wait 60 seconds before trying again.")]
     RateLimited,
-    #[error("Authentication unavailable")]
+    #[error(
+        "Authentication is unavailable. Ask the administrator to check the configured PAM policy, required modules, and server logs."
+    )]
     Internal,
+    #[error(
+        "Password sign-in requires HTTPS. Use the secure WeTTY URL; for trusted TLS termination, the administrator must explicitly configure allowInsecureAuth."
+    )]
+    InsecureTransport,
 }
 
 impl AuthError {
@@ -133,6 +139,7 @@ impl AuthError {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InsecureTransport => StatusCode::FORBIDDEN,
         }
     }
 }
@@ -143,6 +150,7 @@ impl IntoResponse for AuthError {
             Self::Unauthorized => "authentication-failed",
             Self::RateLimited => "authentication-rate-limited",
             Self::Internal => "authentication-unavailable",
+            Self::InsecureTransport => "authentication-insecure-transport",
         };
         let mut response = crate::routes::problem::problem(self.status(), code, self.to_string());
         response
@@ -280,7 +288,7 @@ impl AuthService {
                     && !self.config().allow_insecure
                     && !peer.is_some_and(|peer| peer.ip().is_loopback())
                 {
-                    return Err(AuthError::Unauthorized);
+                    return Err(AuthError::InsecureTransport);
                 }
                 let username = username.ok_or(AuthError::Unauthorized)?;
                 let password = password.ok_or(AuthError::Unauthorized)?;
@@ -567,15 +575,20 @@ fn verify_pam(service: &str, username: &str, password: String) -> Result<Identit
     // Context construction, both checks, canonical-user retrieval and drop all
     // happen inside spawn_blocking. No PAM session or credential is retained.
     let conversation = Conversation::with_credentials(username.to_owned(), password);
-    let mut context =
-        Context::new(service, Some(username), conversation).map_err(|_| AuthError::Internal)?;
+    let mut context = Context::new(service, Some(username), conversation).map_err(|error| {
+        tracing::warn!(pam_service = service, code = ?error.code(), "Cannot initialize PAM; verify the configured service policy and system modules");
+        AuthError::Internal
+    })?;
     context
         .authenticate(Flag::DISALLOW_NULL_AUTHTOK)
         .map_err(|error| pam_error(&error))?;
     context
         .acct_mgmt(Flag::NONE)
         .map_err(|error| pam_error(&error))?;
-    let username = context.user().map_err(|_| AuthError::Internal)?;
+    let username = context.user().map_err(|error| {
+        tracing::warn!(pam_service = service, code = ?error.code(), "PAM did not return a canonical account identity");
+        AuthError::Internal
+    })?;
     Ok(Identity { username })
 }
 
@@ -591,7 +604,10 @@ fn pam_error(error: &pam_client::Error) -> AuthError {
         | ErrorCode::MAXTRIES
         | ErrorCode::ACCT_EXPIRED
         | ErrorCode::NEW_AUTHTOK_REQD => AuthError::Unauthorized,
-        _ => AuthError::Internal,
+        _ => {
+            tracing::warn!(code = ?error.code(), "PAM authentication is unavailable; check the policy, modules, and server permissions");
+            AuthError::Internal
+        }
     }
 }
 

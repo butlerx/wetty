@@ -64,22 +64,27 @@ impl IntoResponse for Error {
             Self::Rex(RexError::NotFound) => (
                 StatusCode::NOT_FOUND,
                 "workspace-not-found",
-                "Workspace not found",
+                "This workspace is unavailable. Refresh the session list or select another session.",
             ),
             Self::Rex(RexError::Conflict) => (
                 StatusCode::CONFLICT,
                 "workspace-conflict",
-                "Workspace is in use or cannot perform this action",
+                "The workspace action could not complete. A native client may control the pane; release it and refresh before retrying.",
             ),
-            Self::Rex(RexError::Storage | RexError::Connection) => (
+            Self::Rex(RexError::Storage) => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "workspace-unavailable",
-                "Workspace service unavailable",
+                "workspace-storage-unavailable",
+                "Workspace ownership storage is unavailable. Ask the administrator to check its permissions and the server logs.",
+            ),
+            Self::Rex(RexError::Connection) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workspace-connection-unavailable",
+                "Cannot connect to or verify Rex. Ask the administrator to check the per-user socket mapping, Rex server, and server logs.",
             ),
             Self::Unavailable => (
                 StatusCode::NOT_IMPLEMENTED,
                 "workspace-not-supported",
-                "This terminal backend does not support workspaces",
+                "Session, tab, and pane management requires the Rex backend; this deployment uses PTY or SSH.",
             ),
             Self::Body(StatusCode::PAYLOAD_TOO_LARGE) => (
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -94,7 +99,7 @@ impl IntoResponse for Error {
             Self::Rex(RexError::Invalid) | Self::Body(_) => (
                 StatusCode::BAD_REQUEST,
                 "invalid-workspace-request",
-                "Invalid workspace request",
+                "The workspace request is invalid. Refresh your session selection, use labels of at most 128 characters, and choose a split ratio between 0 and 1.",
             ),
         };
         problem(status, code, detail)
@@ -220,7 +225,10 @@ mod tests {
                     .to_bytes();
                 let problem: Value = serde_json::from_slice(&body).expect("problem JSON");
                 assert_eq!(problem["code"], "workspace-not-found");
-                assert_eq!(problem["detail"], "Workspace not found");
+                assert_eq!(
+                    problem["detail"],
+                    "This workspace is unavailable. Refresh the session list or select another session."
+                );
             }
         }
     }

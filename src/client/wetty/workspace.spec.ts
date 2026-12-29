@@ -50,6 +50,7 @@ describe('Rex workspace', () => {
   let activations: Map<string, boolean>;
   let fits: Map<string, number>;
   let reconnects: Map<string, number>;
+  let workspaceError: Response | undefined;
   let clock: sinon.SinonFakeTimers;
 
   beforeEach(async () => {
@@ -64,6 +65,7 @@ describe('Rex workspace', () => {
     activations = new Map();
     fits = new Map();
     reconnects = new Map();
+    workspaceError = undefined;
     const fetcher: typeof fetch = (input, init) => {
       if (typeof input !== 'string') throw new Error('Expected relative URL');
       requests.push({ path: input, init });
@@ -74,6 +76,7 @@ describe('Rex workspace', () => {
         return Promise.resolve(reply({ sessions: [{ session_id: current.session_id, label: current.label }] }));
       }
       if (init?.method === 'POST') {
+        if (workspaceError !== undefined) return Promise.resolve(workspaceError.clone());
         const action = JSON.parse(body(init)) as {
           type: string;
           window_id?: string;
@@ -150,6 +153,22 @@ describe('Rex workspace', () => {
     expect(activations.get('b1')).to.equal(true);
     expect(activations.get('b2')).to.equal(false);
     expect(fits.get('b2')).to.equal(undefined);
+  });
+
+  it('shows actionable workspace problem details as text without changing the current panes', async () => {
+    const first = root.querySelector('[data-block-id="b1"]');
+    const detail = 'A native client controls this pane. Release it and refresh. <script>not markup</script>';
+    workspaceError = new Response(JSON.stringify({ status: 409, code: 'workspace-conflict', detail }), {
+      status: 409,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const create = Array.from(root.querySelectorAll('button')).find((node) => node.textContent === 'New tab');
+    create?.click();
+    await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).to.equal(detail);
+    expect(root.querySelector('script')).to.equal(null);
+    expect(root.querySelector('[data-block-id="b1"]')).to.equal(first);
+    expect(creations.get('b1')).to.equal(1);
   });
 
   it('refresh requests reattachment even when the layout revision is unchanged', async () => {

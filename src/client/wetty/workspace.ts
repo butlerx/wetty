@@ -1,4 +1,5 @@
 import { AuthenticationRequired, type VisitAuth } from './auth';
+import { responseError } from './errors';
 
 export interface RexBlock {
   block_id: string;
@@ -184,12 +185,18 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
 
   function report(error: unknown): void {
     if (isDisposed() || error instanceof AuthenticationRequired) return;
-    status.textContent = 'Workspace unavailable. Check your connection and retry.';
+    status.textContent =
+      error instanceof Error ? error.message : 'Workspace unavailable. Check your connection and retry.';
   }
 
   async function json<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await auth.request(path, init);
-    if (!response.ok) throw new Error('Workspace request failed');
+    if (!response.ok) {
+      throw await responseError(
+        response,
+        'Cannot load or update the workspace. Refresh and try again; if this continues, ask the administrator to check Rex and the server logs.',
+      );
+    }
     return (await response.json()) as T;
   }
 
@@ -319,7 +326,9 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     updateActions();
     try {
       const response = await auth.request(sessionPath(id), { method: 'DELETE' });
-      if (response.status !== 204) throw new Error('Delete failed');
+      if (response.status !== 204) {
+        throw await responseError(response, 'Cannot delete the session. Refresh and try again.');
+      }
       if (isDisposed()) return;
       choose(undefined);
       await updateList();
