@@ -30,6 +30,15 @@ describe('CLI origin configuration', () => {
     expect(result.stdout).not.to.include('Server started');
   });
 
+  for (const port of ['abc', '-1', '3000.5', '65536']) {
+    it(`refuses --port ${port} rather than choosing another port`, () => {
+      const result = runCli(['--host', '127.0.0.1', `--port=${port}`, '--allowed-origin', 'http://localhost:3000']);
+      expect(result.error).to.equal(undefined);
+      expect(result.status).to.equal(1);
+      expect(result.stdout).to.include('is not a port number: use 0 to 65535');
+    });
+  }
+
   it('prints help without requiring an origin', () => {
     const result = runCli(['--help']);
     expect(result.error).to.equal(undefined);

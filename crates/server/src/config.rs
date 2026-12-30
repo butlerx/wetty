@@ -36,7 +36,7 @@ pub enum ConfigError {
     )]
     TlsOnUnixSocket,
     #[error("{0} is not a port number: use 0 to 65535")]
-    InvalidPort(u32),
+    InvalidPort(f64),
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
     #[error("{0}")]
@@ -57,4 +57,39 @@ pub struct CommandConfig {
     pub command: String,
     /// Use SSH even when running as root against localhost.
     pub force_ssh: bool,
+}
+
+/// The port to listen on, from a JavaScript number; 0 picks a free one.
+///
+/// # Errors
+/// [`ConfigError::InvalidPort`] for anything but a whole number from 0 to
+/// 65535, such as the NaN that Node.js makes of `--port abc`.
+pub fn listen_port(port: f64) -> Result<u16, ConfigError> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked to be a whole number that fits"
+    )]
+    (port.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&port))
+        .then_some(port as u16)
+        .ok_or(ConfigError::InvalidPort(port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_whole_numbers_that_fit_are_ports() {
+        for (number, port) in [(0.0, 0), (3000.0, 3000), (65535.0, 65535)] {
+            assert_eq!(listen_port(number).expect("a port"), port);
+        }
+        for number in [f64::NAN, f64::INFINITY, -1.0, 3000.5, 65536.0] {
+            let error = listen_port(number).expect_err("not a port").to_string();
+            assert_eq!(
+                error,
+                format!("{number} is not a port number: use 0 to 65535")
+            );
+        }
+    }
 }

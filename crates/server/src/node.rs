@@ -18,7 +18,7 @@ use crate::config::server::MissingOrigin;
 use crate::config::{
     AssetMode, AuthConfig, AuthMode, Backend, BasePath, CommandConfig, ConfigError, Framing,
     Listen, OriginPolicy, ProxyPeers, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig,
-    Transport,
+    Transport, listen_port,
 };
 use crate::error::{Error as ServerError, describe};
 use crate::shutdown::Trigger;
@@ -68,7 +68,8 @@ pub struct RexOptions {
 #[napi(object)]
 pub struct ServerOptions {
     pub base: String,
-    pub port: u32,
+    /// Any number, so that NaN is refused rather than read as port 0.
+    pub port: f64,
     pub host: String,
     /// A Unix socket path to listen on instead of `host:port`.
     pub socket: Option<String>,
@@ -190,7 +191,6 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         development,
         ..
     } = options;
-    let port = |port: u32| u16::try_from(port).map_err(|_| ConfigError::InvalidPort(port));
     let (backend, rex, auth) = backend_options(&server)?;
     let missing = if server.allow_missing_origin {
         MissingOrigin::Allow
@@ -201,7 +201,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         Some(socket) => Listen::Unix(PathBuf::from(socket)),
         None => Listen::Tcp {
             host: server.host,
-            port: port(server.port)?,
+            port: listen_port(server.port)?,
         },
     };
     let origins = match (&listen, server.allowed_origins.is_empty()) {
@@ -270,7 +270,7 @@ fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
         user: Some(ssh.user).filter(|user| !user.is_empty()),
         host: ssh.host,
         auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
-        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(port))?,
+        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)))?,
         known_hosts: ssh.known_hosts,
         allow_remote_hosts: ssh.allow_remote_hosts,
         allow_remote_command: ssh.allow_remote_command,
