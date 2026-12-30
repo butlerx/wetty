@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use super::{Client, Incoming};
 use crate::models::{ClientEvent, Dimensions, SessionEnd};
 use crate::services::backends::{Prompter, Terminal};
+use crate::services::commands::escape_username;
 
 /// The longest username accepted, in characters.
 const MAX_USERNAME: usize = 256;
@@ -16,12 +17,34 @@ const MAX_EARLY_INPUT: usize = 4096;
 const PROMPT: &str = "Enter your username: ";
 const CTRL_C: &[u8] = b"\x03";
 
+/// The username already `named`, or else the one the visitor types. An empty
+/// one is asked for again, unless `optional`: the page's host then decides.
+///
+/// # Errors
+/// As for [`ask`].
+pub async fn settle<C: Client>(
+    client: &C,
+    inbox: &mut mpsc::Receiver<Incoming>,
+    named: Option<String>,
+    optional: bool,
+) -> Result<String, SessionEnd> {
+    if let Some(user) = named.filter(|user| optional || !user.is_empty()) {
+        return Ok(user);
+    }
+    loop {
+        let user = escape_username(&ask(client, inbox).await?);
+        if optional || !user.is_empty() {
+            return Ok(user);
+        }
+    }
+}
+
 /// Prompts for a username, echoing what is typed, until Enter.
 ///
 /// # Errors
 /// The [`SessionEnd`] if the browser leaves, presses Ctrl-C or Ctrl-D, or
 /// types more than [`MAX_USERNAME`] characters.
-pub async fn ask<C: Client>(
+async fn ask<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,
 ) -> Result<String, SessionEnd> {
@@ -208,6 +231,14 @@ mod tests {
     }
 
     async fn type_keys(keys: &[&str]) -> (Result<String, SessionEnd>, String) {
+        settle_with(None, false, keys).await
+    }
+
+    async fn settle_with(
+        named: Option<&str>,
+        optional: bool,
+        keys: &[&str],
+    ) -> (Result<String, SessionEnd>, String) {
         let (tx, mut rx) = mpsc::channel(16);
         for key in keys {
             tx.send(Incoming::Event(ClientEvent::Input(key.as_bytes().to_vec())))
@@ -216,7 +247,7 @@ mod tests {
         }
         drop(tx);
         let screen = Screen::default();
-        let result = ask(&screen, &mut rx).await;
+        let result = settle(&screen, &mut rx, named.map(str::to_owned), optional).await;
         (result, screen.0.into_inner().expect("screen lock"))
     }
 
@@ -225,6 +256,29 @@ mod tests {
         let (result, screen) = type_keys(&["a", "l", "ice", "\r"]).await;
         assert_eq!(result, Ok("alice".into()));
         assert_eq!(screen, "Enter your username: alice\r\n");
+    }
+
+    #[tokio::test]
+    async fn an_empty_name_is_asked_for_again() {
+        // The second has no character an account name may contain.
+        let (result, screen) = type_keys(&["\r", "!!\r", "alice\r"]).await;
+        assert_eq!(result, Ok("alice".into()));
+        assert_eq!(
+            screen,
+            "Enter your username: \r\nEnter your username: !!\r\nEnter your username: alice\r\n"
+        );
+        let (result, screen) = settle_with(Some(""), false, &["bob\r"]).await;
+        assert_eq!(result, Ok("bob".into()));
+        assert_eq!(screen, "Enter your username: bob\r\n");
+    }
+
+    #[tokio::test]
+    async fn a_usable_name_is_not_asked_for_and_the_pages_host_needs_none() {
+        let (result, screen) = settle_with(Some("alice"), false, &[]).await;
+        assert_eq!((result, screen.as_str()), (Ok("alice".into()), ""));
+        let (result, screen) = settle_with(None, true, &["\r"]).await;
+        assert_eq!(result, Ok(String::new()));
+        assert_eq!(screen, "Enter your username: \r\n");
     }
 
     #[tokio::test]

@@ -146,24 +146,31 @@ impl SessionService {
                         return SessionEnd::SpawnFailure;
                     }
                 };
+                // As on a command line, a typed name loses characters no account
+                // has. A verified one is used exactly or not at all.
+                let verified = connection.verified_username().is_some();
                 let user = match user {
-                    Some(user) => user,
-                    None => match login_prompt::ask(client, inbox).await {
-                        Ok(user) => user,
-                        Err(end) => return end,
-                    },
+                    Some(user) if verified => user,
+                    user => {
+                        let named = user.map(|user| commands::escape_username(&user));
+                        match login_prompt::settle(
+                            client,
+                            inbox,
+                            named,
+                            commands.page_names_host(connection),
+                        )
+                        .await
+                        {
+                            Ok(user) => user,
+                            Err(end) => return end,
+                        }
+                    }
                 };
                 // The username is settled: the browser clears its line and sends
                 // its size before anything else is shown.
                 if client.login().is_err() {
                     return SessionEnd::SocketDisconnect;
                 }
-                // As on a command line, a typed name loses characters no account
-                // has. A verified one is used exactly or not at all.
-                let user = match connection.verified_username() {
-                    Some(_) => user,
-                    None => commands::escape_username(&user),
-                };
                 let mut visitor = Visitor::new(client, inbox);
                 let result = backends::ssh::spawn(commands, connection, &user, &mut visitor).await;
                 early = visitor.into_early();

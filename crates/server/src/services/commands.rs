@@ -48,6 +48,17 @@ impl CommandConfig {
             BackendKind::Ssh
         }
     }
+
+    /// Whether the page picked the SSH host with `?host=`, which also settles
+    /// the user: a typed name is then not used.
+    pub(crate) fn page_names_host(&self, connection: &Connection) -> bool {
+        url_overrides(
+            connection.referer.as_deref(),
+            self.ssh.allow_remote_hosts,
+            false,
+        )
+        .contains_key("host")
+    }
 }
 
 fn is_localhost(host: &str) -> bool {
