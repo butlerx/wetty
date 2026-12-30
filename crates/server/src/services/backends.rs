@@ -2,10 +2,39 @@
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::models::Dimensions;
+use crate::models::{Dimensions, SessionEnd};
 use crate::services::terminals::{self, EnvSplit, InputDropped, SpawnError};
 
 pub mod ssh;
+
+/// Talks to the visitor while a terminal is being opened.
+pub trait Prompter: Send {
+    /// Shows text as it is.
+    ///
+    /// # Errors
+    /// The [`SessionEnd`] if the visitor has left.
+    fn show(&mut self, text: &str) -> Result<(), SessionEnd>;
+
+    /// Shows `prompt` and returns the line typed after it, showing what is
+    /// typed only if `echo` is set. Anything typed earlier is discarded.
+    ///
+    /// # Errors
+    /// The [`SessionEnd`] if the visitor leaves or gives up.
+    fn ask(
+        &mut self,
+        prompt: &str,
+        echo: bool,
+    ) -> impl Future<Output = Result<String, SessionEnd>> + Send;
+
+    /// Waits for `work`, dropping it if the visitor leaves or gives up first.
+    ///
+    /// # Errors
+    /// The [`SessionEnd`] if they do.
+    fn attend<T: Send>(
+        &mut self,
+        work: impl Future<Output = T> + Send,
+    ) -> impl Future<Output = Result<T, SessionEnd>> + Send;
+}
 
 /// A terminal and its output/exit streams, regardless of backend.
 pub struct Spawned {
@@ -163,10 +192,9 @@ impl RemoteIo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
-    #[error(
-        "SSH authentication failed. Check the remote username and password, or the configured private key and SSH agent."
-    )]
-    Authentication,
+    /// The visitor left, or gave up at a prompt.
+    #[error("the login was abandoned")]
+    Abandoned(SessionEnd),
     #[error("{0}")]
     Ssh(#[from] ssh::SshBackendError),
     #[error("{0}")]
@@ -177,6 +205,12 @@ pub enum BackendError {
     RexSetup(#[from] crate::services::rex::RexSetupError),
     #[error("Select an authenticated Rex session and terminal block before opening a terminal.")]
     RexSelection,
+}
+
+impl From<SessionEnd> for BackendError {
+    fn from(end: SessionEnd) -> Self {
+        Self::Abandoned(end)
+    }
 }
 
 #[cfg(test)]

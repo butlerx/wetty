@@ -3,7 +3,6 @@
     host: 'localhost',
     auth: 'password',
     port: 22,
-    knownHosts: '~/.ssh/known_hosts',
     allowRemoteHosts: false,
     allowRemoteCommand: false,
   },

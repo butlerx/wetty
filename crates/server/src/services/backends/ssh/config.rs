@@ -5,10 +5,10 @@ use std::path::{Component, Path, PathBuf};
 
 use ssh2_config::{HostParams, MatchCriterion, ParseRule, SshConfig, StrictHostKeyChecking};
 
-use super::{BackendError, SshBackendError, configured_path, methods};
+use super::{BackendError, HostKeyPolicy, SshBackendError, configured_path, methods};
 use crate::{config::CommandConfig, services::commands};
 
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INCLUDE_DEPTH: usize = 16;
 const MAX_INCLUDE_FILES: usize = 128;
@@ -27,6 +27,7 @@ pub(super) struct Resolved {
     pub user: Option<String>,
     pub auth: String,
     pub known_hosts: Vec<PathBuf>,
+    pub policy: HostKeyPolicy,
     pub identities: Vec<PathBuf>,
     pub explicit_key: bool,
     pub agent: Agent,
@@ -96,24 +97,14 @@ pub(super) fn resolve_for_user(
             .unwrap_or_else(|| "publickey,password".to_owned())
     };
     methods(&auth)?;
-    let known_hosts = if !has_file || config.ssh.config_overrides.known_hosts {
-        vec![config.ssh.known_hosts.clone()]
-    } else {
-        matched
-            .and_then(|params| params.user_known_hosts_file.clone())
-            .unwrap_or_else(|| vec!["~/.ssh/known_hosts".to_owned()])
-    };
-    let known_hosts = known_hosts
-        .iter()
-        .map(|value| {
-            let value =
-                expand_tokens(value, &alias, &effective_host, port, user.as_deref(), false)?;
-            safe_known_hosts(&value)
-        })
-        .collect::<Result<Vec<_>, BackendError>>()?;
-    if known_hosts.is_empty() {
-        return Err(SshBackendError::EmptyPath.into());
-    }
+    let (known_hosts, policy) = host_key_options(
+        config,
+        matched,
+        &alias,
+        &effective_host,
+        port,
+        user.as_deref(),
+    )?;
     let (identities, agent) = identity_options(
         config,
         matched,
@@ -128,6 +119,7 @@ pub(super) fn resolve_for_user(
         user,
         auth,
         known_hosts,
+        policy,
         identities,
         explicit_key: config.ssh.key.is_some(),
         agent,
@@ -287,17 +279,66 @@ pub(super) fn check_user(host: &str, user: &str) -> Result<(), BackendError> {
     Ok(())
 }
 
-fn safe_known_hosts(value: &str) -> Result<PathBuf, BackendError> {
-    let path = configured_path(value)?;
-    if value.eq_ignore_ascii_case("none")
-        || path == Path::new("/dev/null")
-        || path
-            .canonicalize()
-            .is_ok_and(|path| path == Path::new("/dev/null"))
-    {
-        return Err(SshBackendError::UnsafeKnownHosts { path }.into());
+/// Where host keys are recorded, and what to do about one that isn't there.
+///
+/// `ssh.knownHosts` wins over the config file. Naming a file means the operator
+/// filled it in, so other hosts are refused; `/dev/null` turns checking off.
+/// When nothing says otherwise, a host's first key is remembered.
+fn host_key_options(
+    config: &CommandConfig,
+    matched: Option<&HostParams>,
+    alias: &str,
+    effective_host: &str,
+    port: u16,
+    user: Option<&str>,
+) -> Result<(Vec<PathBuf>, HostKeyPolicy), BackendError> {
+    let (files, checking) = if config.ssh.config_overrides.known_hosts {
+        let files = vec![config.ssh.known_hosts.clone()];
+        let checking = if discards_keys(&config.ssh.known_hosts)? {
+            StrictHostKeyChecking::No
+        } else {
+            StrictHostKeyChecking::Yes
+        };
+        (files, Some(checking))
+    } else {
+        (
+            matched
+                .and_then(|params| params.user_known_hosts_file.clone())
+                .unwrap_or_else(|| vec![config.ssh.known_hosts.clone()]),
+            matched.and_then(|params| params.strict_host_key_checking),
+        )
+    };
+    let policy = match checking {
+        None | Some(StrictHostKeyChecking::AcceptNew) => HostKeyPolicy::AcceptNew,
+        Some(StrictHostKeyChecking::No) => return Ok((Vec::new(), HostKeyPolicy::Off)),
+        // `yes`, and `ask`: that would put the question to whoever opened the
+        // page, who has no way to check the answer.
+        Some(_) => HostKeyPolicy::Strict,
+    };
+    let mut kept = Vec::with_capacity(files.len());
+    for value in &files {
+        let value = expand_tokens(value, alias, effective_host, port, user, false)?;
+        if !discards_keys(&value)? {
+            kept.push(configured_path(&value)?);
+        }
     }
-    Ok(path)
+    match (kept.is_empty(), policy) {
+        (false, _) => Ok((kept, policy)),
+        (true, HostKeyPolicy::Strict) => Err(SshBackendError::UnsafeKnownHosts {
+            path: files.first().map(PathBuf::from).unwrap_or_default(),
+        }
+        .into()),
+        (true, _) => Ok((kept, HostKeyPolicy::Off)),
+    }
+}
+
+/// Whether a `known_hosts` setting names nowhere to keep keys.
+fn discards_keys(value: &str) -> Result<bool, BackendError> {
+    let null = Path::new("/dev/null");
+    let path = configured_path(value)?;
+    Ok(value.eq_ignore_ascii_case("none")
+        || path == null
+        || path.canonicalize().is_ok_and(|path| path == null))
 }
 
 fn expand_tokens(
@@ -415,7 +456,7 @@ pub(super) fn read_file(path: &Path, kind: &'static str) -> Result<String, SshBa
 
 fn parse(contents: &str, path: &Path) -> Result<SshConfig, BackendError> {
     let mut parser = SshConfig::default();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+    if let Some(home) = std::env::home_dir() {
         parser = parser.home_dir(home);
     }
     parser
@@ -471,18 +512,6 @@ fn unsupported(path: &Path, directive: &str) -> BackendError {
 }
 
 fn check_params(path: &Path, params: &HostParams) -> Result<(), BackendError> {
-    if let Some(policy) = params.strict_host_key_checking
-        && !matches!(
-            policy,
-            StrictHostKeyChecking::Yes | StrictHostKeyChecking::Ask
-        )
-    {
-        return Err(SshBackendError::UnsupportedConfigPolicy {
-            directive: "StrictHostKeyChecking".into(),
-            value: policy.to_string(),
-        }
-        .into());
-    }
     // Clearing ONLY implemented fields and comparing with a pristine instance
     // also catches future typed fields added by the vendor crate.
     let mut remainder = params.clone();
@@ -1100,30 +1129,48 @@ mod tests {
     }
 
     #[test]
-    fn strict_host_key_policy_never_accepts_bypass_settings() {
+    fn the_config_file_chooses_how_strictly_host_keys_are_checked() {
         let fixture = Fixture::new();
-        for policy in ["no", "off", "accept-new"] {
-            let config = fixture.config(&format!("StrictHostKeyChecking {policy}\n"));
-            assert!(
-                matches!(
-                    resolve(&config, &commands::Connection::default()),
-                    Err(BackendError::Ssh(
-                        SshBackendError::UnsupportedConfigPolicy { .. }
-                    ))
-                ),
-                "{policy}"
+        for (settings, policy) in [
+            ("", HostKeyPolicy::AcceptNew),
+            (
+                "StrictHostKeyChecking accept-new\n",
+                HostKeyPolicy::AcceptNew,
+            ),
+            ("StrictHostKeyChecking yes\n", HostKeyPolicy::Strict),
+            ("StrictHostKeyChecking ask\n", HostKeyPolicy::Strict),
+            ("StrictHostKeyChecking no\n", HostKeyPolicy::Off),
+            ("StrictHostKeyChecking off\n", HostKeyPolicy::Off),
+            ("UserKnownHostsFile /dev/null\n", HostKeyPolicy::Off),
+            ("UserKnownHostsFile none\n", HostKeyPolicy::Off),
+        ] {
+            assert_eq!(
+                resolved(&fixture.config(settings)).policy,
+                policy,
+                "{settings}"
             );
         }
-        for policy in ["yes", "ask"] {
-            resolved(&fixture.config(&format!("StrictHostKeyChecking {policy}\n")));
-        }
         for path in ["none", "/dev/null"] {
-            let config = fixture.config(&format!("UserKnownHostsFile {path}\n"));
+            let config = fixture.config(&format!(
+                "StrictHostKeyChecking yes\nUserKnownHostsFile {path}\n"
+            ));
             assert!(matches!(
                 resolve(&config, &commands::Connection::default()),
                 Err(BackendError::Ssh(SshBackendError::UnsafeKnownHosts { .. }))
             ));
         }
+    }
+
+    #[test]
+    fn known_hosts_set_in_wetty_wins_over_the_config_file() {
+        let fixture = Fixture::new();
+        let mut config = fixture.config("StrictHostKeyChecking no\n");
+        config.ssh.config_overrides.known_hosts = true;
+        assert_eq!(resolved(&config).policy, HostKeyPolicy::Strict);
+        let mut config = fixture.config("StrictHostKeyChecking yes\n");
+        config.ssh.config_overrides.known_hosts = true;
+        config.ssh.known_hosts = "/dev/null".into();
+        assert_eq!(resolved(&config).policy, HostKeyPolicy::Off);
     }
 
     #[test]

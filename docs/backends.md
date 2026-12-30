@@ -94,11 +94,24 @@ visitor connects as `ssh.user`, then the configuration's `User`, or as the usern
 unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming another user is refused. Without
 server-held credentials `/ssh/<user>` still selects the user, because the SSH server asks for that user's password.
 
-Supported methods are `password` and `publickey`, including configured keys and Unix SSH agents. The legacy
-`ssh.auth: "none"` means no preference restriction among supported methods, not anonymous SSH login.
+Supported methods are `password`, `publickey` (configured keys and Unix SSH agents) and `keyboard-interactive`, which
+servers use for one-time codes and expired passwords. `ssh.auth: "none"` puts no restriction on them. Prompts follow the
+OpenSSH client: up to three attempts at a password on one connection, a passphrase for an encrypted key once the server
+wants that key, and the server's own questions and banner. `ssh.pass` answers a password prompt once, and a server that
+refuses it ends the login.
 
-Configure a known-hosts file containing independently verified host keys. The default is the service account's
-`~/.ssh/known_hosts`. Unknown, changed, revoked, and bypassed (`/dev/null`) host keys are rejected.
+### Host keys
+
+| `ssh.knownHosts`    | What happens                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| unset (the default) | A host's first key is saved to `~/.ssh/known_hosts`; a different one later is refused |
+| a file              | Only hosts already in the file are accepted, and nothing is added to it               |
+| `/dev/null`         | Host keys are not checked, and WeTTY warns about it when it starts                    |
+
+If the default file can't be written, WeTTY connects anyway and warns, but it can't notice a changed key. In a
+container, keep the service account's `~/.ssh` on a volume so recorded keys survive a new container. When a server was
+reinstalled, remove its old entry with `ssh-keygen -R <host>`, or `ssh-keygen -R '[<host>]:<port>'` when the port
+isn't 22. A key marked `@revoked` is always refused.
 
 Select an OpenSSH configuration file with `--ssh-config` or `ssh.config`. Supported settings include `Host` patterns and
 negation, `HostName`, `User`, `Port`, ordered `IdentityFile` entries, `UserKnownHostsFile`, `PreferredAuthentications`,
@@ -110,13 +123,14 @@ Unspecified fields use matched file values, then backend defaults. A configured 
 interactive username prompt. An already-selected account is not replaced by a file default.
 
 Configuration commands are never executed. Unsupported proxy, forwarding, canonicalization, command, and Match criteria
-are rejected, including directives hidden by `IgnoreUnknown`; full OpenSSH compatibility is not implied. Host
-verification bypasses such as `StrictHostKeyChecking no` remain rejected. Use config files and include trees controlled
-by trusted operators, especially when WeTTY is privileged.
+are rejected, including directives hidden by `IgnoreUnknown`; full OpenSSH compatibility is not implied. When
+`ssh.knownHosts` is unset, `StrictHostKeyChecking` and `UserKnownHostsFile` choose how host keys are checked; `ask` is
+treated as `yes`, because the visitor has no way to check a key. Use config files and include trees controlled by
+trusted operators, especially when WeTTY is privileged.
 
-Keyboard-interactive authentication and host certificates are not supported. Encrypted/private or public-only identities
-can use matching keys in a provisioned SSH agent; `IdentitiesOnly` excludes unrelated agent identities. The backend does
-not mutate the process-wide agent environment when using `IdentityAgent`.
+Host certificates are not supported. Encrypted/private or public-only identities can use matching keys in a provisioned
+SSH agent; `IdentitiesOnly` excludes unrelated agent identities. The backend does not mutate the process-wide agent
+environment when using `IdentityAgent`.
 
 ## Rex
 

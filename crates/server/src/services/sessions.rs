@@ -19,6 +19,7 @@ use crate::services::commands::{self, Connection};
 use crate::services::rex::RexService;
 use crate::services::terminals::EnvSplit;
 use flow_control::FlowControl;
+use login_prompt::{Early, Visitor};
 use output_buffer::OutputBuffer;
 
 /// How long to keep reading a process's last output after it exits.
@@ -126,6 +127,7 @@ impl SessionService {
         inbox: &mut mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let commands = &self.inner.commands;
+        let mut early = Early::default();
         let result = match self.inner.backend {
             BackendKind::Pty => {
                 let args = commands::login_command(&commands.command, connection.remote_address);
@@ -151,18 +153,10 @@ impl SessionService {
                         Err(end) => return end,
                     },
                 };
-                let initial = backends::ssh::spawn(commands, connection, &user, None).await;
-                if matches!(initial, Err(BackendError::Authentication))
-                    && commands.ssh.pass.is_none()
-                {
-                    let password = match login_prompt::ask_password(client, inbox).await {
-                        Ok(password) => password,
-                        Err(end) => return end,
-                    };
-                    backends::ssh::spawn(commands, connection, &user, Some(password)).await
-                } else {
-                    initial
-                }
+                let mut visitor = Visitor::new(client, inbox);
+                let result = backends::ssh::spawn(commands, connection, &user, &mut visitor).await;
+                early = visitor.into_early();
+                result
             }
             BackendKind::Rex => match (
                 &self.inner.rex,
@@ -179,6 +173,10 @@ impl SessionService {
         };
         let spawned = match result {
             Ok(spawned) => spawned,
+            Err(BackendError::Abandoned(end)) => {
+                client.logout();
+                return end;
+            }
             Err(error) => {
                 tracing::warn!(error = %error, backend = ?self.inner.backend, "couldn't start the terminal");
                 let _ = client.data(&format!("\r\n{error}\r\n"));
@@ -190,6 +188,7 @@ impl SessionService {
         if client.login().is_err() {
             return SessionEnd::SocketDisconnect;
         }
+        early.replay(&spawned.terminal);
         relay(client, spawned, inbox).await
     }
 }

@@ -318,7 +318,7 @@ should be removed if you want the json to pass validation.
         "pass": "password", // Password to use when ssh-ing
         "key": "/home/username/.ssh/wetty", // path to an optional client private key, connection will be password-less and insecure!
         "port": 22, // Port to ssh to
-        "knownHosts": "/dev/null", // ssh knownHosts file to use
+        "knownHosts": "/etc/wetty/known_hosts", // only connect to the hosts in this file. Leave it out to remember each host's first key
         "config": "/home/username/.ssh/config", // alternative ssh configuration file
         "allowRemoteHosts": false, // Allow using the host and port params in a url as ssh destination
         "allowRemoteCommand": false // Allow using the command and path params in a url as command and working directory
