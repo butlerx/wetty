@@ -461,9 +461,8 @@ async fn answer<P: Prompter, T: Send, E: Into<BackendError> + Send>(
     let result = prompter
         .attend(timeout(ANSWER_TIMEOUT, request))
         .await?
-        .map_err(|source| SshBackendError::Timeout {
+        .map_err(|_| SshBackendError::Timeout {
             stage: SshTimeoutStage::Auth,
-            source,
         })?
         .map_err(|error| super::closed(error.into()));
     notices.show(prompter)?;

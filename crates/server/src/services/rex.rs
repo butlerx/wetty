@@ -22,10 +22,12 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::config::backend::RexConfig;
+use crate::error::describe;
 use crate::services::backends::{BackendError, RemoteInput, RemoteIo, Spawned};
 use crate::services::terminals::Utf8Decoder;
 use accounts::Account;
 use ownership::Ownership;
+pub use ownership::StorageError;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_CHUNK: usize = 8192;
@@ -71,6 +73,44 @@ impl From<rex::Error> for RexError {
             _ => Self::Connection,
         }
     }
+}
+
+/// Why an account's Rex server can't be used. For the log only.
+#[derive(Debug, thiserror::Error)]
+enum ConnectError {
+    #[error("it didn't answer within {} seconds", RPC_TIMEOUT.as_secs())]
+    Timeout,
+    #[error(transparent)]
+    Rex(#[from] rex::Error),
+    #[error("it runs as {0:?}: check server.rex.userSockets")]
+    OtherAccount(Option<String>),
+}
+
+impl ConnectError {
+    /// Logs the details, and gives the browser what it may see.
+    fn report(self, account: &str) -> RexError {
+        tracing::warn!(
+            account,
+            error = describe(&self),
+            "couldn't connect to the account's Rex server"
+        );
+        match self {
+            Self::Rex(error) => error.into(),
+            Self::Timeout | Self::OtherAccount(_) => RexError::Connection,
+        }
+    }
+}
+
+/// Waits for one step of connecting to `account`'s Rex server.
+async fn connecting<T>(
+    account: &str,
+    step: impl Future<Output = Result<T, rex::Error>>,
+) -> Result<T, RexError> {
+    tokio::time::timeout(RPC_TIMEOUT, step)
+        .await
+        .map_err(|_| ConnectError::Timeout)
+        .and_then(|result| result.map_err(ConnectError::from))
+        .map_err(|error| error.report(account))
 }
 
 /// Detailed startup diagnostics for operators only. Runtime requests use [`RexError`].
@@ -178,18 +218,15 @@ pub enum RexSetupError {
     InvalidOwnershipPath {
         path: PathBuf,
         #[source]
-        source: RexError,
+        source: StorageError,
     },
-    #[error(
-        "Cannot initialize Rex ownership storage {path:?} for {account}. Use a WeTTY-owned directory with mode 0700 and files with mode 0600; check for unsafe ancestors, malformed or mismatched records, and another WeTTY process holding the lock."
-    )]
+    #[error("Cannot use the Rex ownership file for {account}: {source}")]
     OwnershipInitialization {
         account: String,
-        path: PathBuf,
         #[source]
-        source: RexError,
+        source: StorageError,
     },
-    #[error("Rex initialization worker failed. Check the server logs before retrying: {source}")]
+    #[error("Rex setup stopped unexpectedly: {source}")]
     InitializationJoin {
         #[source]
         source: tokio::task::JoinError,
@@ -425,7 +462,6 @@ impl RexService {
                         Ok(service) => Ok((name, service)),
                         Err(source) => Err(RexSetupError::OwnershipInitialization {
                             account: name,
-                            path,
                             source,
                         }),
                     }
@@ -507,7 +543,7 @@ impl RexService {
 impl SingleAccountService {
     // Production calls this only after accounts::configured validates the OS setup.
     // Unit fixtures inject an Account for MockServer but use the same RPC identity checks.
-    fn load(account: Account, path: &Path) -> Result<Self, RexError> {
+    fn load(account: Account, path: &Path) -> Result<Self, StorageError> {
         let ownership = Ownership::load(path, account.socket.clone())?;
         if ownership
             .assignments
@@ -515,7 +551,10 @@ impl SingleAccountService {
             .values()
             .any(|owner| owner != &account.name)
         {
-            return Err(RexError::Storage);
+            return Err(StorageError::OtherAccount {
+                path: path.to_owned(),
+                account: account.name,
+            });
         }
         Ok(Self {
             inner: Arc::new(Inner {
@@ -546,9 +585,10 @@ impl SingleAccountService {
         self.inner.account.check_socket()?;
         // Reconnect returns a NEW Client; validate it before caching or any session RPC.
         let client = if let Some(old) = cached.as_ref() {
-            timed(old.reconnect()).await?
+            connecting(owner, old.reconnect()).await?
         } else {
-            timed(
+            connecting(
+                owner,
                 Client::builder()
                     .name("WeTTY")
                     .kind("app")
@@ -559,12 +599,13 @@ impl SingleAccountService {
         };
         let verified = async {
             self.inner.account.check_socket()?;
-            let identity = timed(client.call(server::Whoami {})).await?;
+            let identity = connecting(owner, client.call(server::Whoami {})).await?;
             if identity.account.as_deref() != Some(owner) {
-                return Err(RexError::Connection);
+                return Err(ConnectError::OtherAccount(identity.account).report(owner));
             }
-            let status = timed(client.call(server::Status {})).await?;
-            store.bind(status.host_id.filter(|id| !id.is_empty()))
+            let status = connecting(owner, client.call(server::Status {})).await?;
+            store.bind(status.host_id.filter(|id| !id.is_empty()))?;
+            Ok(())
         }
         .await;
         if let Err(error) = verified {
@@ -640,7 +681,7 @@ impl SingleAccountService {
                 }))
                 .await;
             }
-            return Err(error);
+            return Err(error.into());
         }
         store.require(owner, &created.session_id)?;
         timed(client.call(session::Attach {

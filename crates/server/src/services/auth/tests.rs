@@ -414,3 +414,47 @@ fn one_user_cannot_fill_the_registry_or_end_anyone_elses_visit() {
         MAX_SESSIONS_PER_USER + 1
     );
 }
+
+#[test]
+fn refused_sign_ins_tell_the_operator_why() {
+    let trusted: IpAddr = Ipv4Addr::new(192, 0, 2, 1).into();
+    let service = AuthService::new(AuthConfig {
+        mode: AuthMode::Proxy,
+        trusted_proxies: vec![trusted],
+        ..AuthConfig::default()
+    });
+    let stranger: IpAddr = Ipv4Addr::new(192, 0, 2, 9).into();
+    let local: IpAddr = Ipv4Addr::LOCALHOST.into();
+    let mut twice = named("alice");
+    twice.append(PROXY_IDENTITY_HEADER, HeaderValue::from_static("root"));
+    for (headers, from, refusal) in [
+        (
+            named("alice"),
+            Some(stranger),
+            LoginRefusal::UntrustedPeer(stranger),
+        ),
+        (
+            named("alice"),
+            Some(local),
+            LoginRefusal::LoopbackPeer(local),
+        ),
+        (named("alice"), None, LoginRefusal::UnknownPeer),
+        (
+            HeaderMap::new(),
+            Some(trusted),
+            LoginRefusal::MissingIdentity,
+        ),
+        (twice, Some(trusted), LoginRefusal::RepeatedIdentity),
+        (named(""), Some(trusted), LoginRefusal::InvalidIdentity),
+    ] {
+        let peer = from.map(|ip| SocketAddr::new(ip, 4000));
+        assert_eq!(
+            service.proxy_identity(&headers, peer).expect_err("refused"),
+            refusal
+        );
+        assert_eq!(
+            service.login(&headers, peer).expect_err("refused"),
+            AuthError::Unauthorized
+        );
+    }
+}

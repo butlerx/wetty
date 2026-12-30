@@ -196,12 +196,9 @@ pub(super) fn resolve(
 ) -> Result<(Files, Resolved), BackendError> {
     let target = target(config, connection)?;
     let port = match &target.port {
-        Some(value) => value
-            .parse()
-            .map_err(|source| SshBackendError::InvalidPort {
-                value: value.clone(),
-                source,
-            })?,
+        Some(value) => value.parse().map_err(|_| SshBackendError::InvalidPort {
+            value: value.clone(),
+        })?,
         None => config.ssh.port,
     };
     let files = Files::load(config.ssh.config.as_deref())?;

@@ -15,7 +15,6 @@ mod testing;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::num::ParseIntError;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -110,9 +109,11 @@ pub enum SshBackendError {
     UnsupportedConfigDirective { directive: &'static str },
     #[error("The SSH configuration refuses this host: {reason}")]
     RefusedByConfig { reason: String },
-    #[error("SSH config policy {directive}={value:?} is not supported")]
+    #[error(
+        "The SSH configuration sets {directive} to {value:?} for this host, which WeTTY doesn't support"
+    )]
     UnsupportedConfigPolicy { directive: String, value: String },
-    #[error("Unsupported SSH config path token {token:?} in {value:?}")]
+    #[error("SSH setting {value:?} uses a % token that WeTTY doesn't support{}", token.map(|token| format!(": %{token}")).unwrap_or_default())]
     UnsupportedConfigPathToken { value: String, token: Option<char> },
     #[error("SSH path {value:?} uses an environment variable that isn't set")]
     MissingVariable { value: String },
@@ -120,33 +121,29 @@ pub enum SshBackendError {
     OtherHome { value: String },
     #[error("ProxyJump passes through too many hosts")]
     TooManyJumps,
-    #[error("SSH config/include tree {path:?} exceeds the bounded file, depth, or byte limit")]
+    #[error("SSH configuration {path:?} includes too many files, too deeply, or too much text")]
     ConfigLimit { path: PathBuf },
-    #[error("SSH {kind} {path:?} exceeds the {limit}-byte limit")]
+    #[error("SSH {kind} file {path:?} is larger than {limit} bytes")]
     FileTooLarge {
         kind: &'static str,
         path: PathBuf,
         limit: u64,
     },
-    #[error("SSH file paths must not be empty")]
+    #[error("An SSH file name is empty: check ssh.key, ssh.config and ssh.knownHosts")]
     EmptyPath,
-    #[error("cannot expand SSH path {path:?} without a home directory")]
+    #[error("Cannot find SSH file {path:?}: WeTTY's account has no home directory")]
     MissingHome { path: PathBuf },
-    #[error("invalid bracketed SSH host {host:?}")]
+    #[error("{host:?} is not an SSH host: only an IPv6 address goes in brackets")]
     InvalidBracketedHost { host: String },
-    #[error("SSH destination {host:?} and username {user:?} must be valid and nonempty")]
+    #[error("{host:?} with the username {user:?} is not a valid SSH destination")]
     InvalidDestination { host: String, user: String },
     #[error(
         "The URL may not choose the SSH user {user:?}: this server signs in to SSH with its own credentials. Open the terminal without a username."
     )]
     UserNotAllowed { user: String },
-    #[error("invalid SSH destination port {value:?}: {source}")]
-    InvalidPort {
-        value: String,
-        #[source]
-        source: ParseIntError,
-    },
-    #[error("SSH destination port must be nonzero")]
+    #[error("{value:?} has no valid SSH port: use a number from 1 to 65535")]
+    InvalidPort { value: String },
+    #[error("The SSH port can't be 0")]
     ZeroPort,
     #[error("The SSH host certificate of {host} was refused: {reason}")]
     HostCertificateInvalid { host: String, reason: &'static str },
@@ -218,7 +215,7 @@ pub enum SshBackendError {
     },
     #[error("Cannot open the remote terminal: {0}")]
     Russh(#[from] russh::Error),
-    #[error("SSH setup worker failed: {0}")]
+    #[error("The SSH connection stopped unexpectedly: {0}")]
     Join(#[from] tokio::task::JoinError),
     #[error("{user}@{host}: Permission denied ({methods}).")]
     PermissionDenied {
@@ -230,16 +227,12 @@ pub enum SshBackendError {
     #[error("Connection closed by remote host")]
     ConnectionClosed,
     #[error("SSH {stage} timed out")]
-    Timeout {
-        stage: SshTimeoutStage,
-        #[source]
-        source: tokio::time::error::Elapsed,
-    },
-    #[error("SSH server rejected {request} request")]
+    Timeout { stage: SshTimeoutStage },
+    #[error("The SSH server rejected the {request} request")]
     RejectedRequest { request: &'static str },
-    #[error("SSH channel closed before accepting {request} request")]
+    #[error("The SSH server closed before accepting the {request} request")]
     ClosedBeforeReply { request: &'static str },
-    #[error("SSH server sent excessive data before accepting {request} request")]
+    #[error("The SSH server sent too much data before accepting the {request} request")]
     ExcessivePendingData { request: &'static str },
 }
 
@@ -435,10 +428,9 @@ pub async fn spawn(
     };
     let setup = timeout(REQUEST_TIMEOUT, setup)
         .await
-        .map_err(|source| {
+        .map_err(|_| {
             BackendError::from(SshBackendError::Timeout {
                 stage: SshTimeoutStage::PtyRequest,
-                source,
             })
         })
         .and_then(std::convert::identity);
@@ -700,27 +692,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_and_worker_errors_preserve_their_typed_sources() {
+    async fn timeouts_name_their_stage_and_worker_errors_keep_their_source() {
         for stage in [SshTimeoutStage::Auth, SshTimeoutStage::PtyRequest] {
-            let source = timeout(Duration::ZERO, std::future::pending::<()>())
-                .await
-                .expect_err("timeout");
-            let error: BackendError = SshBackendError::Timeout { stage, source }.into();
-            assert!(
-                matches!(&error, BackendError::Ssh(SshBackendError::Timeout { stage: actual, .. }) if *actual == stage)
-            );
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("SSH {stage} timed out"))
-            );
-            assert!(
-                error
-                    .source()
-                    .expect("SSH source")
-                    .source()
-                    .expect("timeout source")
-                    .is::<tokio::time::error::Elapsed>()
+            let error = BackendError::from(SshBackendError::Timeout { stage });
+            assert_eq!(
+                crate::error::describe(&error),
+                format!("SSH {stage} timed out")
             );
         }
         let worker = tokio::spawn(std::future::pending::<()>());

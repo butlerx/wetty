@@ -7,7 +7,8 @@ use std::ffi::OsStr;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use super::{RexError, RexSetupError};
+use super::{RexError, RexSetupError, StorageError};
+use crate::error::describe;
 
 #[derive(Debug, Clone)]
 pub(super) struct Account {
@@ -18,15 +19,23 @@ pub(super) struct Account {
 
 impl Account {
     /// A safe suffix also binds a store to the configured numeric account identity.
-    pub fn ownership_path(&self, base: &Path) -> Result<PathBuf, RexError> {
-        let mut name = base.file_name().ok_or(RexError::Storage)?.to_os_string();
+    pub fn ownership_path(&self, base: &Path) -> Result<PathBuf, StorageError> {
+        let mut name = base
+            .file_name()
+            .ok_or_else(|| StorageError::InvalidPath {
+                path: base.to_owned(),
+            })?
+            .to_os_string();
         name.push(format!(".{}.{}", self.uid, self.name));
         Ok(base.with_file_name(name))
     }
 
-    /// Runtime errors stay generic; startup diagnostics below are operator-facing.
+    /// Runtime errors stay generic; the log has the details.
     pub fn check_socket(&self) -> Result<(), RexError> {
-        self.check_configuration().map_err(|_| RexError::Storage)
+        self.check_configuration().map_err(|error| {
+            tracing::error!(error = describe(&error), "refused to use a Rex socket");
+            RexError::Storage
+        })
     }
 
     #[cfg(unix)]

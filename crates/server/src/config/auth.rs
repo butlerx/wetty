@@ -1,6 +1,6 @@
 //! Whether `WeTTY` itself identifies visitors, before the terminal's own login.
 
-use std::net::{AddrParseError, IpAddr};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,18 +32,16 @@ pub enum ProxyPeers {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthConfigError {
-    #[error("server.auth.mode must be proxy or disabled; unsupported mode: {0:?}")]
+    #[error("{0:?} is not a sign-in mode: set server.auth.mode to proxy or disabled")]
     InvalidMode(String),
-    #[error("server.auth.sessionTimeout must be an integer between 1 and 86400 seconds")]
+    #[error("server.auth.sessionTimeout must be a whole number of seconds from 1 to 86400")]
     InvalidSessionTimeout,
-    #[error("server.auth.trustedProxies contains an invalid peer IP address: {value:?}")]
-    InvalidProxyAddress {
-        value: String,
-        #[source]
-        source: AddrParseError,
-    },
     #[error(
-        "Proxy authentication requires explicitly configured peer IPs in server.auth.trustedProxies"
+        "server.auth.trustedProxies: {0:?} is not an IP address. List each proxy's own address; ranges and host names aren't supported"
+    )]
+    InvalidProxyAddress(String),
+    #[error(
+        "Proxy sign-in needs to know which proxy to trust: list its IP address in server.auth.trustedProxies, or listen on a Unix socket (server.socket) that only the proxy can open"
     )]
     MissingTrustedProxies,
     #[error(

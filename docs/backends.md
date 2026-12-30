@@ -214,7 +214,7 @@ boundary. Do not put a network URL in `userSockets` or assume that mounting a ho
 ## Troubleshooting
 
 - **No trusted identity was provided:** open WeTTY through the proxy, and check that it sends exactly one `Remote-User`
-  header and is a trusted peer.
+  header and is a trusted peer. The server log gives the exact `reason` beside `refused a sign-in`.
 - **Sign-in is unavailable:** check the server logs.
 - **Rex setup failure:** correct the account/socket mapping and start the account's Rex server. Startup diagnostics
   identify the failed validation.

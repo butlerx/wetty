@@ -20,7 +20,7 @@ use crate::config::{
     Listen, OriginPolicy, ProxyPeers, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig,
     Transport,
 };
-use crate::error::Error as ServerError;
+use crate::error::{Error as ServerError, describe};
 use crate::shutdown::Trigger;
 use crate::telemetry::{self, LogFormat, LogLevel};
 use crate::{StartConfig, start as start_server};
@@ -190,8 +190,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         development,
         ..
     } = options;
-    let port =
-        |port: u32| u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)));
+    let port = |port: u32| u16::try_from(port).map_err(|_| ConfigError::InvalidPort(port));
     let (backend, rex, auth) = backend_options(&server)?;
     let missing = if server.allow_missing_origin {
         MissingOrigin::Allow
@@ -271,7 +270,7 @@ fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
         user: Some(ssh.user).filter(|user| !user.is_empty()),
         host: ssh.host,
         auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
-        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)))?,
+        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(port))?,
         known_hosts: ssh.known_hosts,
         allow_remote_hosts: ssh.allow_remote_hosts,
         allow_remote_command: ssh.allow_remote_command,
@@ -327,11 +326,8 @@ fn backend_options(
         .unwrap_or_default()
         .iter()
         .map(|peer| {
-            peer.parse::<IpAddr>().map_err(|source| {
-                ConfigError::Authentication(AuthConfigError::InvalidProxyAddress {
-                    value: peer.clone(),
-                    source,
-                })
+            peer.parse::<IpAddr>().map_err(|_| {
+                ConfigError::Authentication(AuthConfigError::InvalidProxyAddress(peer.clone()))
             })
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -367,9 +363,5 @@ fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Dur
 
 /// The error and its causes, as one message for JavaScript.
 fn napi_error(error: &(dyn std::error::Error + 'static)) -> Error {
-    let message = std::iter::successors(Some(error), |error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ");
-    Error::from_reason(message)
+    Error::from_reason(describe(error))
 }

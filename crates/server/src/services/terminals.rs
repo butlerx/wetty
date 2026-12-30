@@ -41,9 +41,9 @@ pub enum SpawnError {
     #[error("couldn't open a pseudo-terminal")]
     // portable-pty returns anyhow::Error; retain that concrete vendor type at our boundary.
     OpenPty(#[source] anyhow::Error),
-    #[error("couldn't start the command")]
+    #[error("couldn't start the command with /usr/bin/env")]
     Command(#[source] anyhow::Error),
-    #[error("the spawn task failed")]
+    #[error("starting the command stopped unexpectedly")]
     Join(#[from] tokio::task::JoinError),
 }
 

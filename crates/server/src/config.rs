@@ -35,8 +35,8 @@ pub enum ConfigError {
         "SSL is not supported when listening on a Unix socket: use a TCP port, or terminate TLS in a proxy"
     )]
     TlsOnUnixSocket,
-    #[error("{0:?} is not a port number")]
-    InvalidPort(f64),
+    #[error("{0} is not a port number: use 0 to 65535")]
+    InvalidPort(u32),
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
     #[error("{0}")]

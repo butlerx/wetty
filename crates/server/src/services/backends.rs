@@ -220,6 +220,7 @@ mod tests {
     use std::io;
 
     use super::*;
+    use crate::services::rex::StorageError;
 
     #[test]
     fn backend_wrappers_retain_concrete_error_sources() {
@@ -240,13 +241,17 @@ mod tests {
 
         let setup: BackendError = RexSetupError::OwnershipInitialization {
             account: "alice".into(),
-            path: "/private/ownership.alice".into(),
-            source: RexError::Storage,
+            source: StorageError::MissingHost,
         }
         .into();
         let cause = setup.source().expect("setup source");
         assert!(cause.is::<RexSetupError>());
-        assert!(cause.source().expect("ownership source").is::<RexError>());
+        assert!(
+            cause
+                .source()
+                .expect("ownership source")
+                .is::<StorageError>()
+        );
     }
 
     #[tokio::test]

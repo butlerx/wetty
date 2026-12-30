@@ -31,7 +31,7 @@ use config::{
     AuthConfig, AuthMode, Backend, BackendKind, CommandConfig, ConfigError, Listen, ProxyPeers,
     RexConfig, ServerConfig,
 };
-use error::Error;
+use error::{Error, describe};
 use routes::Listener;
 use shutdown::{Shutdown, Trigger};
 use tokio::task::JoinHandle;
@@ -90,7 +90,10 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         // Not fatal: the files may be fixed, or an unreachable default host
         // overridden by the page, before anyone connects.
         if let Err(error) = services::backends::ssh::validate(&commands) {
-            tracing::warn!(%error, "SSH connections will fail with these settings");
+            tracing::warn!(
+                error = describe(&error),
+                "SSH connections will fail with these settings"
+            );
         }
     }
     auth.proxy_peers = match server.listen {
@@ -227,7 +230,11 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let config = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
                 .await
-                .map_err(Error::Tls)?;
+                .map_err(|source| Error::Tls {
+                    cert: tls.cert.clone(),
+                    key: tls.key.clone(),
+                    source,
+                })?;
             let listener = TcpListener::bind((host.as_str(), *port))
                 .and_then(|listener| {
                     refuse_shadowed_loopback(listener.local_addr()?)?;

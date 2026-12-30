@@ -382,6 +382,8 @@ Then list oauth2-proxy's own address in `--trusted-proxy`.
 
 ## Troubleshooting
 
+WeTTY's log says why it refused a sign-in: look for `refused a sign-in` and its `reason`. The browser is never told.
+
 | What you see                                       | Cause and fix                                                                                                                                     |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | "No trusted identity was provided"                 | `Remote-User` is missing, repeated or not a valid name, or the proxy isn't trusted. Check the address in `--trusted-proxy`                        |

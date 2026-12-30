@@ -65,9 +65,8 @@ fn jump(files: &Files, entry: &str, exec: MatchExec) -> Result<Resolved, Backend
     let port = port
         .map(str::parse)
         .transpose()
-        .map_err(|source| SshBackendError::InvalidPort {
+        .map_err(|_| SshBackendError::InvalidPort {
             value: entry.to_owned(),
-            source,
         })?;
     let line = CommandLine {
         alias: &config::host(host)?,

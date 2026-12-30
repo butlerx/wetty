@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::response::{IntoResponse, Response};
@@ -129,6 +129,29 @@ pub enum AuthError {
     Internal,
 }
 
+/// Why a sign-in was refused. For the log only: the browser learns nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum LoginRefusal {
+    #[error("sign-in is turned off (server.auth.mode is disabled)")]
+    Disabled,
+    #[error("{0} is not a trusted proxy: if it is yours, add it to server.auth.trustedProxies")]
+    UntrustedPeer(IpAddr),
+    #[error(
+        "{0} is a loopback address, which is never trusted: connect the proxy over a Unix socket (server.socket)"
+    )]
+    LoopbackPeer(IpAddr),
+    #[error("the connection's address is unknown, so its proxy can't be trusted")]
+    UnknownPeer,
+    #[error("the proxy sent no Remote-User header")]
+    MissingIdentity,
+    #[error("the proxy sent more than one Remote-User header: it must replace the browser's own")]
+    RepeatedIdentity,
+    #[error(
+        "the proxy's Remote-User header isn't a usable name: send 1 to {MAX_USERNAME_BYTES} bytes of printable ASCII without spaces around it"
+    )]
+    InvalidIdentity,
+}
+
 impl AuthError {
     #[must_use]
     pub const fn status(&self) -> StatusCode {
@@ -211,10 +234,11 @@ impl AuthService {
         peer: Option<SocketAddr>,
     ) -> Result<LoginResult, AuthError> {
         self.check_running()?;
-        if self.config().mode == AuthMode::Disabled {
-            return Err(AuthError::Unauthorized);
-        }
-        self.issue(self.proxy_identity(headers, peer)?)
+        let identity = self.proxy_identity(headers, peer).map_err(|refusal| {
+            tracing::warn!(reason = %refusal, "refused a sign-in");
+            AuthError::Unauthorized
+        })?;
+        self.issue(identity)
     }
 
     /// Checks only issued tokens in proxy mode. Proxy headers alone cannot
@@ -241,11 +265,7 @@ impl AuthService {
             });
         }
         let token = request_token(headers)?;
-        let mut sessions = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|_| AuthError::Internal)?;
+        let mut sessions = self.sessions()?;
         cleanup(&mut sessions, Instant::now());
         let session = sessions.get(&token).ok_or(AuthError::Unauthorized)?;
         Ok(Authorized {
@@ -269,11 +289,7 @@ impl AuthService {
             return Ok(());
         }
         let token = request_token(headers)?;
-        let mut sessions = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|_| AuthError::Internal)?;
+        let mut sessions = self.sessions()?;
         cleanup(&mut sessions, Instant::now());
         let session = sessions.remove(&token).ok_or(AuthError::Unauthorized)?;
         session.revoked.send_replace(true);
@@ -287,15 +303,18 @@ impl AuthService {
     /// An unavailable token registry.
     pub fn shutdown(&self) -> Result<(), AuthError> {
         self.inner.shutdown.send_replace(true);
-        let mut sessions = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|_| AuthError::Internal)?;
+        let mut sessions = self.sessions()?;
         for (_, session) in sessions.drain() {
             session.revoked.send_replace(true);
         }
         Ok(())
+    }
+
+    fn sessions(&self) -> Result<MutexGuard<'_, HashMap<String, Session>>, AuthError> {
+        self.inner.sessions.lock().map_err(|_| {
+            tracing::error!("the visit registry is unusable after a panic: restart WeTTY");
+            AuthError::Internal
+        })
     }
 
     fn check_running(&self) -> Result<(), AuthError> {
@@ -310,29 +329,33 @@ impl AuthService {
         &self,
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
-    ) -> Result<Identity, AuthError> {
-        let trusted = match peer.map(|peer| peer.ip()) {
-            None => self.config().proxy_peers == ProxyPeers::UnixSocket,
+    ) -> Result<Identity, LoginRefusal> {
+        if self.config().mode == AuthMode::Disabled {
+            return Err(LoginRefusal::Disabled);
+        }
+        match peer.map(|peer| peer.ip()) {
+            None if self.config().proxy_peers == ProxyPeers::UnixSocket => {}
+            None => return Err(LoginRefusal::UnknownPeer),
             // Any local user can connect from loopback, so it identifies no proxy.
-            Some(ip) => {
-                !ip.to_canonical().is_loopback() && self.config().trusted_proxies.contains(&ip)
+            Some(ip) if ip.to_canonical().is_loopback() => {
+                return Err(LoginRefusal::LoopbackPeer(ip));
             }
-        };
-        if !trusted {
-            return Err(AuthError::Unauthorized);
+            Some(ip) if self.config().trusted_proxies.contains(&ip) => {}
+            Some(ip) => return Err(LoginRefusal::UntrustedPeer(ip)),
         }
         let mut identities = headers.get_all(PROXY_IDENTITY_HEADER).iter();
-        let username = identities
-            .next()
-            .ok_or(AuthError::Unauthorized)?
-            .to_str()
-            .map_err(|_| AuthError::Unauthorized)?;
-        if identities.next().is_some() || !valid_username(username) {
-            return Err(AuthError::Unauthorized);
+        let identity = identities.next().ok_or(LoginRefusal::MissingIdentity)?;
+        if identities.next().is_some() {
+            return Err(LoginRefusal::RepeatedIdentity);
         }
-        Ok(Identity {
-            username: username.to_owned(),
-        })
+        identity
+            .to_str()
+            .ok()
+            .filter(|username| valid_username(username))
+            .map(|username| Identity {
+                username: username.to_owned(),
+            })
+            .ok_or(LoginRefusal::InvalidIdentity)
     }
 
     fn issue(&self, identity: Identity) -> Result<LoginResult, AuthError> {
@@ -340,11 +363,7 @@ impl AuthService {
         let expires_at = now
             .checked_add(self.config().session_timeout)
             .ok_or(AuthError::Internal)?;
-        let mut sessions = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|_| AuthError::Internal)?;
+        let mut sessions = self.sessions()?;
         // Serializes issuance with shutdown's registry drain.
         self.check_running()?;
         cleanup(&mut sessions, now);
@@ -372,7 +391,10 @@ impl AuthService {
 /// 256 random bits, in hex: too many for two visits to ever share a token.
 fn new_token() -> Result<String, AuthError> {
     let mut random = [[0_u8; 16]; 2];
-    getrandom::fill(random.as_flattened_mut()).map_err(|_| AuthError::Internal)?;
+    getrandom::fill(random.as_flattened_mut()).map_err(|error| {
+        tracing::error!(%error, "couldn't get random bytes for a visit token");
+        AuthError::Internal
+    })?;
     let [high, low] = random.map(u128::from_be_bytes);
     Ok(format!("{high:032x}{low:032x}"))
 }

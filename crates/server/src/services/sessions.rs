@@ -12,6 +12,7 @@ use tokio::sync::{OnceCell, mpsc};
 use tokio::time::Instant;
 
 use crate::config::{Backend, BackendKind, CommandConfig};
+use crate::error::describe;
 use crate::metrics::ConnectionGuard;
 use crate::models::{ClientEvent, SessionEnd};
 use crate::services::backends::{self, BackendError, Spawned, Terminal};
@@ -140,7 +141,10 @@ impl SessionService {
                 let user = match backends::ssh::configured_user(commands, connection).await {
                     Ok(user) => user,
                     Err(error) => {
-                        tracing::warn!(error = %error, "couldn't resolve SSH configuration");
+                        tracing::warn!(
+                            error = describe(&error),
+                            "couldn't resolve SSH configuration"
+                        );
                         let _ = client.data(&format!("\r\n{error}\r\n"));
                         client.logout();
                         return SessionEnd::SpawnFailure;
@@ -196,7 +200,7 @@ impl SessionService {
                 return end;
             }
             Err(error) => {
-                tracing::warn!(error = %error, backend = ?self.inner.backend, "couldn't start the terminal");
+                tracing::warn!(error = describe(&error), backend = ?self.inner.backend, "couldn't start the terminal");
                 // An SSH login has already started a line of its own.
                 let gap = match self.inner.backend {
                     BackendKind::Ssh => "",
