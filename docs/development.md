@@ -2,9 +2,8 @@
 
 WeTTY can be installed from source or from npm.
 
-[mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. The
-authenticated backend also needs native Linux PAM development headers and libclang (on Debian/Ubuntu, `libpam0g-dev` and
-`libclang-dev`). See [backend and authentication setup](backends.md) before running it.
+[mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. See
+[backend and authentication setup](backends.md) before running it.
 
 To install from source run:
 

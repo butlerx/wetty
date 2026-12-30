@@ -231,6 +231,6 @@ diagnostics are operator-facing; runtime errors do not expose other users' accou
 
 ## Build requirements
 
-Use Rust 1.89 or newer. Linux source builds require PAM development headers and libclang, for example `libpam0g-dev` and
-`libclang-dev` on Debian/Ubuntu. Runtime systems need libpam, the configured PAM policy, and its modules.
-Cross-compilation must provide these libraries and headers for the target platform.
+Use Rust 1.89 or newer. Builds need no PAM headers or libraries, including cross-compiled ones: WeTTY loads
+`libpam.so.0` at the first password sign-in. PAM sign-in needs that library, the configured policy, and its modules on
+the machine running WeTTY; without them WeTTY starts, but refuses passwords and logs why.

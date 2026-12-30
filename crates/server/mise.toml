@@ -40,7 +40,7 @@ run         = "cargo audit --file {{config_root}}/../../Cargo.lock"
 [tasks."check:msrv"]
 quiet       = true
 description = "Check the server builds on its minimum supported Rust version"
-run         = "mise exec rust@1.88 -- cargo check --locked --all-features --lib"
+run         = "mise exec rust@1.89 -- cargo check --locked --all-features --lib"
 
 [tasks.clean]
 quiet       = true

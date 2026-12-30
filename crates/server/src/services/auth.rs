@@ -4,6 +4,9 @@
 //! The browser must discard its token on a fresh visit. A token intentionally
 //! authorizes every pane and reconnect in that visit, without extending its TTL.
 
+#[cfg(target_os = "linux")]
+mod pam;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -593,47 +596,7 @@ fn request_token(headers: &HeaderMap) -> Result<String, AuthError> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_pam(service: &str, username: &str, password: String) -> Result<Identity, AuthError> {
-    use pam_client::{Context, Flag, conv_mock::Conversation};
-
-    // Context construction, both checks, canonical-user retrieval and drop all
-    // happen inside spawn_blocking. No PAM session or credential is retained.
-    let conversation = Conversation::with_credentials(username.to_owned(), password);
-    let mut context = Context::new(service, Some(username), conversation).map_err(|error| {
-        tracing::warn!(pam_service = service, code = ?error.code(), "Cannot initialize PAM; verify the configured service policy and system modules");
-        AuthError::Internal
-    })?;
-    context
-        .authenticate(Flag::DISALLOW_NULL_AUTHTOK)
-        .map_err(|error| pam_error(&error))?;
-    context
-        .acct_mgmt(Flag::NONE)
-        .map_err(|error| pam_error(&error))?;
-    let username = context.user().map_err(|error| {
-        tracing::warn!(pam_service = service, code = ?error.code(), "PAM did not return a canonical account identity");
-        AuthError::Internal
-    })?;
-    Ok(Identity { username })
-}
-
-#[cfg(target_os = "linux")]
-fn pam_error(error: &pam_client::Error) -> AuthError {
-    use pam_client::ErrorCode;
-
-    match error.code() {
-        ErrorCode::AUTH_ERR
-        | ErrorCode::USER_UNKNOWN
-        | ErrorCode::PERM_DENIED
-        | ErrorCode::CRED_INSUFFICIENT
-        | ErrorCode::MAXTRIES
-        | ErrorCode::ACCT_EXPIRED
-        | ErrorCode::NEW_AUTHTOK_REQD => AuthError::Unauthorized,
-        _ => {
-            tracing::warn!(code = ?error.code(), "PAM authentication is unavailable; check the policy, modules, and server permissions");
-            AuthError::Internal
-        }
-    }
-}
+use pam::verify as verify_pam;
 
 #[cfg(not(target_os = "linux"))]
 fn verify_pam(_service: &str, _username: &str, _password: String) -> Result<Identity, AuthError> {
