@@ -36,8 +36,9 @@ const yargsInstance = yargs(hideBin(process.argv))
     description: 'path to SSL certificate',
   })
   .option('backend', {
-    description: 'terminal backend: a local program, SSH, or a local Rex workspace',
-    choices: ['pty', 'ssh', 'rex'] as const,
+    description:
+      'terminal backend: a local program, SSH, or a local Rex workspace; auto (the default) runs login when WeTTY is root and the SSH host is localhost, and SSH otherwise',
+    choices: ['auto', 'pty', 'ssh', 'rex'] as const,
     type: 'string',
   })
   .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })

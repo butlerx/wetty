@@ -47,7 +47,7 @@ export interface NativeServerOptions {
   transport?: string;
   allowedOrigins: string[];
   allowMissingOrigin: boolean;
-  backend?: string;
+  backend: string;
   rex?: NativeRexOptions;
   auth?: NativeAuthOptions;
 }

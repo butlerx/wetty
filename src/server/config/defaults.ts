@@ -52,7 +52,7 @@ export const serverDefault: Server = {
     .map((origin) => origin.trim())
     .filter(Boolean),
   allowMissingOrigin: process.env.ALLOWMISSINGORIGIN === 'true',
-  backend: process.env.BACKEND as Server['backend'],
+  backend: (process.env.BACKEND ?? 'auto') as Server['backend'],
   rex: {
     ownershipFile: process.env.REXOWNERSHIPFILE,
   },

@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
-use wetty_server::config::{AuthMode, BackendKind, Listen};
+use wetty_server::config::{AuthMode, Backend, Listen};
 use wetty_server::{Running, StartConfig};
 
 use crate::{ORIGIN, command_config, server_config};
@@ -15,7 +15,7 @@ async fn start(mode: AuthMode, lifetime: u64) -> Running {
     let mut commands = command_config(None);
     commands.command = "/bin/cat".into();
     let mut config = StartConfig::new(server_config("/"), commands);
-    config.backend = Some(BackendKind::Pty);
+    config.backend = Backend::Pty;
     config.auth.mode = mode;
     config.auth.session_timeout = Duration::from_secs(lifetime);
     config.auth.allow_shared_command = true;
@@ -67,7 +67,7 @@ async fn refusal(config: StartConfig) -> String {
 async fn a_loopback_tcp_proxy_is_refused_at_startup() {
     for address in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
         let mut config = StartConfig::new(server_config("/"), command_config(None));
-        config.backend = Some(BackendKind::Pty);
+        config.backend = Backend::Pty;
         config.auth.mode = AuthMode::Proxy;
         config.auth.trusted_proxies = vec![address.parse().expect("address")];
         assert!(refusal(config).await.contains("loopback"), "{address}");
@@ -79,7 +79,7 @@ async fn a_custom_pty_command_needs_an_explicit_exception_once_users_sign_in() {
     let mut commands = command_config(None);
     commands.command = "/bin/bash".into();
     let mut config = StartConfig::new(server_config("/"), commands);
-    config.backend = Some(BackendKind::Pty);
+    config.backend = Backend::Pty;
     config.auth.mode = AuthMode::Proxy;
     config.server.listen = Listen::Unix(socket_path());
     assert!(refusal(config.clone()).await.contains("allowSharedCommand"));
@@ -322,7 +322,7 @@ async fn event_stream_posts_cannot_cross_authenticated_users() {
 #[tokio::test]
 async fn rex_needs_a_proxy_on_a_unix_socket() {
     let mut config = StartConfig::new(server_config("/"), command_config(None));
-    config.backend = Some(BackendKind::Rex);
+    config.backend = Backend::Rex;
     config.auth.trusted_proxies = vec!["192.0.2.1".parse().expect("address")];
     for mode in [AuthMode::Disabled, AuthMode::Proxy] {
         config.auth.mode = mode;
@@ -345,7 +345,7 @@ async fn by_default_the_terminal_opens_without_signing_in() {
     let mut commands = command_config(None);
     commands.command = "/bin/cat".into();
     let mut config = StartConfig::new(server_config("/"), commands);
-    config.backend = Some(BackendKind::Pty);
+    config.backend = Backend::Pty;
     let running = wetty_server::start(config).await.expect("server starts");
     let page = reqwest::get(base(&running)).await.expect("page");
     assert!(
@@ -379,7 +379,7 @@ async fn shared_account_rex_is_refused_before_serving_untrusted_users() {
         panic!("Unix mock");
     };
     let mut config = StartConfig::new(server_config("/"), command_config(None));
-    config.backend = Some(BackendKind::Rex);
+    config.backend = Backend::Rex;
     config.auth.mode = AuthMode::Proxy;
     config.server.listen = Listen::Unix(socket_path());
     config.rex.ownership_file = socket.parent().expect("parent").join("private/owners.json");

@@ -55,8 +55,8 @@ export interface Server {
   transport?: string;
   allowedOrigins?: string[];
   allowMissingOrigin?: boolean;
-  /** Explicit terminal backend; omission retains legacy PTY/SSH selection. */
-  backend?: 'pty' | 'ssh' | 'rex';
+  /** `auto`, the default, runs `login` for root on localhost and SSH otherwise. */
+  backend?: 'auto' | 'pty' | 'ssh' | 'rex';
   rex?: Rex;
   /** Browser authentication settings, independent of backend credentials. */
   auth?: Authentication;

@@ -18,7 +18,7 @@ async fn server(user: Option<&str>) -> Running {
     wetty_server::start(StartConfig {
         server: server_config("/"),
         commands: command_config(user),
-        backend: None,
+        backend: wetty_server::config::Backend::Auto,
         rex: wetty_server::config::RexConfig::default(),
         auth: wetty_server::config::AuthConfig {
             mode: wetty_server::config::AuthMode::Disabled,
@@ -343,7 +343,7 @@ mod events {
         let running = wetty_server::start(StartConfig {
             server: config,
             commands: command_config(None),
-            backend: None,
+            backend: wetty_server::config::Backend::Auto,
             rex: wetty_server::config::RexConfig::default(),
             auth: wetty_server::config::AuthConfig {
                 mode: wetty_server::config::AuthMode::Disabled,
@@ -459,7 +459,7 @@ async fn a_port_another_process_holds_on_loopback_is_refused() {
     let started = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
-        backend: None,
+        backend: wetty_server::config::Backend::Auto,
         rex: wetty_server::config::RexConfig::default(),
         auth: wetty_server::config::AuthConfig {
             mode: wetty_server::config::AuthMode::Disabled,
@@ -483,7 +483,7 @@ async fn the_wildcard_address_still_binds_a_free_port() {
     let running = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
-        backend: None,
+        backend: wetty_server::config::Backend::Auto,
         rex: wetty_server::config::RexConfig::default(),
         auth: wetty_server::config::AuthConfig {
             mode: wetty_server::config::AuthMode::Disabled,

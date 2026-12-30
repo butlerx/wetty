@@ -1,8 +1,9 @@
 # Terminal backends and authentication
 
 Select a terminal backend with `--backend pty`, `--backend ssh`, or `--backend rex`, or set `server.backend` in the
-configuration file. Backend selection is independent of `server.transport` (`auto`, `websocket`, or `sse`). If the
-backend is omitted, WeTTY retains its root/localhost PTY-versus-SSH selection.
+configuration file. The default, `auto`, uses a local PTY when WeTTY runs as root and the SSH host is localhost without
+`--force-ssh`, and SSH otherwise. Backend selection is independent of `server.transport` (`auto`, `websocket`, or
+`sse`).
 
 ## Configuration
 

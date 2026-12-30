@@ -9,7 +9,7 @@ pub mod server;
 pub mod ssh;
 
 pub use auth::{AuthConfig, AuthMode, ProxyPeers};
-pub use backend::{BackendKind, RexConfig};
+pub use backend::{Backend, BackendKind, RexConfig};
 
 pub use server::{
     AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
@@ -39,7 +39,7 @@ pub enum ConfigError {
     Backend(#[from] crate::services::backends::BackendError),
     #[error("{0}")]
     Authentication(#[from] crate::config::auth::AuthConfigError),
-    #[error("{0:?} is not a terminal backend: use pty, ssh or rex")]
+    #[error("{0:?} is not a terminal backend: use auto, pty, ssh or rex")]
     InvalidBackend(String),
     #[error("Rex account {0} is mapped more than once; give each account exactly one socket")]
     DuplicateRexUser(String),

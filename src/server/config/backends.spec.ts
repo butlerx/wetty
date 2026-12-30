@@ -10,6 +10,7 @@ import { loadConfigFile, mergeCliConf } from './resolve.js';
 describe('backend and authentication configuration', () => {
   it('leaves sign-in to the backend by default, with nested authentication and Rex settings', async () => {
     const config = await loadConfigFile();
+    expect(config.server.backend).to.equal('auto');
     expect(config.server.auth?.mode).to.equal(undefined);
     expect(config.server.auth?.allowSharedCommand).to.equal(false);
     expect(config.server.auth?.trustedProxies).to.deep.equal([]);

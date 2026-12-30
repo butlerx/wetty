@@ -10,7 +10,7 @@ use std::net::IpAddr;
 pub use shell::escape_username;
 pub(crate) use ssh::remote_command;
 
-use crate::config::{BackendKind, CommandConfig};
+use crate::config::CommandConfig;
 
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
@@ -39,16 +39,6 @@ impl Connection {
 }
 
 impl CommandConfig {
-    /// Legacy selection when an explicit backend was not configured.
-    #[must_use]
-    pub fn default_backend(&self, is_root: bool) -> BackendKind {
-        if !self.force_ssh && is_root && is_localhost(&self.ssh.host) {
-            BackendKind::Pty
-        } else {
-            BackendKind::Ssh
-        }
-    }
-
     /// Whether the page picked the SSH host with `?host=`, which also settles
     /// the user: a typed name is then not used.
     pub(crate) fn page_names_host(&self, connection: &Connection) -> bool {
@@ -59,10 +49,6 @@ impl CommandConfig {
         )
         .contains_key("host")
     }
-}
-
-fn is_localhost(host: &str) -> bool {
-    matches!(host, "localhost" | "0.0.0.0" | "127.0.0.1")
 }
 
 /// `login -h <address>` for the `login` command, otherwise the command alone.
@@ -133,6 +119,7 @@ pub(crate) fn url_overrides(
 
 #[cfg(test)]
 mod tests {
+    use crate::config::backend::{Backend, BackendKind};
     use std::net::Ipv4Addr;
 
     use super::*;
@@ -167,12 +154,14 @@ mod tests {
     #[test]
     fn only_root_on_localhost_without_force_ssh_runs_login_locally() {
         let mut config = config(None);
-        assert_eq!(config.default_backend(true), BackendKind::Ssh);
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
         config.ssh.host = "localhost".into();
-        assert_eq!(config.default_backend(true), BackendKind::Pty);
-        assert_eq!(config.default_backend(false), BackendKind::Ssh);
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Pty);
+        assert_eq!(Backend::Auto.resolve(&config, false), BackendKind::Ssh);
         config.force_ssh = true;
-        assert_eq!(config.default_backend(true), BackendKind::Ssh);
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
+        assert_eq!(Backend::Pty.resolve(&config, false), BackendKind::Pty);
+        assert_eq!(Backend::Rex.resolve(&config, false), BackendKind::Rex);
     }
 
     #[test]

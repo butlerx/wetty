@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{OnceCell, mpsc};
 use tokio::time::Instant;
 
-use crate::config::{BackendKind, CommandConfig};
+use crate::config::{Backend, BackendKind, CommandConfig};
 use crate::metrics::ConnectionGuard;
 use crate::models::{ClientEvent, SessionEnd};
 use crate::services::backends::{self, BackendError, Spawned, Terminal};
@@ -71,7 +71,7 @@ struct Inner {
 impl SessionService {
     #[must_use]
     pub fn new(commands: CommandConfig, is_root: bool) -> Self {
-        let backend = commands.default_backend(is_root);
+        let backend = Backend::Auto.resolve(&commands, is_root);
         Self::with_backend(commands, backend, None)
     }
 

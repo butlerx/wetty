@@ -20,7 +20,8 @@ pub mod telemetry;
 use std::net::SocketAddr;
 
 use config::{
-    AuthConfig, AuthMode, BackendKind, CommandConfig, Listen, ProxyPeers, RexConfig, ServerConfig,
+    AuthConfig, AuthMode, Backend, BackendKind, CommandConfig, Listen, ProxyPeers, RexConfig,
+    ServerConfig,
 };
 use error::Error;
 use routes::Listener;
@@ -32,8 +33,7 @@ use tokio::task::JoinHandle;
 pub struct StartConfig {
     pub server: ServerConfig,
     pub commands: CommandConfig,
-    /// Omission preserves legacy PTY/SSH selection; explicit configuration selects one backend.
-    pub backend: Option<BackendKind>,
+    pub backend: Backend,
     pub rex: RexConfig,
     pub auth: AuthConfig,
 }
@@ -44,7 +44,7 @@ impl StartConfig {
         Self {
             server,
             commands,
-            backend: None,
+            backend: Backend::default(),
             rex: RexConfig::default(),
             auth: AuthConfig::default(),
         }
@@ -77,7 +77,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         mut auth,
     } = config;
     let is_root = running_as_root();
-    let backend = backend.unwrap_or_else(|| commands.default_backend(is_root));
+    let backend = backend.resolve(&commands, is_root);
     if backend == BackendKind::Ssh {
         // Not fatal: the files may be fixed, or an unreachable default host
         // overridden by the page, before anyone connects.

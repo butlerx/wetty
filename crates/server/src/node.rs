@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::server::MissingOrigin;
 use crate::config::{
-    AssetMode, AuthConfig, AuthMode, BackendKind, BasePath, CommandConfig, ConfigError, Framing,
+    AssetMode, AuthConfig, AuthMode, Backend, BasePath, CommandConfig, ConfigError, Framing,
     Listen, OriginPolicy, ProxyPeers, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig,
     Transport,
 };
@@ -79,7 +79,8 @@ pub struct ServerOptions {
     pub transport: Option<String>,
     pub allowed_origins: Vec<String>,
     pub allow_missing_origin: bool,
-    pub backend: Option<String>,
+    /// `auto`, `pty`, `ssh` or `rex`.
+    pub backend: String,
     pub rex: Option<RexOptions>,
     pub auth: Option<AuthOptions>,
 }
@@ -280,16 +281,11 @@ fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
 /// Check backend/provider options separately from the listener and asset configuration.
 fn backend_options(
     server: &ServerOptions,
-) -> std::result::Result<(Option<BackendKind>, RexConfig, AuthConfig), ConfigError> {
+) -> std::result::Result<(Backend, RexConfig, AuthConfig), ConfigError> {
     let backend = server
         .backend
-        .as_deref()
-        .map(|value| {
-            value
-                .parse::<BackendKind>()
-                .map_err(|_| ConfigError::InvalidBackend(value.to_owned()))
-        })
-        .transpose()?;
+        .parse()
+        .map_err(|_| ConfigError::InvalidBackend(server.backend.clone()))?;
     let default_rex = RexOptions::default();
     let rex_options = server.rex.as_ref().unwrap_or(&default_rex);
     let mut rex = RexConfig::default();
@@ -309,7 +305,7 @@ fn backend_options(
     let auth_options = server.auth.as_ref().unwrap_or(&default_auth);
     let mode = match auth_options.mode.as_deref() {
         // Rex has no login of its own; PTY and SSH do.
-        None if backend == Some(BackendKind::Rex) => AuthMode::Proxy,
+        None if backend == Backend::Rex => AuthMode::Proxy,
         None => AuthMode::default(),
         Some(value) => value
             .parse()
