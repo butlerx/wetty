@@ -57,7 +57,6 @@ export const serverDefault: Server = {
   allowMissingOrigin: process.env.ALLOWMISSINGORIGIN === 'true',
   backend: process.env.BACKEND as Server['backend'],
   rex: {
-    socket: process.env.REXSOCKET,
     ownershipFile: process.env.REXOWNERSHIPFILE,
   },
   auth: {

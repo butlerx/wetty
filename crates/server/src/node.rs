@@ -57,7 +57,6 @@ pub struct AuthOptions {
 #[derive(Default)]
 #[napi(object)]
 pub struct RexOptions {
-    pub socket: Option<String>,
     pub ownership_file: Option<String>,
     pub user_sockets: Option<Vec<RexUserSocket>>,
 }
@@ -286,9 +285,6 @@ fn backend_options(
     let default_rex = RexOptions::default();
     let rex_options = server.rex.as_ref().unwrap_or(&default_rex);
     let mut rex = RexConfig::default();
-    if let Some(socket) = &rex_options.socket {
-        rex.socket = PathBuf::from(socket);
-    }
     if let Some(path) = &rex_options.ownership_file {
         rex.ownership_file = PathBuf::from(path);
     }

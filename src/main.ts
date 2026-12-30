@@ -40,10 +40,6 @@ const yargsInstance = yargs(hideBin(process.argv))
     choices: ['pty', 'ssh', 'rex'] as const,
     type: 'string',
   })
-  .option('rex-socket', {
-    type: 'string',
-    description: 'legacy shared socket; use server.rex.userSockets for isolated Rex',
-  })
   .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
   .option('auth-mode', {
     choices: ['pam', 'proxy', 'disabled'] as const,

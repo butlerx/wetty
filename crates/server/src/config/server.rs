@@ -174,9 +174,11 @@ pub enum MissingOrigin {
 }
 
 /// Why a request's origin was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OriginRefusal {
+    #[error("This origin is not allowed to access the terminal")]
     NotAllowed,
+    #[error("An allowed Origin header or same-origin fetch metadata is required")]
     Missing,
 }
 
@@ -294,6 +296,21 @@ mod tests {
         assert_eq!(BasePath::parse("wetty").as_str(), "/wetty");
         assert_eq!(BasePath::parse("/").index(), "/");
         assert_eq!(BasePath::parse("/wetty").join("/client"), "/wetty/client");
+    }
+
+    #[test]
+    fn origin_refusals_implement_std_error_with_concrete_messages() {
+        fn message(error: &impl std::error::Error) -> String {
+            error.to_string()
+        }
+        assert_eq!(
+            message(&OriginRefusal::NotAllowed),
+            "This origin is not allowed to access the terminal"
+        );
+        assert_eq!(
+            message(&OriginRefusal::Missing),
+            "An allowed Origin header or same-origin fetch metadata is required"
+        );
     }
 
     #[test]

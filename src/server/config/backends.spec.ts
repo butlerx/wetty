@@ -42,7 +42,7 @@ describe('backend and authentication configuration', () => {
     config.server.auth = { mode: 'pam', pamService: 'custom', sessionTimeout: 120, allowInsecure: true };
     config.server.rex = { ownershipFile: '/private/owners', userSockets: { alice: '/alice.sock' } };
     const merged = mergeCliConf(
-      { _: [], $0: 'wetty', 'allow-insecure-auth': false, 'rex-socket': '/legacy.sock' },
+      { _: [], $0: 'wetty', 'allow-insecure-auth': false, 'rex-ownership-file': '/other/owners' },
       config,
     );
     expect(merged.server.auth).to.deep.equal({
@@ -50,7 +50,7 @@ describe('backend and authentication configuration', () => {
       allowInsecure: false,
       trustedProxies: undefined,
     });
-    expect(merged.server.rex).to.deep.equal({ ...config.server.rex, socket: '/legacy.sock' });
+    expect(merged.server.rex).to.deep.equal({ ...config.server.rex, ownershipFile: '/other/owners' });
     expect(config.server.auth.allowInsecure).to.equal(true);
   });
 

@@ -211,7 +211,6 @@ mod tests {
         let error = configured(&BTreeMap::new()).expect_err("missing mapping");
         assert!(matches!(error, RexSetupError::MissingUserSockets));
         assert!(error.to_string().contains("server.rex.userSockets"));
-        assert!(error.to_string().contains("single server.rex.socket"));
     }
 
     #[test]

@@ -150,7 +150,6 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       allowMissingOrigin: opts['allow-missing-origin'],
       backend: opts.backend,
       rex: objectAssign<Rex>(config.server.rex ?? {}, {
-        socket: opts['rex-socket'],
         ownershipFile: opts['rex-ownership-file'],
       } as Record<string, confValue>),
       auth: objectAssign<Authentication>(config.server.auth ?? {}, {

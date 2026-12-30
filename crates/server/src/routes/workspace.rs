@@ -45,17 +45,14 @@ async fn backend(State(state): State<Arc<AppState>>, authorized: Authorized) -> 
     })
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum Error {
-    Rex(RexError),
+    #[error(transparent)]
+    Rex(#[from] RexError),
+    #[error("Session, tab, and pane management requires the Rex backend")]
     Unavailable,
+    #[error("Invalid workspace request body (HTTP {0})")]
     Body(StatusCode),
-}
-
-impl From<RexError> for Error {
-    fn from(error: RexError) -> Self {
-        Self::Rex(error)
-    }
 }
 
 impl IntoResponse for Error {
@@ -197,6 +194,18 @@ mod tests {
     use http_body_util::BodyExt;
     use serde_json::json;
     use tower::ServiceExt;
+
+    #[test]
+    fn workspace_errors_implement_std_error_and_derive_safe_messages() {
+        fn message(error: &impl std::error::Error) -> String {
+            error.to_string()
+        }
+        let error: Error = RexError::NotFound.into();
+        assert_eq!(message(&error), RexError::NotFound.to_string());
+        assert!(message(&Error::Unavailable).contains("Rex backend"));
+        assert!(message(&Error::Body(StatusCode::BAD_REQUEST)).contains("400"));
+        assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+    }
 
     #[tokio::test]
     async fn extractor_and_problem_errors_are_no_store() {

@@ -34,8 +34,6 @@ export interface Authentication {
 }
 
 export interface Rex {
-  /** Legacy single socket. Not a substitute for account-isolated userSockets. */
-  socket?: string;
   ownershipFile?: string;
   userSockets?: Record<string, string>;
 }

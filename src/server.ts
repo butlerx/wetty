@@ -58,7 +58,6 @@ export const start = (
       allowMissingOrigin: serverConf.allowMissingOrigin ?? false,
       backend: serverConf.backend,
       rex: {
-        socket: serverConf.rex?.socket,
         ownershipFile: serverConf.rex?.ownershipFile,
         userSockets: Object.entries(serverConf.rex?.userSockets ?? {}).map(([username, socket]) => ({
           username,

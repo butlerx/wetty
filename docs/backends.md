@@ -29,7 +29,7 @@ Authentication and Rex settings use nested objects:
 }
 ```
 
-Existing CLI flags and environment variables map to these nested fields:
+CLI flags and environment variables map to these nested fields:
 
 | Configuration field          | CLI flag                       | Environment variable               |
 | ---------------------------- | ------------------------------ | ---------------------------------- |
@@ -41,9 +41,6 @@ Existing CLI flags and environment variables map to these nested fields:
 | `server.auth.trustedProxies` | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
 | `server.rex.ownershipFile`   | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
 | `server.rex.userSockets`     | Configure in the file          | Configure in the file              |
-
-`server.rex.socket`, `--rex-socket`, and `REXSOCKET` retain the legacy single-socket input, but cannot enable
-untrusted-user Rex access. Configure account-specific `userSockets` instead.
 
 ## Authentication
 
@@ -68,7 +65,7 @@ opt-in.
 
 ### PAM and containers
 
-On Linux, install the local-account policy:
+When using local PAM authentication on Linux, install its account policy:
 
 ```sh
 sudo install -m 0644 conf/pam/wetty /etc/pam.d/wetty

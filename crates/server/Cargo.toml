@@ -19,19 +19,19 @@ name       = "wetty_server"
 [dependencies]
 # portable-pty exposes anyhow::Error; retain that concrete vendor type as a typed source.
 anyhow                      = "1"
-askama                      = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
-axum                        = { version = "0.8.9", features = ["macros", "ws"] }
+askama                      = { version = "0.16", default-features = false, features = ["derive", "std"] }
+axum                        = { version = "0.8", features = ["macros", "ws"] }
 axum-server                 = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
 http                        = "1"
 libc                        = "0.2"
-metrics                     = "0.25.1"
+metrics                     = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 portable-pty                = "0.9"
-rex-rs                      = "0.1.1"
-russh                       = "0.67.1"
+rex-rs                      = "0.1"
+russh                       = "0.67"
 rustls                      = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde                       = { version = "1", features = ["derive"] }
 serde_json                  = "1"
@@ -40,7 +40,7 @@ thiserror                   = "2"
 tokio                       = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower                       = "0.5"
 tower-http                  = { version = "0.7", features = ["catch-panic", "compression-full", "fs", "limit", "timeout"] }
-tower-telemetry             = { version = "0.3.2", features = ["axum", "runtime-metrics"] }
+tower-telemetry             = { version = "0.3", features = ["axum", "runtime-metrics"] }
 tracing                     = "0.1"
 tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url                         = "2"
@@ -57,7 +57,7 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 [dev-dependencies]
 http-body-util    = "0.1"
 reqwest           = { version = "0.13", default-features = false, features = ["json", "stream"] }
-rex-rs            = { version = "0.1.1", features = ["testing"] }
+rex-rs            = { version = "0.1", features = ["testing"] }
 tokio             = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
 
@@ -67,10 +67,10 @@ napi-build = { version = "2", optional = true }
 # metrics-process samples the process only on these systems; elsewhere, such as
 # NetBSD, the server builds without process metrics.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
-tower-telemetry = { version = "0.3.2", features = ["process-metrics"] }
+tower-telemetry = { version = "0.3", features = ["process-metrics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-pam-client = { version = "0.5.0", default-features = false }
+pam-client = { version = "0.5", default-features = false }
 
 [target."cfg(unix)".dependencies]
 users = "0.11"

@@ -349,13 +349,12 @@ async fn shared_account_rex_is_refused_before_serving_untrusted_users() {
     config.backend = Some(BackendKind::Rex);
     config.auth.mode = AuthMode::Pam;
     config.rex.ownership_file = socket.parent().expect("parent").join("private/owners.json");
-    config.rex.socket = socket.clone();
     assert!(
         matches!(
             wetty_server::start(config.clone()).await,
             Err(wetty_server::error::Error::Config(_))
         ),
-        "a single shared socket cannot isolate shell users"
+        "Rex requires explicit per-user socket configuration"
     );
     #[cfg(unix)]
     {

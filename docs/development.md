@@ -98,6 +98,10 @@ release workflow can publish it.
 The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
 `cargo zigbuild`.
 
+Define project-owned Rust errors with `thiserror::Error`, concrete variants, and typed sources. Preserve structured
+errors until the HTTP or NAPI boundary; do not erase causes into arbitrary strings or `Box<dyn Error>`. Value and
+lifecycle enums are not errors and should use ordinary formatting traits.
+
 Lifecycle state should follow the same pattern across runtimes: keep a small discriminated state inside a functional
 closure, expose named transitions, and make disposal idempotent. Use string-literal `status` unions instead of runtime
 enums, and avoid mutable module globals for per-session state.

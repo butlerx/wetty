@@ -65,7 +65,7 @@ impl From<rex::Error> for RexError {
 #[derive(Debug, thiserror::Error)]
 pub enum RexSetupError {
     #[error(
-        "Rex requires server.rex.userSockets: map each OS username to its own local Rex socket. A single server.rex.socket cannot isolate untrusted users."
+        "Rex requires server.rex.userSockets: map each OS username to its own local Rex server socket."
     )]
     MissingUserSockets,
     #[error(
@@ -1310,7 +1310,6 @@ mod tests {
         };
         let base = socket.parent().expect("parent").join("private/owners.json");
         let mut config = RexConfig {
-            socket: socket.clone(),
             ownership_file: base,
             user_sockets: BTreeMap::new(),
         };
