@@ -175,13 +175,17 @@ fn check_auth(
     {
         return Err(AuthConfigError::InvalidSessionTimeout);
     }
-    if backend == BackendKind::Ssh
-        && auth.mode == AuthMode::Disabled
-        && (commands.ssh.key.is_some() || commands.ssh.pass.is_some())
-    {
-        tracing::warn!(
-            "WeTTY holds SSH credentials and doesn't sign visitors in: anyone who can open it gets a shell without a password; put an authenticating proxy in front and set server.auth.mode to proxy"
-        );
+    if backend == BackendKind::Ssh && auth.mode == AuthMode::Disabled {
+        if let Some(key) = &commands.ssh.key {
+            tracing::warn!(
+                key,
+                "password-less auth enabled using a private key: anything that reaches the wetty server can run remote operations without authentication"
+            );
+        } else if commands.ssh.pass.is_some() {
+            tracing::warn!(
+                "password-less auth enabled using a configured password: anything that reaches the wetty server can run remote operations without authentication"
+            );
+        }
     }
     Ok(())
 }
