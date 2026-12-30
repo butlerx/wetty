@@ -53,3 +53,5 @@ The terminal opens a WebSocket at `/wetty/ws`. If something between the browser 
 falls back to server-sent events at `/wetty/events`. WeTTY sends `X-Accel-Buffering: no` on that stream, so nginx
 doesn't buffer it and no extra configuration is needed. Keep `proxy_read_timeout` long: both connections stay open for
 the whole session.
+
+To have nginx sign visitors in, with passwords or OAuth, see [signing in through a proxy](proxy-auth.md#nginx).

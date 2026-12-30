@@ -7,6 +7,7 @@
 - [HTTPS Support](./https.md)
   - [Using NGINX](./nginx.md)
   - [Using Apache](./apache.md)
+- [Signing In Through a Proxy](./proxy-auth.md) (nginx, Apache, Traefik, OAuth)
 - [Terminal Backends and Authentication](./backends.md)
 - [Automatic Login](./auto-login.md)
 - [Downloading Files](./downloading-files.md)

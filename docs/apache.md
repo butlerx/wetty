@@ -33,6 +33,9 @@ RewriteRule ^/wetty/ws$ ws://localhost:3000/wetty/ws [P,L]
 
 ## SAML2 integration to auth users
 
+For the rules every sign-in proxy must follow, and examples with other sign-in methods, see
+[signing in through a proxy](proxy-auth.md).
+
 This conf is using apache2 (as for nginx, SAML2 integration is not available on the community version, only pro).
 
 Main idea is to propagate the SAML2 validated user identity into the `remote-user` HTTP header. You need to have the
@@ -67,7 +70,7 @@ with it.
         SSLCertificateKeyFile   /etc/apache2/ssl/foo.key
 
         RedirectMatch ^/$ /wetty/
-        ProxyPass "/wetty" "unix:/run/wetty/wetty.sock|http://localhost/wetty"
+        ProxyPass "/wetty" "unix:/run/wetty/wetty.sock|http://localhost/wetty" upgrade=websocket
 
         <Location / >
                 AuthType Mellon

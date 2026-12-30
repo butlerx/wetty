@@ -55,6 +55,8 @@ startup. Put an authenticating proxy in front of such a deployment.
 
 ### Authenticating proxy
 
+[Signing in through a proxy](proxy-auth.md) has the full rules and examples for nginx, Apache, Traefik and oauth2-proxy.
+
 Set `server.auth.mode` to `proxy` and list actual proxy peer IPs in `server.auth.trustedProxies`. WeTTY accepts
 `Remote-User` only from those peers and does not trust `X-Forwarded-For`.
 
