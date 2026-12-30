@@ -307,11 +307,10 @@ fn backend_options(
     let mode = match auth_options.mode.as_deref() {
         // Rex has no login of its own; PTY and SSH do.
         None if backend == Some(BackendKind::Rex) => AuthMode::Proxy,
-        None | Some("disabled") => AuthMode::Disabled,
-        Some("proxy") => AuthMode::Proxy,
-        Some(value) => {
-            return Err(crate::config::auth::AuthConfigError::InvalidMode(value.to_owned()).into());
-        }
+        None => AuthMode::default(),
+        Some(value) => value
+            .parse()
+            .map_err(|_| crate::config::auth::AuthConfigError::InvalidMode(value.to_owned()))?,
     };
     let timeout = auth_options.session_timeout.unwrap_or(3600.0);
     if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {

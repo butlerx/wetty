@@ -4,26 +4,20 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use strum::{EnumString, IntoStaticStr};
 
 /// Where a visitor's identity comes from. Errors never select another mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, EnumString, IntoStaticStr,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub enum AuthMode {
     /// `WeTTY` asks for nothing: the local `login` or the SSH server does.
     #[default]
     Disabled,
     /// An authenticating reverse proxy names the user in `Remote-User`.
     Proxy,
-}
-
-impl AuthMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Proxy => "proxy",
-        }
-    }
 }
 
 /// What tells a trusted proxy from anyone else who connects.
@@ -87,6 +81,22 @@ impl Default for AuthConfig {
             session_timeout: Duration::from_secs(3600),
             allow_shared_command: false,
             proxy_peers: ProxyPeers::Addresses,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_are_read_and_written_by_their_exact_names() {
+        for (mode, name) in [(AuthMode::Disabled, "disabled"), (AuthMode::Proxy, "proxy")] {
+            assert_eq!(name.parse(), Ok(mode));
+            assert_eq!(<&str>::from(mode), name);
+        }
+        for name in ["", "Proxy", "PROXY", " proxy", "pam"] {
+            assert!(name.parse::<AuthMode>().is_err(), "{name:?}");
         }
     }
 }

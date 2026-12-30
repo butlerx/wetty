@@ -51,7 +51,7 @@ impl Page {
             base: base.as_str(),
             title,
             transport: transport.as_str(),
-            auth: auth.as_str(),
+            auth: auth.into(),
             scripts,
         };
         #[expect(
