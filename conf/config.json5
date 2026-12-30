@@ -1,32 +1,32 @@
 {
-  "ssh": {
-    "host": "localhost",
-    "auth": "password",
-    "port": 22,
-    "knownHosts": "~/.ssh/known_hosts",
-    "allowRemoteHosts": false,
-    "allowRemoteCommand": false
+  ssh: {
+    host: 'localhost',
+    auth: 'password',
+    port: 22,
+    knownHosts: '~/.ssh/known_hosts',
+    allowRemoteHosts: false,
+    allowRemoteCommand: false,
   },
-  "server": {
-    "base": "/",
-    "port": 3000,
-    "host": "0.0.0.0",
-    "title": "WeTTY - The Web Terminal Emulator",
-    "allowIframe": false,
-    "frameAncestors": [],
-    "pingInterval": 3000,
-    "pingTimeout": 7000,
-    "transport": "auto",
-    "backend": "pty",
-    "auth": {
-      "mode": "pam",
-      "pamService": "wetty",
-      "sessionTimeout": 3600,
-      "allowInsecure": false,
-      "trustedProxies": []
+  server: {
+    base: '/',
+    port: 3000,
+    host: '0.0.0.0',
+    title: 'WeTTY - The Web Terminal Emulator',
+    allowIframe: false,
+    frameAncestors: [],
+    pingInterval: 3000,
+    pingTimeout: 7000,
+    transport: 'auto',
+    backend: 'pty',
+    auth: {
+      mode: 'pam',
+      pamService: 'wetty',
+      sessionTimeout: 3600,
+      allowInsecure: false,
+      trustedProxies: [],
     },
-    "allowedOrigins": ["http://localhost:3000"]
+    allowedOrigins: ['http://localhost:3000'],
   },
-  "forceSSH": false,
-  "command": "login"
+  forceSSH: false,
+  command: 'login',
 }
