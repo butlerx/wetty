@@ -44,7 +44,8 @@ LABEL maintainer="butlerx@notthe.cloud"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
-RUN apk add -U coreutils libgcc && \
+# WeTTY starts local commands with GNU env, whose -S splits them; BusyBox has none.
+RUN apk add --no-cache coreutils-env && \
     mkdir -p ~/.ssh
 
 COPY package.json /usr/src/app/
