@@ -26,9 +26,10 @@ DNS address of the host you want to connect to.
 
 ## Default User
 
-You can specify the default user used to ssh to a host using the `--ssh-user`. This user can overwritten by going to
-`http://yourserver:3000/ssh/<username>`. If this is left blank a user will be prompted to enter their username when they
-connect.
+You can specify the default user used to ssh to a host using the `--ssh-user`. This user can be overridden by going to
+`http://yourserver:3000/ssh/<username>`, unless WeTTY signs in to SSH with its own key, password or agent: a signed-in
+user can't then pick another account. If this is left blank, the username they signed in to WeTTY with is used; without
+sign-in, users are prompted for one when they connect.
 
 ## SSH Port
 

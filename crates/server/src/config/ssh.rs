@@ -13,7 +13,7 @@ pub struct SshConfigOverrides {
 /// SSH connection options.
 #[derive(Debug, Clone)]
 pub struct SshConfig {
-    /// The user to log in as; `None` asks the browser, unless a header or the URL names one.
+    /// The user to log in as; `None` asks the browser, unless the URL or their sign-in names one.
     pub user: Option<String>,
     pub host: String,
     /// Preferred authentication methods (`password`, `publickey,password`), or `none`.
@@ -30,6 +30,15 @@ pub struct SshConfig {
     /// An alternative `ssh_config` (`ssh -F`).
     pub config: Option<String>,
     pub config_overrides: SshConfigOverrides,
+}
+
+impl SshConfig {
+    /// Whether the server can sign in to SSH itself, with a key, a password or
+    /// an agent, so that a visitor is never asked to prove who they are there.
+    #[must_use]
+    pub fn holds_credentials(&self) -> bool {
+        self.key.is_some() || self.pass.is_some() || std::env::var_os("SSH_AUTH_SOCK").is_some()
+    }
 }
 
 /// A value that must not reach logs. `Debug` prints `[redacted]`.

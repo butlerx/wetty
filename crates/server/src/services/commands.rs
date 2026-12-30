@@ -19,14 +19,22 @@ use crate::config::{BackendKind, CommandConfig};
 pub struct Connection {
     /// The `Referer` of the request that opened the terminal: the page the terminal is on.
     pub referer: Option<String>,
-    /// A `Remote-User` header set by an authenticating proxy.
-    pub remote_user: Option<String>,
     /// The peer's address; `None` on a Unix socket.
     pub remote_address: Option<IpAddr>,
     /// Verified browser identity and bounded authorization lease, never a raw header.
     pub authorization: Option<crate::services::auth::Authorized>,
     pub session_id: Option<String>,
     pub block_id: Option<String>,
+}
+
+impl Connection {
+    /// The username PAM or a trusted proxy vouched for; `None` for anonymous visits.
+    #[must_use]
+    pub fn verified_username(&self) -> Option<&str> {
+        self.authorization
+            .as_ref()
+            .and_then(crate::services::auth::Authorized::verified_username)
+    }
 }
 
 /// The command for a session, or what is still needed to build it.
@@ -55,7 +63,12 @@ impl CommandConfig {
         if self.default_backend(is_root) == BackendKind::Pty {
             return Plan::Ready(login_command(&self.command, connection.remote_address));
         }
-        username(connection, self.ssh.user.as_deref()).map_or(Plan::NeedsUsername, |user| {
+        username(
+            connection,
+            self.ssh.user.as_deref(),
+            self.ssh.holds_credentials(),
+        )
+        .map_or(Plan::NeedsUsername, |user| {
             Plan::Ready(self.ssh_command(connection, user))
         })
     }
@@ -104,17 +117,25 @@ pub(crate) fn login_command(command: &str, remote_address: Option<IpAddr>) -> Ve
     }
 }
 
-/// The username from, in order: the `Remote-User` header, a `/ssh/<user>`
-/// page, or the configured user.
+/// The SSH user from, in order: a `/ssh/<user>` page, the configured user, or
+/// the identity the visitor signed in with.
+///
+/// The page is the browser's choice. When the server signs in to SSH with its
+/// own credentials (`server_credentials`), nothing later asks a signed-in
+/// visitor to prove they may be that user, so the page is ignored for them.
 pub(crate) fn username<'a>(
     connection: &'a Connection,
     configured: Option<&'a str>,
+    server_credentials: bool,
 ) -> Option<&'a str> {
+    let verified = connection.verified_username();
     connection
-        .remote_user
+        .referer
         .as_deref()
-        .or_else(|| connection.referer.as_deref().and_then(user_from_path))
+        .and_then(user_from_path)
+        .filter(|_| verified.is_none() || !server_credentials)
         .or(configured.filter(|user| !user.is_empty()))
+        .or(verified)
 }
 
 /// The user from a referer ending in `/ssh/<user>`, without its query.
@@ -235,17 +256,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_remote_user_header_wins_over_the_path_and_config() {
+    #[tokio::test]
+    async fn a_signed_in_visitor_cannot_pick_the_user_for_the_servers_credentials() {
         let connection = Connection {
-            remote_user: Some("header".into()),
-            referer: Some("https://w.example.com/ssh/path".into()),
-            ..Connection::default()
+            authorization: Some(crate::services::auth::testing::signed_in("alice").await),
+            ..referer("https://w.example.com/ssh/root")
         };
-        let Plan::Ready(args) = config(Some("configured")).plan(&connection, false) else {
-            panic!("expected a ready plan");
+        assert_eq!(username(&connection, None, true), Some("alice"));
+        assert_eq!(username(&connection, Some("shared"), true), Some("shared"));
+        // Without them, SSH itself still asks for that user's password.
+        assert_eq!(username(&connection, None, false), Some("root"));
+    }
+
+    #[tokio::test]
+    async fn an_identity_named_anonymous_is_still_a_verified_identity() {
+        let connection = Connection {
+            authorization: Some(crate::services::auth::testing::signed_in("anonymous").await),
+            ..referer("https://w.example.com/ssh/root")
         };
-        assert_eq!(destination(&args), "header@ssh.example.com");
+        assert_eq!(username(&connection, None, true), Some("anonymous"));
     }
 
     #[test]

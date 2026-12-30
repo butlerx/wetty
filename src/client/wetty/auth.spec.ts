@@ -199,9 +199,9 @@ describe('visit authentication', () => {
     expect(calls[1].init?.body).to.equal('{}');
   });
 
-  it('expires 403 once, clears memory and never retries requests without a token', async () => {
+  it('expires 401 once, clears memory and never retries requests without a token', async () => {
     await auth.login({ username: 'alice', password: 'secret' });
-    backendStatus = 403;
+    backendStatus = 401;
     let errors = 0;
     try {
       await auth.request('/backend');
@@ -217,6 +217,14 @@ describe('visit authentication', () => {
     expect(expired.calledOnce).to.equal(true);
     expect(auth.token).to.equal(undefined);
     expect(calls.filter(({ path }) => path.endsWith('/backend'))).to.have.length(1);
+  });
+
+  it('keeps the visit when one request is refused with 403', async () => {
+    await auth.login({ username: 'alice', password: 'secret' });
+    backendStatus = 403;
+    expect((await auth.request('/backend')).status).to.equal(403);
+    expect(auth.token).to.equal('memory-only');
+    expect(expired.called).to.equal(false);
   });
 
   it('expires visit memory at the server deadline', async () => {

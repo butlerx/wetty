@@ -1,13 +1,12 @@
 //! Authentication is enforced through the real router, not only the verifier.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
-use wetty_server::config::{AuthMode, BackendKind};
+use wetty_server::config::{AuthMode, BackendKind, Listen};
 use wetty_server::{Running, StartConfig};
 
 use crate::{ORIGIN, command_config, server_config};
@@ -19,10 +18,74 @@ async fn start(mode: AuthMode, lifetime: u64) -> Running {
     config.backend = Some(BackendKind::Pty);
     config.auth.mode = mode;
     config.auth.session_timeout = Duration::from_secs(lifetime);
-    config.auth.trusted_proxies = vec!["127.0.0.1".parse::<IpAddr>().expect("loopback")];
-    // This HTTP fixture explicitly opts in; transport regressions below do not.
+    // These fixtures explicitly opt in; the regressions below do not.
     config.auth.allow_insecure = true;
-    wetty_server::start(config).await.expect("server starts")
+    config.auth.allow_shared_command = true;
+    if mode != AuthMode::Proxy {
+        return wetty_server::start(config).await.expect("server starts");
+    }
+    let socket = socket_path();
+    config.server.listen = Listen::Unix(socket.clone());
+    let mut running = wetty_server::start(config).await.expect("server starts");
+    running.local_addr = Some(proxy(socket).await);
+    running
+}
+
+/// A socket beside the stand-in client, with a name short enough for every platform.
+fn socket_path() -> std::path::PathBuf {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).expect("random");
+    crate::build_dir().join(format!("{:016x}.sock", u64::from_le_bytes(random)))
+}
+
+/// Stands in for a reverse proxy: a TCP address in front of `WeTTY`'s Unix socket.
+async fn proxy(socket: std::path::PathBuf) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("proxy listens");
+    let address = listener.local_addr().expect("proxy address");
+    tokio::spawn(async move {
+        while let Ok((mut browser, _)) = listener.accept().await {
+            let socket = socket.clone();
+            tokio::spawn(async move {
+                if let Ok(mut server) = tokio::net::UnixStream::connect(&socket).await {
+                    let _ = tokio::io::copy_bidirectional(&mut browser, &mut server).await;
+                }
+            });
+        }
+    });
+    address
+}
+
+/// The message a server refuses to start with.
+async fn refusal(config: StartConfig) -> String {
+    match wetty_server::start(config).await {
+        Err(wetty_server::error::Error::Config(error)) => error.to_string(),
+        other => panic!("expected a refused configuration, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_loopback_tcp_proxy_is_refused_at_startup() {
+    for address in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+        let mut config = StartConfig::new(server_config("/"), command_config(None));
+        config.backend = Some(BackendKind::Pty);
+        config.auth.mode = AuthMode::Proxy;
+        config.auth.trusted_proxies = vec![address.parse().expect("address")];
+        assert!(refusal(config).await.contains("loopback"), "{address}");
+    }
+}
+
+#[tokio::test]
+async fn a_custom_pty_command_needs_an_explicit_exception_once_users_sign_in() {
+    let mut commands = command_config(None);
+    commands.command = "/bin/bash".into();
+    let mut config = StartConfig::new(server_config("/"), commands);
+    config.backend = Some(BackendKind::Pty);
+    assert!(refusal(config.clone()).await.contains("allowSharedCommand"));
+    config.auth.allow_shared_command = true;
+    let running = wetty_server::start(config).await.expect("server starts");
+    running.trigger.fire();
 }
 
 fn base(running: &Running) -> String {

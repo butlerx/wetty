@@ -19,7 +19,9 @@ pub mod telemetry;
 
 use std::net::SocketAddr;
 
-use config::{AuthConfig, AuthMode, BackendKind, CommandConfig, Listen, RexConfig, ServerConfig};
+use config::{
+    AuthConfig, AuthMode, BackendKind, CommandConfig, Listen, ProxyPeers, RexConfig, ServerConfig,
+};
 use error::Error;
 use routes::Listener;
 use shutdown::{Shutdown, Trigger};
@@ -85,11 +87,24 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         )
         .into());
     }
-    if auth.mode == AuthMode::Proxy && auth.trusted_proxies.is_empty() {
-        return Err(config::ConfigError::Authentication(
-            config::auth::AuthConfigError::MissingTrustedProxies,
-        )
-        .into());
+    auth.proxy_peers = match server.listen {
+        Listen::Tcp { .. } => ProxyPeers::Addresses,
+        Listen::Unix(_) => ProxyPeers::UnixSocket,
+    };
+    if auth.mode == AuthMode::Proxy && auth.proxy_peers == ProxyPeers::Addresses {
+        check_trusted_proxies(&auth.trusted_proxies).map_err(config::ConfigError::from)?;
+    }
+    if backend == BackendKind::Pty
+        && auth.mode != AuthMode::Disabled
+        && !auth.allow_shared_command
+        && commands.command != "login"
+    {
+        return Err(
+            config::ConfigError::from(config::auth::AuthConfigError::SharedCommand(
+                commands.command,
+            ))
+            .into(),
+        );
     }
     if auth.session_timeout.is_zero()
         || auth.session_timeout > std::time::Duration::from_secs(86400)
@@ -148,6 +163,22 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         trigger,
         task,
     })
+}
+
+/// Over TCP a proxy is known only by its address, so there must be one, and it
+/// can't be one that every local user shares.
+fn check_trusted_proxies(
+    proxies: &[std::net::IpAddr],
+) -> Result<(), config::auth::AuthConfigError> {
+    use config::auth::AuthConfigError;
+
+    if proxies.is_empty() {
+        return Err(AuthConfigError::MissingTrustedProxies);
+    }
+    proxies
+        .iter()
+        .find(|proxy| proxy.to_canonical().is_loopback())
+        .map_or(Ok(()), |proxy| Err(AuthConfigError::LoopbackProxy(*proxy)))
 }
 
 async fn bind(server: &ServerConfig) -> Result<Listener, Error> {

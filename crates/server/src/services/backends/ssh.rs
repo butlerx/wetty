@@ -93,6 +93,10 @@ pub enum SshBackendError {
     InvalidBracketedHost { host: String },
     #[error("SSH destination {host:?} and username {user:?} must be valid and nonempty")]
     InvalidDestination { host: String, user: String },
+    #[error(
+        "The URL may not choose the SSH user {user:?}: this server signs in to SSH with its own credentials. Open the terminal without a username."
+    )]
+    UserNotAllowed { user: String },
     #[error("invalid SSH destination port {value:?}: {source}")]
     InvalidPort {
         value: String,
@@ -1306,6 +1310,33 @@ mod tests {
         config.command = "printf '%s' 'hello; world'".into();
         let exec = Destination::new(&config, &connection, "alice").expect("exec target");
         assert_eq!(exec.command.as_deref(), Some("printf '%s' 'hello; world'"));
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_visitor_cannot_name_another_user_in_the_host_override() {
+        let mut config = config();
+        config.ssh.allow_remote_hosts = true;
+        config.ssh.key = Some("/keys/wetty".into());
+        let signed_in = |host| {
+            let connection = referer(&[("host", host)]);
+            async move {
+                commands::Connection {
+                    authorization: Some(crate::services::auth::testing::signed_in("alice").await),
+                    ..connection
+                }
+            }
+        };
+        let connection = signed_in("root@other.example.com").await;
+        assert!(matches!(
+            Destination::new(&config, &connection, "alice"),
+            Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
+        ));
+        for host in ["alice@other.example.com", "other.example.com"] {
+            let connection = signed_in(host).await;
+            let destination = Destination::new(&config, &connection, "alice").expect("own account");
+            assert_eq!(destination.user, "alice");
+            assert_eq!(destination.host, "other.example.com");
+        }
     }
 
     #[test]

@@ -143,14 +143,7 @@ impl SessionService {
                         client.logout();
                         return SessionEnd::SpawnFailure;
                     }
-                }
-                .or_else(|| {
-                    connection
-                        .authorization
-                        .as_ref()
-                        .map(|authorization| authorization.identity().username.clone())
-                        .filter(|user| user != "anonymous")
-                });
+                };
                 let user = match user {
                     Some(user) => user,
                     None => match login_prompt::ask(client, inbox).await {

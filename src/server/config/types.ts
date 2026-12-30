@@ -32,6 +32,8 @@ export interface Authentication {
   /** Absolute browser-visit lifetime, in seconds. */
   sessionTimeout?: number;
   allowInsecure?: boolean;
+  /** Let every signed-in user run a custom PTY command as WeTTY's own account. */
+  allowSharedCommand?: boolean;
 }
 
 export interface Rex {

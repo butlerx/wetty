@@ -27,6 +27,7 @@ export interface NativeAuthOptions {
   trustedProxies?: string[];
   sessionTimeout?: number;
   allowInsecure?: boolean;
+  allowSharedCommand?: boolean;
 }
 
 export interface NativeRexOptions {

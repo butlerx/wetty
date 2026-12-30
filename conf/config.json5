@@ -23,6 +23,7 @@
       pamService: 'wetty',
       sessionTimeout: 3600,
       allowInsecure: false,
+      allowSharedCommand: false,
       trustedProxies: [],
     },
     allowedOrigins: ['http://localhost:3000'],

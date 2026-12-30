@@ -113,7 +113,8 @@ export class VisitAuth {
         signal: controller.signal,
       });
       if (generation !== this.#generation) throw new AuthenticationRequired();
-      if (response.status === 401 || response.status === 403) {
+      // A 403 refuses this one request, such as its origin; the visit is still signed in.
+      if (response.status === 401) {
         this.expire();
         throw new AuthenticationRequired();
       }
@@ -152,7 +153,7 @@ export class VisitAuth {
       credentials: 'same-origin',
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!response.ok && response.status !== 401 && response.status !== 403) {
+    if (!response.ok && response.status !== 401) {
       throw new Error('Local sign-out complete; server revocation failed.');
     }
   }

@@ -219,9 +219,8 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                         .and_then(|value| value.to_str().ok())
                         .map(str::to_owned)
                 }),
-                // Identity comes from AuthService, never a browser-provided username header.
-                remote_user: None,
                 remote_address: peer.map(|peer| peer.ip()),
+                // Identity comes from AuthService, never a browser-provided username header.
                 authorization: Some(authorization),
                 session_id: selectors.get("session_id").cloned(),
                 block_id: selectors.get("block_id").cloned(),

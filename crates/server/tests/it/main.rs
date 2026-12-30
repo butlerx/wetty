@@ -11,6 +11,7 @@ mod pages;
 mod terminals;
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use wetty_server::config::server::MissingOrigin;
@@ -21,8 +22,9 @@ use wetty_server::config::{
 
 pub const ORIGIN: &str = "http://localhost:3000";
 
-/// A build directory with a stand-in client.
-pub fn build_dir() -> PathBuf {
+/// A build directory with a stand-in client, written once: a test may be
+/// reading it while another starts its server.
+static BUILD_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     let dir = std::env::temp_dir().join(format!("wetty-it-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("client")).expect("create build dir");
     std::fs::write(
@@ -36,6 +38,10 @@ pub fn build_dir() -> PathBuf {
     )
     .expect("write sw");
     dir
+});
+
+pub fn build_dir() -> PathBuf {
+    BUILD_DIR.clone()
 }
 
 pub fn server_config(base: &str) -> ServerConfig {

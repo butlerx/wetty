@@ -13,6 +13,7 @@ describe('backend and authentication configuration', () => {
     expect(config.server.auth?.mode).to.equal('pam');
     expect(config.server.auth?.pamService).to.equal('wetty');
     expect(config.server.auth?.allowInsecure).to.equal(false);
+    expect(config.server.auth?.allowSharedCommand).to.equal(false);
     expect(config.server.auth?.trustedProxies).to.deep.equal([]);
     expect(config.server.rex?.userSockets).to.equal(undefined);
     expect(config.server).not.to.have.property('authMode');
@@ -42,12 +43,19 @@ describe('backend and authentication configuration', () => {
     config.server.auth = { mode: 'pam', pamService: 'custom', sessionTimeout: 120, allowInsecure: true };
     config.server.rex = { ownershipFile: '/private/owners', userSockets: { alice: '/alice.sock' } };
     const merged = mergeCliConf(
-      { _: [], $0: 'wetty', 'allow-insecure-auth': false, 'rex-ownership-file': '/other/owners' },
+      {
+        _: [],
+        $0: 'wetty',
+        'allow-insecure-auth': false,
+        'allow-shared-command': true,
+        'rex-ownership-file': '/other/owners',
+      },
       config,
     );
     expect(merged.server.auth).to.deep.equal({
       ...config.server.auth,
       allowInsecure: false,
+      allowSharedCommand: true,
       trustedProxies: undefined,
     });
     expect(merged.server.rex).to.deep.equal({ ...config.server.rex, ownershipFile: '/other/owners' });

@@ -8,7 +8,7 @@ pub mod backend;
 pub mod server;
 pub mod ssh;
 
-pub use auth::{AuthConfig, AuthMode};
+pub use auth::{AuthConfig, AuthMode, ProxyPeers};
 pub use backend::{BackendKind, RexConfig};
 
 pub use server::{

@@ -39,6 +39,8 @@ export interface ConnectionOptions {
 }
 
 export const AUTH_REQUIRED = 'Authentication required';
+/** One request was refused, such as for its origin; the visit is still signed in. */
+export const REQUEST_REFUSED = 'The server refused this request';
 
 /** What the transports need from the browser; tests pass fakes. */
 export interface TransportEnvironment {
@@ -317,7 +319,7 @@ function openEventStream(
         });
         if (isClosed()) return;
         if (response.status === 401 || response.status === 403) {
-          fail(AUTH_REQUIRED);
+          fail(response.status === 401 ? AUTH_REQUIRED : REQUEST_REFUSED);
           return;
         }
         if (response.status !== 200 || response.body == null) {
@@ -387,7 +389,7 @@ function openEventStream(
         body: message.kind === 'input' ? message.bytes : JSON.stringify(message.control),
       });
       if (response.status === 401 || response.status === 403) {
-        fail(AUTH_REQUIRED);
+        fail(response.status === 401 ? AUTH_REQUIRED : REQUEST_REFUSED);
         return;
       }
       if (response.status === 404) {

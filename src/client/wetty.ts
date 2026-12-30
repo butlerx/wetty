@@ -8,6 +8,7 @@ import { disconnect } from './wetty/disconnect';
 import { overlay, terminal as terminalElement } from './wetty/disconnect/elements';
 import { verifyPrompt } from './wetty/disconnect/verify';
 import { FileDownloader } from './wetty/download';
+import { responseError } from './wetty/errors';
 import { FlowControlClient } from './wetty/flowcontrol';
 import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
@@ -148,7 +149,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
 
 async function openVisit(): Promise<void> {
   const response = await auth.request('/backend');
-  if (!response.ok) throw new Error('Backend unavailable');
+  if (!response.ok) throw await responseError(response, 'Backend unavailable');
   const backend = (await response.json()) as { backend: string; username: string };
   if (root === null || auth.token === undefined || unloading) return;
   if (!['pty', 'ssh', 'rex'].includes(backend.backend)) throw new Error('Unsupported backend');

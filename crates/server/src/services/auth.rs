@@ -19,7 +19,7 @@ use serde::Serialize;
 use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 
-use crate::config::auth::{AuthConfig, AuthMode};
+use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
 use crate::state::AppState;
 
 const MAX_SESSIONS: usize = 4096;
@@ -28,11 +28,12 @@ const ATTEMPTS_PER_PEER: usize = 10;
 const ATTEMPTS_GLOBAL: usize = 120;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const PAM_CONCURRENCY: usize = 8;
-const PAM_TIMEOUT: Duration = Duration::from_secs(30);
+/// Shorter than the HTTP request timeout, so the browser gets this service's error.
+pub(crate) const PAM_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_USERNAME_BYTES: usize = 256;
 const MAX_PASSWORD_BYTES: usize = 4096;
 /// Only this header carries proxy identity, and only at login from a trusted
-/// socket peer. `X-Forwarded-For` is never consulted.
+/// peer or over a Unix socket. `X-Forwarded-For` is never consulted.
 pub const PROXY_IDENTITY_HEADER: &str = "remote-user";
 const WS_TOKEN_PREFIX: &str = "wetty-auth.";
 
@@ -48,6 +49,7 @@ pub struct Identity {
 #[derive(Clone)]
 pub struct Authorized {
     identity: Identity,
+    verified: bool,
     lease: Lease,
 }
 
@@ -55,6 +57,7 @@ impl fmt::Debug for Authorized {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Authorized")
             .field("identity", &self.identity)
+            .field("verified", &self.verified)
             .field("lease", &"[REDACTED]")
             .finish()
     }
@@ -70,6 +73,12 @@ impl Authorized {
     #[must_use]
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// The username, unless authentication is disabled and nobody vouched for it.
+    #[must_use]
+    pub fn verified_username(&self) -> Option<&str> {
+        self.verified.then_some(self.identity.username.as_str())
     }
 
     /// Resolves on logout, absolute expiry, service shutdown or destruction.
@@ -346,6 +355,7 @@ impl AuthService {
                 identity: Identity {
                     username: "anonymous".to_owned(),
                 },
+                verified: false,
                 lease: Lease {
                     revoked: self.inner.shutdown.subscribe(),
                     expires_at: None,
@@ -362,6 +372,7 @@ impl AuthService {
         let session = sessions.get(&token).ok_or(AuthError::Unauthorized)?;
         Ok(Authorized {
             identity: session.identity.clone(),
+            verified: true,
             lease: Lease {
                 revoked: session.revoked.subscribe(),
                 expires_at: Some(session.expires_at),
@@ -451,8 +462,14 @@ impl AuthService {
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
     ) -> Result<Identity, AuthError> {
-        let peer = peer.ok_or(AuthError::Unauthorized)?;
-        if !self.config().trusted_proxies.contains(&peer.ip()) {
+        let trusted = match peer.map(|peer| peer.ip()) {
+            None => self.config().proxy_peers == ProxyPeers::UnixSocket,
+            // Any local user can connect from loopback, so it identifies no proxy.
+            Some(ip) => {
+                !ip.to_canonical().is_loopback() && self.config().trusted_proxies.contains(&ip)
+            }
+        };
+        if !trusted {
             return Err(AuthError::Unauthorized);
         }
         let mut identities = headers.get_all(PROXY_IDENTITY_HEADER).iter();
@@ -636,6 +653,34 @@ impl FromRequestParts<Arc<AppState>> for Authorized {
             .get::<ConnectInfo<SocketAddr>>()
             .map(|info| info.0);
         std::future::ready(state.auth().authorize(&parts.headers, peer))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// A visit signed in as `username`, through a proxy on a Unix socket.
+    pub(crate) async fn signed_in(username: &str) -> Authorized {
+        let service = AuthService::new(AuthConfig {
+            mode: AuthMode::Proxy,
+            proxy_peers: ProxyPeers::UnixSocket,
+            ..AuthConfig::default()
+        });
+        let identity = [(
+            http::HeaderName::from_static(PROXY_IDENTITY_HEADER),
+            username.parse().expect("header value"),
+        )];
+        let login = service
+            .login(None, None, &HeaderMap::from_iter(identity), None)
+            .await
+            .expect("signed in");
+        let bearer = format!("Bearer {}", login.token)
+            .parse()
+            .expect("header value");
+        service
+            .authorize(&HeaderMap::from_iter([(AUTHORIZATION, bearer)]), None)
+            .expect("authorized")
     }
 }
 

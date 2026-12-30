@@ -158,6 +158,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
         trustedProxies: opts['trusted-proxy'],
         sessionTimeout: opts['auth-session-timeout'],
         allowInsecure: opts['allow-insecure-auth'],
+        allowSharedCommand: opts['allow-shared-command'],
       } as Record<string, confValue>),
     } as Record<string, confValue>),
   );

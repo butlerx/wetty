@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rex::api::events::{ServerEvent, SessionEvent};
 use rex::api::{block, server, session, terminal, types};
 use rex::data::{TerminalChunk, TerminalStream};
 use rex::layout::Layout;
-use rex::{BlockRef, Client, Endpoint};
+use rex::{BlockRef, Client, Endpoint, Event, Events};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -23,6 +24,8 @@ use ownership::Ownership;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_CHUNK: usize = 8192;
+/// How long a redraw waits after one failed for a reason that may pass.
+const REDRAW_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RexError {
@@ -809,6 +812,8 @@ impl SingleAccountService {
         store.require(owner, id)?;
         validate_id(block_id)?;
         let client = self.client(owner, &mut store).await?;
+        // Before the first view, so no later change to it is missed.
+        let events = client.events();
         let attached = timed(client.call(session::Attach {
             session_id: id.to_owned(),
         }))
@@ -835,52 +840,102 @@ impl SingleAccountService {
         store.require(owner, id)?;
         let block = BlockRef::new(id, block_id);
         let stream = timed(TerminalStream::open(&client, &block)).await?;
+        let host = store.server_id()?.to_owned();
         let (spawned, io) = RemoteIo::new();
-        tokio::spawn(run_terminal(
-            self.clone(),
-            owner.to_owned(),
+        let pane = Pane {
             client,
-            attached.client_id,
+            client_id: attached.client_id,
+            host,
             block,
-            stream,
-            io,
-        ));
+            access: Access::Stale,
+        };
+        tokio::spawn(run_terminal(pane, events, stream, io));
         Ok(spawned)
     }
+}
 
-    async fn input(
-        &self,
-        owner: &str,
-        client: &Client,
-        client_id: &str,
-        block: &BlockRef,
-        input: RemoteInput,
-    ) -> Result<(), RexError> {
-        self.require_account(owner)?;
-        let store = self.inner.ownership.lock().await;
-        store.require(owner, &block.session_id)?;
-        let view = read_view(client, &block.session_id, &store).await?;
-        require_native_owner(find_block(&view, &block.block_id)?, client_id)?;
+/// What the last session view said about a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// The session may have changed since; read its view again before relying on it.
+    Stale,
+    /// On this account's host, but controlled by another client.
+    Viewer,
+    /// On this account's host, and free for this client to type into.
+    Owner,
+}
+
+/// One open terminal pane. [`SingleAccountService::open_terminal`] has already
+/// checked that its session belongs to the signed-in user.
+struct Pane {
+    client: Client,
+    client_id: String,
+    /// The account's own Rex host.
+    host: String,
+    block: BlockRef,
+    access: Access,
+}
+
+impl Pane {
+    /// Reads the session's view again, only if it may have changed. Needs no
+    /// ownership lock: a session leaves its user only by being destroyed, and
+    /// then it has no view.
+    async fn refresh(&mut self) -> Result<Access, RexError> {
+        if self.access == Access::Stale {
+            let view = read_host_view(&self.client, &self.block.session_id, &self.host).await?;
+            let block = find_block(&view, &self.block.block_id)?;
+            self.access = match require_native_owner(block, &self.client_id) {
+                Ok(()) => Access::Owner,
+                Err(_) => Access::Viewer,
+            };
+        }
+        Ok(self.access)
+    }
+
+    /// Notes that `event` may have changed what [`Self::refresh`] checked.
+    fn observe(&mut self, event: &Result<Event, rex::Error>) {
+        let unrelated = matches!(
+            event,
+            Ok(Event { event: ServerEvent::Session(envelope), .. })
+                if envelope.session_id != self.block.session_id
+                    || matches!(envelope.event, SessionEvent::BlockEvent(_))
+        );
+        if !unrelated {
+            self.access = Access::Stale;
+        }
+    }
+
+    /// Whether `error` means the pane is gone, rather than one request refused.
+    fn is_lost(&self, error: RexError) -> bool {
+        error == RexError::NotFound || self.client.is_closed()
+    }
+
+    async fn input(&mut self, input: RemoteInput) -> Result<(), RexError> {
+        if self.refresh().await? != Access::Owner {
+            return Err(RexError::Conflict);
+        }
         match input {
             RemoteInput::Bytes(bytes) => {
                 // The RPC accepts text, not arbitrary bytes. Reject invalid UTF-8 explicitly,
                 // never lossy-convert keystrokes or send them on the data websocket.
                 let data = String::from_utf8(bytes).map_err(|_| RexError::Invalid)?;
                 let expected = i64::try_from(data.len()).map_err(|_| RexError::Invalid)?;
-                let written = timed(client.call_block(block, terminal::Write { data })).await?;
+                let written = timed(
+                    self.client
+                        .call_block(&self.block, terminal::Write { data }),
+                )
+                .await?;
                 if written.bytes_written != expected {
                     return Err(RexError::Connection);
                 }
             }
             RemoteInput::Resize(size) => {
-                if size.cols == 0 || size.rows == 0 {
-                    return Err(RexError::Invalid);
-                }
-                timed(client.call_block(
-                    block,
+                timed(self.client.call_block(
+                    &self.block,
                     terminal::Resize {
-                        columns: u64::from(size.cols),
-                        rows: u64::from(size.rows),
+                        // A hidden pane can measure as nothing; Rex needs at least one cell.
+                        columns: u64::from(size.cols.max(1)),
+                        rows: u64::from(size.rows.max(1)),
                         cell_width_px: None,
                         cell_height_px: None,
                     },
@@ -889,6 +944,30 @@ impl SingleAccountService {
             }
         }
         Ok(())
+    }
+
+    async fn vt_snapshot(&mut self) -> Result<String, RexError> {
+        self.refresh().await?;
+        let snapshot = timed(self.client.call_block(
+            &self.block,
+            terminal::Format {
+                format: Some("vt".into()),
+                extra_charsets: Some(true),
+                extra_cursor: Some(true),
+                extra_modes: Some(true),
+                extra_keyboard: Some(true),
+                extra_palette: Some(true),
+                extra_scrolling_region: Some(true),
+                extra_style: Some(true),
+                extra_tabstops: Some(true),
+                ..Default::default()
+            },
+        ))
+        .await?;
+        if snapshot.id.is_some() || snapshot.content.len() > 1024 * 1024 {
+            return Err(RexError::Invalid);
+        }
+        Ok(format!("\u{1b}c{}", snapshot.content))
     }
 }
 
@@ -902,6 +981,10 @@ async fn timed<T>(
 }
 
 async fn read_view(client: &Client, id: &str, store: &Ownership) -> Result<Value, RexError> {
+    read_host_view(client, id, store.server_id()?).await
+}
+
+async fn read_host_view(client: &Client, id: &str, host: &str) -> Result<Value, RexError> {
     // This is a fixed SDK method, not user-controlled RPC passthrough. Retain unknown
     // fields, block flavors and layer kinds instead of reserializing lossy SDK types.
     let view = timed(client.call_raw("session.view", json!({ "session_id": id })))
@@ -910,11 +993,6 @@ async fn read_view(client: &Client, id: &str, store: &Ownership) -> Result<Value
     if !view.is_object() || view["session_id"].as_str() != Some(id) {
         return Err(RexError::Connection);
     }
-    let host = store
-        .assignments
-        .server_id
-        .as_deref()
-        .ok_or(RexError::Storage)?;
     // Native Rex clients may place remote-account blocks into an owned session.
     // Never expose or operate those blocks via this account's control connection.
     if layers(&view)
@@ -1078,46 +1156,19 @@ impl SnapshotMode {
     }
 }
 
-impl SingleAccountService {
-    async fn vt_snapshot(
-        &self,
-        owner: &str,
-        client: &Client,
-        block: &BlockRef,
-    ) -> Result<String, RexError> {
-        self.require_account(owner)?;
-        let store = self.inner.ownership.lock().await;
-        store.require(owner, &block.session_id)?;
-        read_view(client, &block.session_id, &store).await?;
-        let snapshot = timed(client.call_block(
-            block,
-            terminal::Format {
-                format: Some("vt".into()),
-                extra_charsets: Some(true),
-                extra_cursor: Some(true),
-                extra_modes: Some(true),
-                extra_keyboard: Some(true),
-                extra_palette: Some(true),
-                extra_scrolling_region: Some(true),
-                extra_style: Some(true),
-                extra_tabstops: Some(true),
-                ..Default::default()
-            },
-        ))
-        .await?;
-        if snapshot.id.is_some() || snapshot.content.len() > 1024 * 1024 {
-            return Err(RexError::Invalid);
-        }
-        Ok(format!("\u{1b}c{}", snapshot.content))
-    }
+/// Shows `error` in the terminal, after any `output` still waiting.
+fn report_input(output: &mut Option<String>, error: RexError) {
+    let notice = format!("\r\n[WeTTY: input may not have been delivered. {error}]\r\n");
+    output.get_or_insert_default().push_str(&notice);
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "One select loop owns the pane's state; splitting it would hide the order of its arms."
+)]
 async fn run_terminal(
-    service: SingleAccountService,
-    owner: String,
-    client: Client,
-    client_id: String,
-    block: BlockRef,
+    mut pane: Pane,
+    mut events: Events,
     mut stream: TerminalStream,
     mut io: RemoteIo,
 ) {
@@ -1130,6 +1181,9 @@ async fn run_terminal(
     let mut mode = SnapshotMode::default();
     let mut dirty = false;
     let mut render_at = None;
+    let mut connected = true;
+    // The last input failure shown, so a held key doesn't fill the screen with it.
+    let mut reported = None;
     loop {
         if output.is_none() && !bytes.is_empty() {
             let next = bytes.split_to(bytes.len().min(OUTPUT_CHUNK));
@@ -1160,30 +1214,53 @@ async fn run_terminal(
             biased;
             _ = &mut io.stop => break,
             changed = io.paused.changed() => { if changed.is_err() { break; } }
+            event = events.recv(), if connected => {
+                connected = !matches!(event, Err(rex::Error::ConnectionLost(_)));
+                pane.observe(&event);
+            }
             permit = output_tx.reserve(), if output.is_some() && !paused => {
                 let Ok(permit) = permit else { break; };
                 if let Some(text) = output.take() { permit.send(text); }
             }
             () = render, if dirty && output.is_none() && bytes.is_empty() && !paused => {
-                tokio::select! {
+                let snapshot = tokio::select! {
                     _ = &mut io.stop => break,
-                    snapshot = service.vt_snapshot(&owner, &client, &block) => {
-                        match snapshot {
-                            Ok(frame) => bytes = bytes::Bytes::from(frame),
-                            Err(_) if ended => {},
-                            Err(_) => { io.finish(1); break; }
-                        }
-                    }
-                }
+                    snapshot = pane.vt_snapshot() => snapshot,
+                };
                 dirty = false;
                 render_at = None;
+                match snapshot {
+                    Ok(frame) => bytes = bytes::Bytes::from(frame),
+                    // The program is over: report that rather than wait for a last redraw.
+                    Err(_) if ended || exited.is_some() => {}
+                    // An incomplete redraw would show the wrong screen; it fails explicitly.
+                    Err(error) if error == RexError::Invalid || pane.is_lost(error) => {
+                        io.finish(1);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "Rex redraw failed; trying again");
+                        dirty = true;
+                        render_at = Some(tokio::time::Instant::now() + REDRAW_RETRY);
+                    }
+                }
             }
             input = io.input.recv() => {
                 let Some(input) = input else { break; };
-                tokio::select! {
+                let typed = matches!(input, RemoteInput::Bytes(_));
+                let result = tokio::select! {
                     _ = &mut io.stop => break,
-                    result = service.input(&owner, &client, &client_id, &block, input) => {
-                        if result.is_err() { io.finish(1); break; }
+                    result = pane.input(input) => result,
+                };
+                match result {
+                    Ok(()) => reported = None,
+                    Err(error) if pane.is_lost(error) => { io.finish(1); break; }
+                    // Never sent again: a request that timed out may still have arrived.
+                    Err(error) => {
+                        tracing::debug!(%error, typed, "Rex terminal request failed");
+                        if typed && reported.replace(error) != Some(error) {
+                            report_input(&mut output, error);
+                        }
                     }
                 }
             }
@@ -1981,47 +2058,177 @@ mod tests {
         );
     }
 
+    async fn pane(service: &SingleAccountService) -> Pane {
+        let mut store = service.inner.ownership.lock().await;
+        Pane {
+            client: service.client("alice", &mut store).await.expect("client"),
+            client_id: "client:wetty".into(),
+            host: store.server_id().expect("bound host").to_owned(),
+            block: BlockRef::new("session:alice", "block:one"),
+            access: Access::Stale,
+        }
+    }
+
     #[tokio::test]
-    async fn input_rejects_non_utf8_and_invalid_resize_without_block_rpc() {
+    async fn input_rejects_non_utf8_without_block_rpc_and_clamps_empty_resizes() {
         let (mock, service) = fixture().await;
         assign(&service, "alice", "session:alice").await;
         mock.reply(
             "session.view",
             shell_view("session:alice", Some("client:wetty")),
         );
-        let client = {
-            let mut store = service.inner.ownership.lock().await;
-            service.client("alice", &mut store).await.expect("client")
-        };
-        let block = BlockRef::new("session:alice", "block:one");
+        mock.reply("com.superlogical.terminal.resize", json!({}));
+        let mut pane = pane(&service).await;
         assert_eq!(
-            service
-                .input(
-                    "alice",
-                    &client,
-                    "client:wetty",
-                    &block,
-                    RemoteInput::Bytes(vec![0xff])
-                )
-                .await,
-            Err(RexError::Invalid)
-        );
-        assert_eq!(
-            service
-                .input(
-                    "alice",
-                    &client,
-                    "client:wetty",
-                    &block,
-                    RemoteInput::Resize(crate::models::Dimensions { cols: 0, rows: 24 })
-                )
-                .await,
+            pane.input(RemoteInput::Bytes(vec![0xff])).await,
             Err(RexError::Invalid)
         );
         assert!(
             mock.requests()
                 .iter()
                 .all(|r| !r.method.starts_with("com.superlogical.terminal."))
+        );
+        assert_eq!(
+            pane.input(RemoteInput::Resize(crate::models::Dimensions {
+                cols: 0,
+                rows: 24
+            }))
+            .await,
+            Ok(())
+        );
+        assert!(
+            mock.requests()
+                .iter()
+                .any(|r| r.method == "com.superlogical.terminal.resize"
+                    && r.payload["args"]["columns"] == 1
+                    && r.payload["args"]["rows"] == 24)
+        );
+    }
+
+    fn view_changed(session_id: &str) -> ServerEvent {
+        ServerEvent::Session(rex::api::events::SessionEnvelope {
+            session_id: session_id.into(),
+            event: SessionEvent::SessionViewChanged(rex::api::events::SessionViewChanged {
+                revision: 2,
+            }),
+        })
+    }
+
+    fn requests(mock: &MockServer, method: &str) -> usize {
+        mock.requests()
+            .iter()
+            .filter(|request| request.method == method)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn typing_reads_the_view_again_only_after_the_session_changes() {
+        let (mock, service) = fixture().await;
+        assign(&service, "alice", "session:alice").await;
+        mock.reply(
+            "session.view",
+            shell_view("session:alice", Some("client:wetty")),
+        );
+        mock.reply(
+            "com.superlogical.terminal.write",
+            json!({"bytes_written":1}),
+        );
+        let mut pane = pane(&service).await;
+        // Another pane's workspace change holds this for as long as it takes.
+        let _busy = service.inner.ownership.lock().await;
+        let mut events = pane.client.events();
+        for _ in 0..3 {
+            pane.input(RemoteInput::Bytes(b"x".to_vec()))
+                .await
+                .expect("typed");
+        }
+        assert_eq!(requests(&mock, "session.view"), 1);
+        mock.emit(view_changed("session:other"));
+        pane.observe(&events.recv().await);
+        assert_eq!(pane.access, Access::Owner);
+        mock.emit(view_changed("session:alice"));
+        pane.observe(&events.recv().await);
+        mock.reply(
+            "session.view",
+            shell_view("session:alice", Some("client:native")),
+        );
+        assert_eq!(
+            pane.input(RemoteInput::Bytes(b"x".to_vec())).await,
+            Err(RexError::Conflict)
+        );
+        assert_eq!(requests(&mock, "session.view"), 2);
+        assert_eq!(requests(&mock, "com.superlogical.terminal.write"), 3);
+    }
+
+    #[tokio::test]
+    async fn a_refused_keystroke_keeps_the_pane_and_a_missing_block_ends_it() {
+        let (mock, service) = fixture().await;
+        assign(&service, "alice", "session:alice").await;
+        let healthy = shell_view("session:alice", Some("client:wetty"));
+        let mut with_remote_block = healthy.clone();
+        with_remote_block["windows"][0]["layers"][0]["blocks"]
+            .as_array_mut()
+            .expect("blocks")
+            .push(json!({"block_id":"block:remote","host_id":"other-host"}));
+        mock.reply("session.view", healthy.clone());
+        mock.reply(
+            "session.own_block",
+            json!({"blocks":[{"block_id":"block:one","owner":"client:wetty"}]}),
+        );
+        mock.on("com.superlogical.terminal.write", |request| {
+            Ok(json!({"bytes_written":request["args"]["data"].as_str().expect("text").len()}))
+        });
+        let (ticket, stream) = mock.data_stream(rex::data::TERMINAL_SUBPROTOCOL);
+        stream.push(b"ready");
+        mock.reply(
+            "data.connect",
+            json!({"ticket":ticket,"expires_in_ms":60000}),
+        );
+        let mut spawned = service
+            .terminal("alice", "session:alice", "block:one")
+            .await
+            .expect("terminal");
+        assert_eq!(spawned.output.recv().await.expect("output"), "ready");
+        let client = service.inner.client.lock().await.clone().expect("client");
+        // Both subscribers get an event at once, so the pane has it once this one does.
+        let mut events = client.events();
+
+        mock.reply("session.view", with_remote_block);
+        mock.emit(view_changed("session:alice"));
+        events.recv().await.expect("event");
+        spawned.terminal.write(b"a".to_vec()).expect("queued");
+        let notice = tokio::time::timeout(Duration::from_secs(2), spawned.output.recv())
+            .await
+            .expect("notice")
+            .expect("pane is open");
+        assert!(notice.contains("input may not have been delivered"));
+        assert!(spawned.exit.try_recv().is_err(), "the pane is still open");
+
+        mock.reply("session.view", healthy);
+        mock.emit(view_changed("session:alice"));
+        events.recv().await.expect("event");
+        spawned.terminal.write(b"b".to_vec()).expect("queued");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while requests(&mock, "com.superlogical.terminal.write") == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("typing works again");
+
+        mock.fail(
+            "com.superlogical.terminal.write",
+            rex::ErrorCode::NotFound,
+            404,
+            "gone",
+        );
+        spawned.terminal.write(b"c".to_vec()).expect("queued");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), &mut spawned.exit)
+                .await
+                .expect("exit")
+                .expect("status"),
+            1
         );
     }
 

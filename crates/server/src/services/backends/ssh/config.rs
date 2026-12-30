@@ -71,11 +71,13 @@ pub(super) fn resolve_for_user(
     let matched = params.as_ref().map(|config| config.query(&alias));
     let has_file = matched.is_some();
     let matched = matched.as_ref();
-    let user = selected_user
-        .or(host_user)
-        .or_else(|| commands::username(connection, config.ssh.user.as_deref()))
-        .map(str::to_owned)
-        .or_else(|| matched.and_then(|params| params.user.clone()));
+    let user = select_user(
+        config,
+        connection,
+        matched,
+        host_user.map(|user| (user, overrides.contains_key("host"))),
+        selected_user,
+    )?;
     if let Some(user) = &user {
         check_user(&alias, user)?;
     }
@@ -85,21 +87,7 @@ pub(super) fn resolve_for_user(
             let value = expand_tokens(value, &alias, &alias, 22, user.as_deref(), true)?;
             host(&value)
         })?;
-    let port = if let Some(value) = overrides.get("port") {
-        value
-            .parse::<u16>()
-            .map_err(|source| SshBackendError::InvalidPort {
-                value: value.clone(),
-                source,
-            })?
-    } else if !has_file || config.ssh.config_overrides.port {
-        config.ssh.port
-    } else {
-        matched.and_then(|params| params.port).unwrap_or(22)
-    };
-    if port == 0 {
-        return Err(SshBackendError::ZeroPort.into());
-    }
+    let port = select_port(config, matched, overrides.get("port").map(String::as_str))?;
     let auth = if !has_file || config.ssh.config_overrides.auth {
         config.ssh.auth.clone()
     } else {
@@ -147,6 +135,83 @@ pub(super) fn resolve_for_user(
             .and_then(|params| params.identities_only)
             .unwrap_or(false),
     })
+}
+
+/// The account to sign in as: the caller's choice, one named in the destination
+/// (`host_user`, with whether the browser supplied it), or the first that the
+/// page, `WeTTY`, the config file or the visitor's sign-in names.
+///
+/// # Errors
+/// Refuses a browser's `?host=user@host` when the server would sign a verified
+/// visitor in to somebody else's account; `/ssh/<user>` is bound by the same rule.
+fn select_user(
+    config: &CommandConfig,
+    connection: &commands::Connection,
+    matched: Option<&HostParams>,
+    host_user: Option<(&str, bool)>,
+    selected: Option<&str>,
+) -> Result<Option<String>, SshBackendError> {
+    let server_credentials =
+        config.ssh.holds_credentials() || matched.is_some_and(names_credentials);
+    let configured = config
+        .ssh
+        .user
+        .as_deref()
+        .filter(|user| !user.is_empty())
+        .or_else(|| matched.and_then(|params| params.user.as_deref()));
+    let allowed =
+        selected.or_else(|| commands::username(connection, configured, server_credentials));
+    if let Some((user, true)) = host_user
+        && server_credentials
+        && connection.verified_username().is_some()
+        && allowed != Some(user)
+    {
+        return Err(SshBackendError::UserNotAllowed {
+            user: user.to_owned(),
+        });
+    }
+    Ok(selected
+        .or(host_user.map(|(user, _)| user))
+        .or(allowed)
+        .map(str::to_owned))
+}
+
+/// The port from, in order: the browser's permitted override, an explicit
+/// `WeTTY` port, or the config file.
+fn select_port(
+    config: &CommandConfig,
+    matched: Option<&HostParams>,
+    requested: Option<&str>,
+) -> Result<u16, SshBackendError> {
+    let port = match (requested, matched) {
+        (Some(value), _) => {
+            value
+                .parse::<u16>()
+                .map_err(|source| SshBackendError::InvalidPort {
+                    value: value.to_owned(),
+                    source,
+                })?
+        }
+        (None, Some(params)) if !config.ssh.config_overrides.port => params.port.unwrap_or(22),
+        (None, _) => config.ssh.port,
+    };
+    if port == 0 {
+        return Err(SshBackendError::ZeroPort);
+    }
+    Ok(port)
+}
+
+/// Whether the matched entries give the server a key or an agent of its own.
+fn names_credentials(params: &HostParams) -> bool {
+    params
+        .identity_file
+        .iter()
+        .flatten()
+        .any(|path| !path.as_os_str().eq_ignore_ascii_case("none"))
+        || params
+            .identity_agent
+            .as_deref()
+            .is_some_and(|agent| agent != "SSH_AUTH_SOCK" && !agent.eq_ignore_ascii_case("none"))
 }
 
 fn identity_options(
@@ -884,13 +949,6 @@ mod tests {
                 .as_deref(),
             Some("path-user")
         );
-        connection.remote_user = Some("trusted-header".into());
-        assert_eq!(
-            configured_user(&config, &connection)
-                .expect("header user")
-                .as_deref(),
-            Some("trusted-header")
-        );
         assert_eq!(
             configured_user(&base(), &commands::Connection::default()).expect("missing user"),
             None
@@ -903,6 +961,53 @@ mod tests {
                 .as_deref(),
             Some("host-user")
         );
+    }
+
+    #[tokio::test]
+    async fn file_credentials_bind_a_signed_in_visitor_to_the_allowed_account() {
+        let fixture = Fixture::new();
+        for credential in ["IdentityFile /keys/file", "IdentityAgent /run/agent.sock"] {
+            for (file_user, expected) in [("", "alice"), (" User deploy\n", "deploy")] {
+                let mut config = fixture.config(&format!("Host alias\n{file_user} {credential}\n"));
+                config.ssh.allow_remote_hosts = true;
+                let mut connection = commands::Connection {
+                    referer: Some("http://localhost/wetty/ssh/root".into()),
+                    authorization: Some(crate::services::auth::testing::signed_in("alice").await),
+                    ..Default::default()
+                };
+                let user = configured_user(&config, &connection).expect("allowed account");
+                assert_eq!(user.as_deref(), Some(expected));
+
+                connection.referer = Some("http://localhost/wetty?host=root%40alias".into());
+                assert!(matches!(
+                    configured_user(&config, &connection),
+                    Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
+                ));
+
+                connection.referer =
+                    Some(format!("http://localhost/wetty?host={expected}%40alias"));
+                let user = configured_user(&config, &connection).expect("own account");
+                assert_eq!(user.as_deref(), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn only_usable_file_entries_count_as_credentials() {
+        let fixture = Fixture::new();
+        for (entry, expected) in [
+            ("IdentityFile /keys/file", true),
+            ("IdentityAgent /run/agent.sock", true),
+            ("IdentityFile none", false),
+            ("IdentityAgent none", false),
+            ("IdentityAgent SSH_AUTH_SOCK", false),
+            ("Port 2022", false),
+        ] {
+            let config = fixture.config(&format!("Host alias\n {entry}\n"));
+            let path = config.ssh.config.as_deref().expect("config path");
+            let params = load(path).expect("parsed").query("alias");
+            assert_eq!(names_credentials(&params), expected, "{entry}");
+        }
     }
 
     #[test]

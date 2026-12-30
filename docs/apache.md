@@ -67,7 +67,7 @@ with it.
         SSLCertificateKeyFile   /etc/apache2/ssl/foo.key
 
         RedirectMatch ^/$ /wetty/
-        ProxyPass "/wetty" "http://127.0.0.1:3000/wetty"
+        ProxyPass "/wetty" "unix:/run/wetty/wetty.sock|http://localhost/wetty"
 
         <Location / >
                 AuthType Mellon
@@ -119,8 +119,12 @@ After=network.target
 [Service]
 User=wetty
 Type=simple
+Group=www-data
+RuntimeDirectory=wetty
+RuntimeDirectoryMode=0750
+UMask=0007
 WorkingDirectory=/home/wetty/.node_modules/wetty/
-ExecStart=/usr/bin/node . -p 3000 --host 127.0.0.1 --ssh-key /home/wetty/.ssh/wetty --ssh-auth publickey --force-ssh --title "Foo bar terminal services"
+ExecStart=/usr/bin/node . --socket /run/wetty/wetty.sock --auth-mode proxy --allowed-origin https://foo.bar.tld --base /wetty --ssh-key /home/wetty/.ssh/wetty --ssh-auth publickey --force-ssh --title "Foo bar terminal services"
 TimeoutStopSec=20
 KillMode=mixed
 Restart=always
@@ -137,11 +141,10 @@ For your new users to be automatically trusting this SSH key when provisioning, 
 
 You probably don't want local users to impersonate each other, for that you need to make sure that:
 
-1. NodeJS is listening only to localhost: provided by `wetty.service`
-2. **Only** the apache2 process can join the WeTTY port. Else local users will be able to connect and forge a
-   `remote-user` header: provided by
-   `iptables -A OUTPUT -o lo -p tcp --dport 3000 -m owner \! --uid-owner www-data -j DROP`
+1. WeTTY listens only on a Unix socket: provided by `wetty.service`. It refuses to trust a proxy on a loopback address
+2. **Only** the apache2 process can open the socket. Else local users will be able to connect and forge a `remote-user`
+   header: provided by the `Group`, `RuntimeDirectoryMode` and `UMask` settings in `wetty.service`
 3. Validate your WeTTY version does not allow access to `/wetty/ssh/` else again you will be able to impersonate anyone:
    provided by either:
-   1. WeTTY version 2.0.3 and beyond implements this by disabling this feature in case of `remote-user` presence
+   1. WeTTY ignores the username in `/wetty/ssh/` for signed-in users when it holds the SSH key itself, as here
    2. apache2 conf as provided in previous section (containing the `<Location /wetty/ssh/>`)

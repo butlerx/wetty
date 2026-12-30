@@ -31,16 +31,17 @@ Authentication and Rex settings use nested objects:
 
 CLI flags and environment variables map to these nested fields:
 
-| Configuration field          | CLI flag                       | Environment variable               |
-| ---------------------------- | ------------------------------ | ---------------------------------- |
-| `server.backend`             | `--backend`                    | `BACKEND`                          |
-| `server.auth.mode`           | `--auth-mode`                  | `AUTHMODE`                         |
-| `server.auth.pamService`     | `--pam-service`                | `PAMSERVICE`                       |
-| `server.auth.sessionTimeout` | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
-| `server.auth.allowInsecure`  | `--allow-insecure-auth`        | `ALLOWINSECUREAUTH`                |
-| `server.auth.trustedProxies` | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
-| `server.rex.ownershipFile`   | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
-| `server.rex.userSockets`     | Configure in the file          | Configure in the file              |
+| Configuration field              | CLI flag                       | Environment variable               |
+| -------------------------------- | ------------------------------ | ---------------------------------- |
+| `server.backend`                 | `--backend`                    | `BACKEND`                          |
+| `server.auth.mode`               | `--auth-mode`                  | `AUTHMODE`                         |
+| `server.auth.pamService`         | `--pam-service`                | `PAMSERVICE`                       |
+| `server.auth.sessionTimeout`     | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
+| `server.auth.allowInsecure`      | `--allow-insecure-auth`        | `ALLOWINSECUREAUTH`                |
+| `server.auth.allowSharedCommand` | `--allow-shared-command`       | `ALLOWSHAREDCOMMAND`               |
+| `server.auth.trustedProxies`     | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
+| `server.rex.ownershipFile`       | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
+| `server.rex.userSockets`         | Configure in the file          | Configure in the file              |
 
 ## Authentication
 
@@ -79,7 +80,8 @@ database, not the host's or the remote SSH/Rex server's. Do not mount the host's
 make it act as remote authentication.
 
 PAM does not switch WeTTY's UID/GID. The default local PTY command, `login`, performs its own account login. A custom
-PTY program runs with the service account's permissions; do not expose a privileged shell to untrusted accounts.
+PTY program runs with the service account's permissions, whoever signed in, so WeTTY refuses to start with one unless
+`server.auth.allowSharedCommand` is set. Set it only if every user who can sign in may act as that account.
 
 PAM is supported on Linux. Other platforms fail closed when this provider is selected.
 
@@ -88,13 +90,16 @@ PAM is supported on Linux. Other platforms fail closed when this provider is sel
 For trusted PTY/SSH deployments, set `server.auth.mode` to `proxy` and list actual proxy peer IPs in
 `server.auth.trustedProxies`. WeTTY accepts `Remote-User` only from those peers and does not trust `X-Forwarded-For`.
 
+For a proxy on the same machine, listen on a Unix socket with `--socket` instead; `trustedProxies` is then not needed.
+Anyone who can open the socket can claim any identity, so give only the proxy's account write access to it. Loopback
+addresses are refused in `trustedProxies`, because every local user can connect from them.
+
 The proxy must authenticate users, strip client-supplied identity headers, set canonical usernames, and protect the
 browser connection with TLS. Proxy cookies may transit same-origin requests, but WeTTY issues no persistent login
-cookie. A Unix listener currently cannot verify an IP-based proxy identity.
+cookie.
 
-IP-only proxy authentication is not suitable for untrusted users with shell access on the gateway host: they can
-originate requests from the same loopback address. Local account-isolated Rex therefore requires PAM and rejects this
-proxy mode.
+IP-only proxy authentication is not suitable for untrusted users with shell access on the proxy's host: they can
+originate requests from the same address. Local account-isolated Rex therefore requires PAM and rejects this proxy mode.
 
 ### Explicit anonymous access
 
@@ -112,6 +117,12 @@ The SSH backend uses `russh` directly, requests a remote PTY, and starts a shell
 does not launch `ssh`/`sshpass` or allocate a local PTY.
 
 Remote SSH authentication is separate from the WeTTY login provider. An SSH password prompt may follow browser login.
+When WeTTY holds SSH credentials itself (`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` in the
+OpenSSH configuration), a signed-in visitor connects as `ssh.user`, then the configuration's `User`, or as the username
+they signed in with when both are unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming
+another user is refused. Without server-held credentials `/ssh/<user>` still selects the user, because the SSH server
+asks for that user's password.
+
 Supported methods are `password` and `publickey`, including configured keys and Unix SSH agents. The legacy
 `ssh.auth: "none"` means no preference restriction among supported methods, not anonymous SSH login.
 

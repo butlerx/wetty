@@ -27,6 +27,16 @@ impl AuthMode {
     }
 }
 
+/// What tells a trusted proxy from anyone else who connects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProxyPeers {
+    /// Its address is in `trusted_proxies`.
+    #[default]
+    Addresses,
+    /// It could open the Unix socket `WeTTY` listens on: the file's permissions decide.
+    UnixSocket,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthConfigError {
     #[error("server.auth.mode must be pam, proxy, or disabled; unsupported mode: {0:?}")]
@@ -48,6 +58,14 @@ pub enum AuthConfigError {
     )]
     MissingTrustedProxies,
     #[error(
+        "server.auth.trustedProxies cannot trust loopback address {0}: every local user can connect from it and claim any identity. Listen on a Unix socket (server.socket) that only the proxy can open instead"
+    )]
+    LoopbackProxy(IpAddr),
+    #[error(
+        "The PTY backend would run {0:?} as WeTTY's own account for everyone who signs in. Use the login command, or set server.auth.allowSharedCommand if every signed-in user may act as that account"
+    )]
+    SharedCommand(String),
+    #[error(
         "Untrusted-user local Rex requires PAM; IP-only proxy identity can be forged by local shell users"
     )]
     RexRequiresPam,
@@ -65,6 +83,10 @@ pub struct AuthConfig {
     /// Set only from `WeTTY`'s TLS listener, never proxy peer addresses or forwarding headers.
     pub secure_transport: bool,
     pub allow_insecure: bool,
+    /// Lets every signed-in user run a custom PTY command as `WeTTY`'s own account.
+    pub allow_shared_command: bool,
+    /// Set only from `WeTTY`'s listener.
+    pub proxy_peers: ProxyPeers,
 }
 
 impl Default for AuthConfig {
@@ -76,6 +98,8 @@ impl Default for AuthConfig {
             session_timeout: Duration::from_secs(3600),
             secure_transport: false,
             allow_insecure: false,
+            allow_shared_command: false,
+            proxy_peers: ProxyPeers::Addresses,
         }
     }
 }

@@ -328,8 +328,45 @@ async fn proxy_trust_uses_only_the_actual_configured_peer() {
 }
 
 #[tokio::test]
+async fn loopback_peers_never_assert_an_identity_but_a_unix_listener_may() {
+    let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+    let loopback = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(mapped),
+    ];
+    let headers = HeaderMap::from_iter([(
+        http::HeaderName::from_static(PROXY_IDENTITY_HEADER),
+        HeaderValue::from_static("root"),
+    )]);
+    let tcp = with_config(AuthConfig {
+        mode: AuthMode::Proxy,
+        trusted_proxies: loopback.to_vec(),
+        ..AuthConfig::default()
+    });
+    for ip in loopback {
+        assert_eq!(
+            tcp.login(None, None, &headers, Some(SocketAddr::new(ip, 42)))
+                .await
+                .expect_err("any local user could send this"),
+            AuthError::Unauthorized
+        );
+    }
+    let unix = with_config(AuthConfig {
+        mode: AuthMode::Proxy,
+        proxy_peers: ProxyPeers::UnixSocket,
+        ..AuthConfig::default()
+    });
+    let login = unix
+        .login(None, None, &headers, None)
+        .await
+        .expect("only the proxy can open the socket");
+    assert_eq!(login.username, "root");
+}
+
+#[tokio::test]
 async fn proxy_never_falls_back_to_body_credentials_or_duplicate_identity_headers() {
-    let trusted = Ipv4Addr::LOCALHOST;
+    let trusted = Ipv4Addr::new(10, 1, 2, 3);
     let service = with_config(AuthConfig {
         mode: AuthMode::Proxy,
         trusted_proxies: vec![trusted.into()],

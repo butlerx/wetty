@@ -57,6 +57,10 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'boolean',
     description: 'explicitly permit PAM credentials without TLS beyond loopback',
   })
+  .option('allow-shared-command', {
+    type: 'boolean',
+    description: "let every signed-in user run a custom PTY --command as WeTTY's own account",
+  })
   .option('ssh-host', {
     description: 'ssh server host',
     type: 'string',

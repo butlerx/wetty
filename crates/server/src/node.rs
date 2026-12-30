@@ -14,7 +14,8 @@ use tokio::task::JoinHandle;
 use crate::config::server::MissingOrigin;
 use crate::config::{
     AssetMode, AuthConfig, AuthMode, BackendKind, BasePath, CommandConfig, ConfigError, Framing,
-    Listen, OriginPolicy, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig, Transport,
+    Listen, OriginPolicy, ProxyPeers, RexConfig, Secret, ServerConfig, SshConfig, TlsConfig,
+    Transport,
 };
 use crate::error::Error as ServerError;
 use crate::shutdown::Trigger;
@@ -52,6 +53,7 @@ pub struct AuthOptions {
     pub trusted_proxies: Option<Vec<String>>,
     pub session_timeout: Option<f64>,
     pub allow_insecure: Option<bool>,
+    pub allow_shared_command: Option<bool>,
 }
 
 #[derive(Default)]
@@ -364,7 +366,9 @@ fn backend_options(
         trusted_proxies,
         session_timeout: Duration::from_secs_f64(timeout),
         allow_insecure: auth_options.allow_insecure.unwrap_or(false),
+        allow_shared_command: auth_options.allow_shared_command.unwrap_or(false),
         secure_transport: false,
+        proxy_peers: ProxyPeers::Addresses,
     };
     Ok((backend, rex, auth))
 }

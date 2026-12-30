@@ -162,6 +162,14 @@ impl Ownership {
         }
     }
 
+    /// The Rex host the assignments belong to.
+    pub fn server_id(&self) -> Result<&str, RexError> {
+        self.assignments
+            .server_id
+            .as_deref()
+            .ok_or(RexError::Storage)
+    }
+
     pub fn bind(&mut self, server_id: Option<String>) -> Result<(), RexError> {
         self.healthy()?;
         if !server_id.as_deref().is_some_and(|id| valid_text(id, 256)) {

@@ -4,6 +4,7 @@ import 'mocha';
 
 import {
   AUTH_REQUIRED,
+  REQUEST_REFUSED,
   basePath,
   BUSY_RETRY_MS,
   connect,
@@ -349,8 +350,13 @@ describe('terminal transport', () => {
       stream.close();
     });
 
-    it('returns to login on 401/403 from either an SSE stream or a POST, with no retries', async () => {
-      for (const failureRoute of ['stream', 'post']) {
+    it('returns to login only on 401 from either an SSE stream or a POST, with no retries', async () => {
+      for (const [failureRoute, status, reason] of [
+        ['stream', 401, AUTH_REQUIRED],
+        ['post', 401, AUTH_REQUIRED],
+        ['stream', 403, REQUEST_REFUSED],
+        ['post', 403, REQUEST_REFUSED],
+      ] as const) {
         const { env } = environment();
         let stream!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
         const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
@@ -361,8 +367,8 @@ describe('terminal transport', () => {
         let count = 0;
         env.fetch = (url) => {
           count += 1;
-          if (failureRoute === 'stream') return Promise.resolve({ status: 401 });
-          return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status: 403 });
+          if (failureRoute === 'stream') return Promise.resolve({ status });
+          return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status });
         };
         const transport = connect('', 'sse', env, { token: 'visit' });
         const seen = record(transport);
@@ -374,7 +380,7 @@ describe('terminal transport', () => {
           // eslint-disable-next-line no-await-in-loop -- let ordered input POST complete
           await flush();
         }
-        expect(seen[seen.length - 1]).to.deep.equal(['disconnect', AUTH_REQUIRED]);
+        expect(seen[seen.length - 1]).to.deep.equal(['disconnect', reason]);
         expect(count).to.equal(failureRoute === 'stream' ? 1 : 2);
         transport.close?.();
         stream.close();

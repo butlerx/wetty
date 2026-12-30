@@ -65,6 +65,7 @@ export const serverDefault: Server = {
       .filter(Boolean),
     sessionTimeout: positiveIntOr(process.env.AUTHSESSIONTIMEOUT, 3600),
     allowInsecure: process.env.ALLOWINSECUREAUTH === 'true',
+    allowSharedCommand: process.env.ALLOWSHAREDCOMMAND === 'true',
   },
 };
 
