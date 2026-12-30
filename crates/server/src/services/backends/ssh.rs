@@ -53,6 +53,37 @@ impl std::fmt::Display for SshTimeoutStage {
     }
 }
 
+/// A server that sent another key than the one recorded, as `ssh` reports it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+     @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+     @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+     IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\n\
+     Someone could be eavesdropping on you right now (man-in-the-middle attack)!\n\
+     It is also possible that a host key has just been changed.\n\
+     The fingerprint for the {kind} key sent by the remote host is\n\
+     {fingerprint}.\n\
+     Please contact your system administrator.\n\
+     Add correct host key in {} to get rid of this message.\n\
+     Offending {recorded} key in {}:{line}\n\
+     Host key for {host} has changed and you have requested strict checking.\n\
+     Host key verification failed.",
+    add_to.display(), path.display()
+)]
+pub struct ChangedHostKey {
+    pub host: String,
+    /// The type and fingerprint of the key the server sent.
+    pub kind: &'static str,
+    pub fingerprint: String,
+    /// The file the operator can add keys to.
+    pub add_to: PathBuf,
+    /// The type of the key recorded instead, and where.
+    pub recorded: &'static str,
+    pub path: PathBuf,
+    pub line: usize,
+}
+
 /// SSH validation and transport failures retain their concrete causes.
 #[derive(Debug, thiserror::Error)]
 pub enum SshBackendError {
@@ -146,23 +177,11 @@ pub enum SshBackendError {
         path: PathBuf,
     },
     #[error(
-        "The SSH host key of {host}:{port} isn't in {path:?}, so the connection was refused. Check the key and add it with ssh-keyscan, or leave ssh.knownHosts unset to remember a host's first key."
+        "No {kind} host key is known for {host} and you have requested strict checking.\nHost key verification failed."
     )]
-    HostKeyUnknown {
-        host: String,
-        port: u16,
-        path: PathBuf,
-    },
-    #[error(
-        "The SSH host key of {host}:{port} is not the one recorded in {path:?}. Someone may be intercepting the connection. If the server was reinstalled, remove its old entry from that file and connect again."
-    )]
-    HostKeyChanged {
-        host: String,
-        port: u16,
-        path: PathBuf,
-        #[source]
-        source: Box<keys::Error>,
-    },
+    HostKeyUnknown { host: String, kind: &'static str },
+    #[error(transparent)]
+    HostKeyChanged(Box<ChangedHostKey>),
     #[error("Cannot load SSH private key {path:?}: {source}")]
     PrivateKeyLoad {
         path: PathBuf,
@@ -353,6 +372,11 @@ pub async fn spawn(
             .map_err(SshBackendError::Join)??
     };
     let notices = Notices::default();
+    let mut route = route;
+    if let Some(target) = route.last_mut() {
+        drop_missing_key(target, &notices);
+        notices.show(prompter)?;
+    }
     let mut password = ServerPassword::new(config.ssh.pass.as_ref().map(Secret::expose));
     let mut reached = None;
     for hop in &route {
@@ -425,6 +449,25 @@ pub async fn spawn(
     let (spawned, io) = RemoteIo::new();
     tokio::spawn(run(ssh, target.host.clone(), channel, pending, io));
     Ok(spawned)
+}
+
+/// Says so at once when `ssh.key` isn't there, whether or not it is needed,
+/// and goes on without it.
+fn drop_missing_key(target: &mut config::Resolved, notices: &Notices) {
+    target.identities.retain(|identity| {
+        if identity.source != config::Source::Operator {
+            return true;
+        }
+        std::fs::metadata(&identity.path)
+            .inspect_err(|error| {
+                notices.add(&format!(
+                    "Warning: Identity file {} not accessible: {}.",
+                    identity.path.display(),
+                    reason(error)
+                ));
+            })
+            .is_ok()
+    });
 }
 
 async fn wait_reply(
@@ -851,8 +894,8 @@ mod tests {
         assert_eq!(command(&config, &connection), None);
     }
 
-    #[tokio::test]
-    async fn destination_preserves_allowed_host_port_command_and_path_overrides() {
+    #[test]
+    fn destination_preserves_allowed_host_port_command_and_path_overrides() {
         let mut config = config();
         config.ssh.allow_remote_hosts = true;
         config.ssh.allow_remote_command = true;
@@ -864,14 +907,7 @@ mod tests {
         ]);
         let destination = target(&config, &connection, "alice").expect("URL target");
         assert_eq!(destination.host, "::1");
-        assert_eq!(
-            configured_user(&config, &connection)
-                .await
-                .expect("URL account")
-                .as_deref(),
-            Some("bob")
-        );
-        assert_eq!(destination.user, "alice");
+        assert_eq!(destination.user, "bob");
         assert_eq!(destination.port, 2022);
         assert_eq!(
             command(&config, &connection).as_deref(),

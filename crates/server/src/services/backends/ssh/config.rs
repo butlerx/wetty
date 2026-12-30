@@ -123,6 +123,8 @@ struct Target {
     /// The user in `user@host`, and whether the browser supplied it.
     user: Option<(String, bool)>,
     port: Option<String>,
+    /// The browser chose the host.
+    from_page: bool,
 }
 
 fn target(
@@ -148,6 +150,7 @@ fn target(
         alias,
         user: user.map(|user| (user.to_owned(), overrides.contains_key("host"))),
         port: overrides.get("port").cloned(),
+        from_page: overrides.contains_key("host"),
     })
 }
 
@@ -196,10 +199,17 @@ pub(super) fn resolve(
         None => config.ssh.port,
     };
     let files = Files::load(config.ssh.config.as_deref())?;
+    // A host from the page replaces `user@host` as a whole: without a user in
+    // it, the files or WeTTY's own account name one, as with `ssh <host>`.
+    let user = if target.from_page && connection.verified_username().is_none() {
+        target.user.as_ref().map(|(user, _)| user.as_str())
+    } else {
+        Some(user)
+    };
     let line = CommandLine {
         alias: &target.alias,
         port: Some(port),
-        user: Some(user),
+        user,
         auth: Some(config.ssh.auth.as_str()).filter(|auth| *auth != "none"),
         known_hosts: config.ssh.known_hosts.as_deref(),
         key: config.ssh.key.as_deref(),
@@ -232,7 +242,13 @@ fn select_user(
         .filter(|user| !user.is_empty())
         .or_else(|| matched.and_then(|params| params.user.as_deref()));
     let allowed = commands::username(connection, configured, server_credentials);
-    let user = target.user.as_ref().map(|(user, _)| user.as_str());
+    // An unverified visitor is asked for a name even when the page has one, as
+    // before; `resolve` then goes by the page.
+    let user = target
+        .user
+        .as_ref()
+        .filter(|(_, from_page)| !from_page || connection.verified_username().is_some())
+        .map(|(user, _)| user.as_str());
     if let Some((user, true)) = &target.user
         && server_credentials
         && connection.verified_username().is_some()
@@ -492,6 +508,18 @@ fn local_user() -> Option<String> {
         .iter()
         .find_map(|name| std::env::var(name).ok())
         .filter(|user| !user.is_empty())
+        .or_else(account_name)
+}
+
+/// Services and containers often run without `USER`.
+#[cfg(unix)]
+fn account_name() -> Option<String> {
+    users::get_current_username()?.into_string().ok()
+}
+
+#[cfg(not(unix))]
+fn account_name() -> Option<String> {
+    None
 }
 
 fn run_match_exec(command: &str) -> bool {
@@ -1372,6 +1400,27 @@ mod tests {
             target(&config),
             ("url-user".into(), "resolved.example".into(), 2200)
         );
+    }
+
+    #[test]
+    fn a_host_from_the_page_without_a_user_goes_by_the_files_then_wettys_account() {
+        let fixture = Fixture::new();
+        let mut config = fixture.config("Host remote\n User file-user\n");
+        config.ssh.allow_remote_hosts = true;
+        for (host, expected) in [
+            ("remote", Some("file-user".to_owned())),
+            ("other", local_user()),
+        ] {
+            let connection = commands::Connection {
+                referer: Some(format!("http://localhost/wetty?host={host}")),
+                ..Default::default()
+            };
+            // The visitor is still asked for a name first.
+            assert_eq!(user(&config, &connection).expect("asks"), None);
+            let (_, target) =
+                resolve(&config, &connection, "typed", None, MatchExec::Skip).expect("resolved");
+            assert_eq!(Some(target.user), expected);
+        }
     }
 
     #[test]

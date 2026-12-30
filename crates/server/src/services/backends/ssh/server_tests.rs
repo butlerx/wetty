@@ -629,10 +629,14 @@ async fn a_first_host_key_is_remembered_and_a_changed_one_refused_before_any_pro
     )
     .expect("replace the record");
     let (result, screen) = server.login(&[PASSWORD]).await;
-    assert!(matches!(
-        result,
-        Err(BackendError::Ssh(SshBackendError::HostKeyChanged { .. }))
-    ));
+    let error = result.err().expect("refused").to_string();
+    for line in [
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
+        "Offending ED25519 key in ",
+        "Host key verification failed.",
+    ] {
+        assert!(error.contains(line), "{error}");
+    }
     assert_eq!(screen, "");
 }
 
@@ -781,7 +785,7 @@ async fn a_key_that_cannot_be_used_is_reported_and_the_password_asked_for() {
     let (result, screen) = server.login(&[PASSWORD]).await;
     assert!(result.is_ok());
     assert!(
-        screen.contains(
+        screen.starts_with(
             "Warning: Identity file /nonexistent/id not accessible: No such file or directory.\r\n"
         ),
         "{screen}"

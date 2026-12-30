@@ -541,18 +541,11 @@ fn load_identities(resolved: &config::Resolved) -> Vec<Result<LoadedIdentity, St
                         (
                             SshBackendError::FileInspect { source, .. }
                             | SshBackendError::FileRead { source, .. },
-                            named,
-                        ) => {
-                            let reason = super::reason(source);
-                            Some(Err(match named {
-                                config::Source::Operator => {
-                                    format!(
-                                        "Warning: Identity file {path} not accessible: {reason}."
-                                    )
-                                }
-                                _ => format!("no such identity: {path}: {reason}"),
-                            }))
-                        }
+                            _,
+                        ) => Some(Err(format!(
+                            "no such identity: {path}: {}",
+                            super::reason(source)
+                        ))),
                         (SshBackendError::PrivateKeyLoad { .. }, _) => {
                             Some(Err(format!("Load key \"{path}\": invalid format")))
                         }

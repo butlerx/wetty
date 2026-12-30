@@ -195,7 +195,10 @@ impl SessionService {
                     BackendKind::Ssh => "",
                     _ => "\r\n",
                 };
-                let _ = client.data(&format!("{gap}{error}\r\n"));
+                let _ = client.data(&format!(
+                    "{gap}{}\r\n",
+                    error.to_string().replace('\n', "\r\n")
+                ));
                 client.logout();
                 return SessionEnd::SpawnFailure;
             }

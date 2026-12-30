@@ -100,7 +100,9 @@ password on one connection, a passphrase for an encrypted key once the server wa
 questions and banner. `ssh.pass` answers a password prompt once, and a server that refuses it ends the login.
 
 The username comes from a `Remote-User` header, then a `/ssh/<user>` page, then `ssh.user`, and otherwise the visitor is
-asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing.
+asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing. A
+permitted `?host=` replaces that username too: with the one in `user@host`, or else the OpenSSH configuration's `User`
+or WeTTY's own account, as in `ssh <host>`.
 
 ### Host keys
 

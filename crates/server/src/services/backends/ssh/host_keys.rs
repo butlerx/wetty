@@ -11,7 +11,7 @@ use russh::keys::{self, Algorithm, Certificate, HashAlg, PublicKey, PublicKeyOrC
 use russh::{Preferred, client};
 
 use super::notices::Notices;
-use super::{BackendError, SshBackendError, config, patterns};
+use super::{BackendError, ChangedHostKey, SshBackendError, config, patterns};
 
 /// Held from reading `known_hosts` to adding a key, so two first connections
 /// to one host cannot each record a different key.
@@ -138,19 +138,22 @@ impl HostKeyCheck {
                 && (self.policy == HostKeyPolicy::AcceptNew
                     || record.key.algorithm() == key.algorithm())
         }) {
-            return Err(SshBackendError::HostKeyChanged {
-                host: self.host.clone(),
-                port: self.port,
+            return Err(SshBackendError::HostKeyChanged(Box::new(ChangedHostKey {
+                host: self.recorded_name(),
+                kind: type_name(&key.algorithm()),
+                fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+                add_to: self.known_hosts.first().cloned().unwrap_or_default(),
+                recorded: type_name(&record.key.algorithm()),
+                line: record.line,
                 path: record.path,
-                source: Box::new(keys::Error::KeyChanged { line: record.line }),
-            });
+            })));
         }
         let path = self.known_hosts.first().cloned().unwrap_or_default();
         if self.policy == HostKeyPolicy::Strict {
+            tracing::warn!(host = self.host, port = self.port, path = %path.display(), "refused an SSH host whose key isn't recorded: add it with ssh-keyscan, or unset ssh.knownHosts to remember first keys");
             return Err(SshBackendError::HostKeyUnknown {
-                host: self.host.clone(),
-                port: self.port,
-                path,
+                host: self.recorded_name(),
+                kind: type_name(&key.algorithm()),
             });
         }
         match self.remember(key, &path) {
@@ -521,8 +524,7 @@ mod tests {
         check.known_hosts = vec![pinned.0.clone()];
         assert!(matches!(
             check.check(&PublicKeyOrCertificate::from(key)).await,
-            Err(BackendError::Ssh(SshBackendError::HostKeyChanged { source, .. }))
-                if matches!(*source, keys::Error::KeyChanged { .. })
+            Err(BackendError::Ssh(SshBackendError::HostKeyChanged(changed))) if changed.line == 1
         ));
     }
 
@@ -708,7 +710,7 @@ mod tests {
         let key = PublicKeyOrCertificate::from(public_key(20));
         assert!(matches!(
             check.check(&key).await,
-            Err(BackendError::Ssh(SshBackendError::HostKeyChanged { .. }))
+            Err(BackendError::Ssh(SshBackendError::HostKeyChanged(_)))
         ));
         let preferred = check
             .preferred(Preferred::default())
