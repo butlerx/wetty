@@ -1,7 +1,7 @@
 //! Terminal backend selection, independent of the browser transport.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use strum::EnumString;
@@ -28,18 +28,41 @@ impl Default for RexConfig {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map_or_else(|| home.join(".local/state"), PathBuf::from);
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
         Self {
-            ownership_file: state.join("wetty/rex-owners.json"),
+            ownership_file: state_folder(state, &home).join("wetty/rex-owners.json"),
             user_sockets: BTreeMap::new(),
         }
     }
 }
 
+/// `XDG_STATE_HOME`, or its default when it is unset, empty or relative, as the
+/// XDG Base Directory Specification requires.
+fn state_folder(configured: Option<PathBuf>, home: &Path) -> PathBuf {
+    configured
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".local/state"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_absolute_xdg_state_home_is_used() {
+        let home = Path::new("/home/wetty");
+        assert_eq!(
+            state_folder(Some("/var/state".into()), home),
+            Path::new("/var/state")
+        );
+        for unusable in [None, Some(""), Some("state"), Some("./state")] {
+            assert_eq!(
+                state_folder(unusable.map(PathBuf::from), home),
+                Path::new("/home/wetty/.local/state"),
+                "{unusable:?}"
+            );
+        }
+    }
 
     #[test]
     fn backends_are_read_by_their_exact_names() {
