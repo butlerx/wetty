@@ -77,18 +77,17 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let is_root = running_as_root();
     let backend = backend.unwrap_or_else(|| commands.default_backend(is_root));
     if backend == BackendKind::Ssh {
-        services::backends::ssh::validate(&commands)
-            .map_err(|error| config::ConfigError::Backend(error.to_string()))?;
+        services::backends::ssh::validate(&commands).map_err(config::ConfigError::Backend)?;
     }
     if backend == BackendKind::Rex && auth.mode != AuthMode::Pam {
         return Err(config::ConfigError::Authentication(
-            "Untrusted-user Rex isolation requires PAM: proxy IP identity can be forged by local shell users".into(),
+            config::auth::AuthConfigError::RexRequiresPam,
         )
         .into());
     }
     if auth.mode == AuthMode::Proxy && auth.trusted_proxies.is_empty() {
         return Err(config::ConfigError::Authentication(
-            "Proxy authentication requires explicitly configured trusted proxy peer IPs".into(),
+            config::auth::AuthConfigError::MissingTrustedProxies,
         )
         .into());
     }
@@ -96,17 +95,18 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         || auth.session_timeout > std::time::Duration::from_secs(86400)
     {
         return Err(config::ConfigError::Authentication(
-            "Authentication visit lifetime must be between 1 and 86400 seconds".into(),
+            config::auth::AuthConfigError::InvalidSessionTimeout,
         )
         .into());
     }
-    auth.secure_transport = server.tls.is_some() || matches!(server.listen, Listen::Unix(_));
+    // Local proxy transport (TCP loopback or Unix) is not browser-facing TLS.
+    auth.secure_transport = server.tls.is_some();
     let authentication = services::auth::AuthService::new(auth);
     let rex = if backend == BackendKind::Rex {
         Some(
             services::rex::RexService::new(rex)
                 .await
-                .map_err(|error| config::ConfigError::Backend(error.to_string()))?,
+                .map_err(config::ConfigError::Backend)?,
         )
     } else {
         None

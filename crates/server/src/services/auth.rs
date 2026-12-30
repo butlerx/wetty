@@ -127,7 +127,7 @@ pub enum AuthError {
     )]
     Internal,
     #[error(
-        "Password sign-in requires HTTPS. Use the secure WeTTY URL; for trusted TLS termination, the administrator must explicitly configure allowInsecureAuth."
+        "Password sign-in requires HTTPS. Use the secure WeTTY URL; for trusted TLS termination, the administrator must explicitly configure server.auth.allowInsecure."
     )]
     InsecureTransport,
 }
@@ -282,11 +282,18 @@ impl AuthService {
             },
             AuthMode::Proxy => self.proxy_identity(headers, peer)?,
             AuthMode::Pam => {
-                // Only listener configuration or the actual socket peer can
-                // make password submission safe. X-Forwarded-Proto is ignored.
-                if !self.config().secure_transport
-                    && !self.config().allow_insecure
-                    && !peer.is_some_and(|peer| peer.ip().is_loopback())
+                // A loopback/Unix proxy hop does not establish browser-facing TLS.
+                // Only WeTTY TLS or an explicit operator exception permits passwords.
+                // X-Forwarded-Proto and peer addresses never grant that exception.
+                let insecure_origin = headers.get(http::header::ORIGIN).is_some_and(|origin| {
+                    origin
+                        .to_str()
+                        .ok()
+                        .and_then(|origin| url::Url::parse(origin).ok())
+                        .is_none_or(|origin| origin.scheme() != "https")
+                });
+                if !self.config().allow_insecure
+                    && (!self.config().secure_transport || insecure_origin)
                 {
                     return Err(AuthError::InsecureTransport);
                 }

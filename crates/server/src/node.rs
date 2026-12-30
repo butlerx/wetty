@@ -44,6 +44,24 @@ pub struct RexUserSocket {
     pub socket: String,
 }
 
+#[derive(Default)]
+#[napi(object)]
+pub struct AuthOptions {
+    pub mode: Option<String>,
+    pub pam_service: Option<String>,
+    pub trusted_proxies: Option<Vec<String>>,
+    pub session_timeout: Option<f64>,
+    pub allow_insecure: Option<bool>,
+}
+
+#[derive(Default)]
+#[napi(object)]
+pub struct RexOptions {
+    pub socket: Option<String>,
+    pub ownership_file: Option<String>,
+    pub user_sockets: Option<Vec<RexUserSocket>>,
+}
+
 /// Server options, as the CLI resolved them.
 #[napi(object)]
 pub struct ServerOptions {
@@ -63,14 +81,8 @@ pub struct ServerOptions {
     pub allowed_origins: Vec<String>,
     pub allow_missing_origin: bool,
     pub backend: Option<String>,
-    pub rex_socket: Option<String>,
-    pub rex_ownership_file: Option<String>,
-    pub rex_user_sockets: Option<Vec<RexUserSocket>>,
-    pub auth_mode: Option<String>,
-    pub pam_service: Option<String>,
-    pub trusted_proxies: Option<Vec<String>>,
-    pub auth_session_timeout: Option<f64>,
-    pub allow_insecure_auth: Option<bool>,
+    pub rex: Option<RexOptions>,
+    pub auth: Option<AuthOptions>,
 }
 
 #[napi(object)]
@@ -268,64 +280,65 @@ fn backend_options(
         .backend
         .as_deref()
         .map(|value| {
-            BackendKind::parse(value)
-                .ok_or_else(|| ConfigError::Backend("Backend must be pty, ssh, or rex".into()))
+            BackendKind::parse(value).ok_or_else(|| ConfigError::InvalidBackend(value.to_owned()))
         })
         .transpose()?;
+    let default_rex = RexOptions::default();
+    let rex_options = server.rex.as_ref().unwrap_or(&default_rex);
     let mut rex = RexConfig::default();
-    if let Some(socket) = &server.rex_socket {
+    if let Some(socket) = &rex_options.socket {
         rex.socket = PathBuf::from(socket);
     }
-    if let Some(path) = &server.rex_ownership_file {
+    if let Some(path) = &rex_options.ownership_file {
         rex.ownership_file = PathBuf::from(path);
     }
-    for entry in server.rex_user_sockets.as_deref().unwrap_or_default() {
+    for entry in rex_options.user_sockets.as_deref().unwrap_or_default() {
         if rex
             .user_sockets
             .insert(entry.username.clone(), PathBuf::from(&entry.socket))
             .is_some()
         {
-            return Err(ConfigError::Backend(
-                "Duplicate Rex username mapping".into(),
-            ));
+            return Err(ConfigError::DuplicateRexUser(entry.username.clone()));
         }
     }
-    let mode = match server.auth_mode.as_deref().unwrap_or("pam") {
+    let default_auth = AuthOptions::default();
+    let auth_options = server.auth.as_ref().unwrap_or(&default_auth);
+    let mode = match auth_options.mode.as_deref().unwrap_or("pam") {
         "pam" => AuthMode::Pam,
         "proxy" => AuthMode::Proxy,
         "disabled" => AuthMode::Disabled,
-        _ => {
-            return Err(ConfigError::Authentication(
-                "Authentication mode must be pam, proxy, or disabled".into(),
-            ));
+        value => {
+            return Err(crate::config::auth::AuthConfigError::InvalidMode(value.to_owned()).into());
         }
     };
-    let pam_service = server.pam_service.clone().unwrap_or_else(|| "wetty".into());
+    let pam_service = auth_options
+        .pam_service
+        .clone()
+        .unwrap_or_else(|| "wetty".into());
     if pam_service.is_empty()
         || pam_service.len() > 64
         || !pam_service
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err(ConfigError::Authentication(
-            "PAM service must be a simple policy name".into(),
-        ));
+        return Err(crate::config::auth::AuthConfigError::InvalidPamService.into());
     }
-    let timeout = server.auth_session_timeout.unwrap_or(3600.0);
+    let timeout = auth_options.session_timeout.unwrap_or(3600.0);
     if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
-        return Err(ConfigError::Authentication(
-            "Authentication visit lifetime must be an integer between 1 and 86400 seconds".into(),
-        ));
+        return Err(crate::config::auth::AuthConfigError::InvalidSessionTimeout.into());
     }
-    let trusted_proxies = server
+    let trusted_proxies = auth_options
         .trusted_proxies
         .as_deref()
         .unwrap_or_default()
         .iter()
         .map(|peer| {
-            peer.parse::<std::net::IpAddr>().map_err(|_| {
+            peer.parse::<std::net::IpAddr>().map_err(|source| {
                 ConfigError::Authentication(
-                    "Trusted proxies must be actual peer IP addresses".into(),
+                    crate::config::auth::AuthConfigError::InvalidProxyAddress {
+                        value: peer.clone(),
+                        source,
+                    },
                 )
             })
         })
@@ -335,7 +348,7 @@ fn backend_options(
         pam_service,
         trusted_proxies,
         session_timeout: Duration::from_secs_f64(timeout),
-        allow_insecure: server.allow_insecure_auth.unwrap_or(false),
+        allow_insecure: auth_options.allow_insecure.unwrap_or(false),
         secure_transport: false,
     };
     Ok((backend, rex, auth))

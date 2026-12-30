@@ -42,7 +42,7 @@ const yargsInstance = yargs(hideBin(process.argv))
   })
   .option('rex-socket', {
     type: 'string',
-    description: 'legacy shared socket; use server.rexUserSockets for isolated Rex',
+    description: 'legacy shared socket; use server.rex.userSockets for isolated Rex',
   })
   .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
   .option('auth-mode', {

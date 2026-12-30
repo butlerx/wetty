@@ -39,9 +39,10 @@ const INITIAL_SIZE: PtySize = PtySize {
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
     #[error("couldn't open a pseudo-terminal")]
-    OpenPty(#[source] Box<dyn std::error::Error + Send + Sync>),
+    // portable-pty returns anyhow::Error; retain that concrete vendor type at our boundary.
+    OpenPty(#[source] anyhow::Error),
     #[error("couldn't start the command")]
-    Command(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Command(#[source] anyhow::Error),
     #[error("the spawn task failed")]
     Join(#[from] tokio::task::JoinError),
 }
@@ -83,7 +84,7 @@ impl Terminal {
     fn spawn_blocking(args: &[String], split: EnvSplit) -> Result<Spawned, SpawnError> {
         let pair = native_pty_system()
             .openpty(INITIAL_SIZE)
-            .map_err(|e| SpawnError::OpenPty(e.into()))?;
+            .map_err(SpawnError::OpenPty)?;
         let mut command = CommandBuilder::new("/usr/bin/env");
         if split == EnvSplit::Supported {
             command.arg("-S");
@@ -96,18 +97,15 @@ impl Terminal {
         let mut child = pair
             .slave
             .spawn_command(command)
-            .map_err(|e| SpawnError::Command(e.into()))?;
+            .map_err(SpawnError::Command)?;
         // Close our copy of the slave, or reads never see the process's end.
         drop(pair.slave);
 
         let reader = pair
             .master
             .try_clone_reader()
-            .map_err(|e| SpawnError::OpenPty(e.into()))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| SpawnError::OpenPty(e.into()))?;
+            .map_err(SpawnError::OpenPty)?;
+        let writer = pair.master.take_writer().map_err(SpawnError::OpenPty)?;
         let killer = child.clone_killer();
         let pid = child.process_id();
 

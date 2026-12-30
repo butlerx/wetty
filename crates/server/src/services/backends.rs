@@ -168,14 +168,63 @@ pub enum BackendError {
     )]
     Authentication,
     #[error("{0}")]
-    Configuration(String),
-    #[error("Cannot open the remote terminal: {0}")]
-    Connection(String),
+    Ssh(#[from] ssh::SshBackendError),
+    #[error("{0}")]
+    Pty(#[from] SpawnError),
+    #[error("{0}")]
+    Rex(#[from] crate::services::rex::RexError),
+    #[error("{0}")]
+    RexSetup(#[from] crate::services::rex::RexSetupError),
+    #[error("Select an authenticated Rex session and terminal block before opening a terminal.")]
+    RexSelection,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn backend_wrappers_retain_concrete_error_sources() {
+        let pty: BackendError =
+            SpawnError::OpenPty(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+                .into();
+        assert!(matches!(&pty, BackendError::Pty(SpawnError::OpenPty(_))));
+        let spawn = pty.source().expect("PTY source");
+        assert!(spawn.is::<SpawnError>());
+        assert!(
+            spawn
+                .source()
+                .expect("vendor source")
+                .is::<std::io::Error>()
+        );
+
+        let rex: BackendError = crate::services::rex::RexError::Storage.into();
+        assert!(matches!(
+            rex,
+            BackendError::Rex(crate::services::rex::RexError::Storage)
+        ));
+        assert!(
+            rex.source()
+                .expect("generic runtime Rex source")
+                .is::<crate::services::rex::RexError>()
+        );
+
+        let setup: BackendError = crate::services::rex::RexSetupError::OwnershipInitialization {
+            account: "alice".into(),
+            path: "/private/ownership.alice".into(),
+            source: crate::services::rex::RexError::Storage,
+        }
+        .into();
+        let cause = setup.source().expect("setup source");
+        assert!(cause.is::<crate::services::rex::RexSetupError>());
+        assert!(
+            cause
+                .source()
+                .expect("ownership source")
+                .is::<crate::services::rex::RexError>()
+        );
+    }
 
     #[tokio::test]
     async fn dropping_a_remote_terminal_requests_detach() {

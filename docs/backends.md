@@ -1,163 +1,179 @@
 # Terminal backends and authentication
 
-This branch is a runnable implementation draft. Select one backend per deployment with `--backend pty`, `--backend ssh`,
-or `--backend rex`, or set `server.backend` in the JSON5 configuration. Backend selection is separate from
-`server.transport` (`auto`, `websocket`, or `sse`). Omitting the backend retains the old root/localhost PTY-versus-SSH
-selection.
+Select a terminal backend with `--backend pty`, `--backend ssh`, or `--backend rex`, or set `server.backend` in the
+configuration file. Backend selection is independent of `server.transport` (`auto`, `websocket`, or `sse`). If the
+backend is omitted, WeTTY retains its root/localhost PTY-versus-SSH selection.
 
-## Authentication
+## Configuration
 
-PAM authentication against local Unix accounts is required by default. Opening or reloading WeTTY starts a new browser
-visit and requires fresh login. That visit's bounded credential is held only in browser memory; pane connections and
-transient reconnects may reuse it. Logout revokes the visit and disconnects its terminals. Rex programs continue
-running.
-
-Install the dedicated local-account policy on Linux:
-
-```sh
-sudo install -m 0644 conf/pam/wetty /etc/pam.d/wetty
-```
-
-The server needs permission to authenticate local accounts through PAM. Containers authenticate their own account
-database, not the host's. PAM checks credentials and account validity; **it does not switch the server's UID/GID**. The
-default PTY command remains `login`, which performs its own account login. A custom PTY command runs with the WeTTY
-service account's permissions. Do not expose a privileged custom shell to untrusted accounts.
-
-PAM passwords require HTTPS, an explicitly permitted insecure setup, or an actual loopback peer. For TLS termination on
-a private proxy-to-server connection, explicitly configure `server.allowInsecureAuth`; never rely on a forwarded scheme
-header to establish trust. Do not expose an insecure credential endpoint to an untrusted network.
-
-Configuration:
-
-```json
-{
-  "server": {
-    "authMode": "pam",
-    "pamService": "wetty",
-    "authSessionTimeout": 3600,
-    "allowInsecureAuth": false
-  }
-}
-```
-
-PAM is implemented on Linux. Other platforms fail closed with this mode; PTY/SSH may use an explicitly configured proxy
-where native PAM is unavailable. The hardened Rex draft currently requires Linux PAM. Errors never select another
-authentication mode automatically.
-
-### Authenticating proxy
-
-For trusted PTY/SSH deployments, `server.authMode: "proxy"` accepts `Remote-User` only from an actual TCP peer IP
-explicitly listed in `server.trustedProxies`. WeTTY does not trust `X-Forwarded-For` or arbitrary browser identity
-headers. The proxy must authenticate the user, remove client-supplied identity headers, and provide a stable canonical
-username. It must protect the browser-facing connection with TLS. A Unix listener currently has no verified proxy peer
-identity and cannot satisfy proxy authentication.
-
-```json
-{
-  "server": {
-    "authMode": "proxy",
-    "trustedProxies": ["127.0.0.1"]
-  }
-}
-```
-
-Proxy login issues a fresh WeTTY visit credential. Same-origin requests allow the authenticating proxy's existing
-cookies; WeTTY does not issue a persistent login cookie or treat cookies as PAM authentication. The proxy's own session
-may satisfy login without another password prompt. A configured SSH key/password or accessible Rex socket is not browser
-authentication.
-
-`server.authMode: "disabled"` is an explicit anonymous-access opt-in for PTY/SSH. Rex rejects this configuration because
-per-user isolation requires a stable authenticated identity. Never enable anonymous access on an untrusted network.
-
-The hardened Rex draft also rejects proxy mode: a local shell user can forge `Remote-User` from a trusted loopback IP. A
-protected, authenticated gateway channel is required before external identity delegation can safely serve these users.
-
-## PTY
-
-The PTY backend uses `portable-pty` to launch the configured local program. It needs no SSH or Rex server. Disconnect
-ends its process; this draft does not add persistent local sessions.
-
-## SSH
-
-The SSH backend uses `russh` directly, without launching `ssh` or `sshpass` or allocating a local PTY. It requests a
-remote PTY and shell, or executes the configured remote command. Remote authentication is separate from the browser's
-PAM gate; an SSH password prompt may therefore follow browser login.
-
-Supported authentication methods are `password` and `publickey`, including configured private keys and Unix SSH agents.
-The legacy `ssh.auth: "none"` means unrestricted preference among these supported methods, not anonymous SSH login.
-
-Configure a known-hosts file that pins the destination's actual hostname and port. The default is the service account's
-`~/.ssh/known_hosts`; `/dev/null`, unknown keys, changed keys, and explicitly revoked keys are rejected. Populate trust
-only after independently verifying the destination fingerprint.
-
-Draft limitations are explicit: keyboard-interactive authentication, OpenSSH `-F` configuration files, host
-certificates, and the full OpenSSH known-host pattern/configuration language are not supported. Unsupported
-authentication/config options fail rather than silently changing security behavior. Encrypted private keys that require
-an additional key passphrase are not interactively unlocked by this draft; use a suitably provisioned agent.
-
-## Rex
-
-The Rex backend uses `rex-rs` to connect to operator-configured **per-user local Rex servers**. A single shared-account
-socket is rejected: shells running as one account could otherwise access other sessions and WeTTY's ownership store.
-Rex's login server may provision these account-specific servers, but this draft does not impersonate browser users on
-one login-server connection.
+Authentication and Rex settings use nested objects:
 
 ```json
 {
   "server": {
     "backend": "rex",
-    "rexUserSockets": {
-      "alice": "/run/user/1001/rex/server.sock",
-      "bob": "/run/user/1002/rex/server.sock"
+    "auth": {
+      "mode": "pam",
+      "pamService": "wetty",
+      "sessionTimeout": 3600,
+      "allowInsecure": false
     },
-    "rexOwnershipFile": "/var/lib/wetty/private/rex-owners.json",
-    "authMode": "pam"
+    "rex": {
+      "userSockets": {
+        "alice": "/run/user/1001/rex/server.sock",
+        "bob": "/run/user/1002/rex/server.sock"
+      },
+      "ownershipFile": "/var/lib/wetty/private/rex-owners.json"
+    }
   }
 }
 ```
 
-Users can create, select, rename, and delete their sessions; create, select, rename, reorder, and close tabs; and split,
-resize, focus, and close panes. The UI reconciles native-client layout changes. Unsupported blocks/layers are shown as
-placeholders and are not destroyed. Use a pane's Reconnect action or workspace Refresh after a transport interruption.
-Rex is authoritative for program and layout state. The client does not silently take a pane from a native owner.
+Existing CLI flags and environment variables map to these nested fields:
 
-Rex 1.0.1 sends native Ghostty binary snapshots. The draft detects that format before forwarding any bytes and uses
-coalesced, authoritative VT redraws for xterm.js. It does not mix separately fetched snapshots with incremental output.
-ANSI-compatible streams retain the incremental path. Native snapshot redraws are bounded to 1 MiB; larger formatted
-screens fail explicitly rather than producing a partial repaint. Native graphics and redraw performance need further
-validation.
+| Configuration field          | CLI flag                       | Environment variable               |
+| ---------------------------- | ------------------------------ | ---------------------------------- |
+| `server.backend`             | `--backend`                    | `BACKEND`                          |
+| `server.auth.mode`           | `--auth-mode`                  | `AUTHMODE`                         |
+| `server.auth.pamService`     | `--pam-service`                | `PAMSERVICE`                       |
+| `server.auth.sessionTimeout` | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
+| `server.auth.allowInsecure`  | `--allow-insecure-auth`        | `ALLOWINSECUREAUTH`                |
+| `server.auth.trustedProxies` | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
+| `server.rex.ownershipFile`   | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
+| `server.rex.userSockets`     | Configure in the file          | Configure in the file              |
 
-### Per-user ownership
+`server.rex.socket`, `--rex-socket`, and `REXSOCKET` retain the legacy single-socket input, but cannot enable
+untrusted-user Rex access. Configure account-specific `userSockets` instead.
 
-Every workspace read, attach, mutation, and data-ticket request is authorized against the authenticated username and
-routed only to that account's configured socket. Different users have separate OS execution accounts, session lists, and
-last-selected sessions. Guessing another user's IDs cannot bypass authorization.
+## Authentication
 
-Map canonical OS usernames explicitly with `server.rexUserSockets`. Unknown accounts, root, the WeTTY service account,
-reused sockets, and socket/account mismatches are refused. The connected Rex server's reported account must match the
-requested identity before session access. There is no shared-socket fallback, and the legacy `rexSocket` option alone
-cannot enable this backend.
+Authentication to WeTTY and authentication to a backend are separate boundaries. A configured SSH key or an accessible
+Rex socket does not authenticate the browser user.
 
-Ownership is held in private durable per-account stores derived from `rexOwnershipFile`, each bound to its canonical
-socket and Rex's stable host ID. Their parent directory must be owned by the separate WeTTY service account and mode
-`0700`; JSON and lock files must be private (`0600`). Mapped shell users must have no access to the service account's
-files or credentials. Concurrent writers, unsafe paths/files, malformed records, and failed writes are refused. Do not
-share these ownership stores among independent WeTTY processes. Browser-provided claims and mutable labels never
-authorize access.
+PAM is the default WeTTY authentication provider. Each new page visit or reload requires fresh login. The resulting
+visit credential remains in browser memory, not cookies, URLs, or browser storage. Pane connections and transient
+reconnects may reuse it until its absolute timeout (default 3600 seconds; supported range 1–86400).
 
-Provision socket access deliberately so WeTTY can connect without giving Alice access to Bob's socket or private Rex
-state. With private `0600` user-owned sockets, WeTTY needs root privilege to cross those account boundaries; this gives
-the service substantial privilege and requires a reviewed deployment. The draft rejects group/world-writable sockets and
-ancestors, so it does not claim support for a non-root ACL-based gateway. Do not put all users into a group that grants
-access to every Rex socket.
+Logout and expiry revoke the visit and disconnect its terminals. Local PTY and SSH sessions end; Rex programs continue
+running and can be reattached after authentication.
 
-Existing unassigned Rex sessions are hidden. An operator may assign existing IDs while WeTTY is stopped, preserving the
-store's socket and server binding:
+### Secure credential transport
+
+Password submission requires TLS at WeTTY or an explicit `server.auth.allowInsecure` exception. A loopback or Unix proxy
+hop does not prove that the browser used HTTPS. Forwarded scheme headers never grant this exception automatically.
+
+If a trusted reverse proxy terminates browser-facing TLS, explicitly enable the exception for its private connection to
+WeTTY. Never enable it for an untrusted plain-HTTP browser endpoint. Local HTTP development also requires explicit
+opt-in.
+
+### PAM and containers
+
+On Linux, install the local-account policy:
+
+```sh
+sudo install -m 0644 conf/pam/wetty /etc/pam.d/wetty
+```
+
+WeTTY needs permission to authenticate through PAM and perform account checks. `server.auth.pamService` selects the
+policy; the supplied policy uses local Unix accounts and rejects empty passwords.
+
+PAM checks the accounts on the machine running WeTTY. In a container, that normally means the container's account
+database, not the host's or the remote SSH/Rex server's. Do not mount the host's shadow database into the container to
+make it act as remote authentication.
+
+PAM does not switch WeTTY's UID/GID. The default local PTY command, `login`, performs its own account login. A custom
+PTY program runs with the service account's permissions; do not expose a privileged shell to untrusted accounts.
+
+PAM is supported on Linux. Other platforms fail closed when this provider is selected.
+
+### Authenticating proxy
+
+For trusted PTY/SSH deployments, set `server.auth.mode` to `proxy` and list actual proxy peer IPs in
+`server.auth.trustedProxies`. WeTTY accepts `Remote-User` only from those peers and does not trust `X-Forwarded-For`.
+
+The proxy must authenticate users, strip client-supplied identity headers, set canonical usernames, and protect the
+browser connection with TLS. Proxy cookies may transit same-origin requests, but WeTTY issues no persistent login
+cookie. A Unix listener currently cannot verify an IP-based proxy identity.
+
+IP-only proxy authentication is not suitable for untrusted users with shell access on the gateway host: they can
+originate requests from the same loopback address. Local account-isolated Rex therefore requires PAM and rejects this
+proxy mode.
+
+### Explicit anonymous access
+
+`server.auth.mode: "disabled"` permits anonymous PTY/SSH access. Enable it only in a deliberately trusted environment.
+Rex rejects anonymous access because it cannot assign a verified user to an execution account.
+
+## PTY
+
+The PTY backend uses `portable-pty` to start the configured local program. It needs neither SSH nor Rex. Disconnect
+terminates the process; local PTY sessions do not persist across visits.
+
+## SSH
+
+The SSH backend uses `russh` directly, requests a remote PTY, and starts a shell or the configured remote command. It
+does not launch `ssh`/`sshpass` or allocate a local PTY.
+
+Remote SSH authentication is separate from the WeTTY login provider. An SSH password prompt may follow browser login.
+Supported methods are `password` and `publickey`, including configured keys and Unix SSH agents. The legacy
+`ssh.auth: "none"` means no preference restriction among supported methods, not anonymous SSH login.
+
+Configure a known-hosts file containing independently verified host keys. The default is the service account's
+`~/.ssh/known_hosts`. Unknown, changed, revoked, and bypassed (`/dev/null`) host keys are rejected.
+
+OpenSSH `-F` configuration files, keyboard-interactive authentication, host certificates, and the full OpenSSH
+configuration/known-host pattern language are not supported. Unsupported options fail explicitly. Encrypted private keys
+that need interactive unlocking should be supplied through a provisioned SSH agent.
+
+## Rex
+
+The Rex backend uses `rex-rs` to reach configured account-specific local Unix sockets. Each mapped user must have a
+distinct non-root OS execution account, different from the WeTTY service account. Rex's login server may provision these
+servers; WeTTY does not impersonate browser users on a shared login-server connection.
+
+The workspace supports session creation, selection, renaming, and deletion; tab creation, selection, renaming,
+reordering, and closing; and pane splitting, resizing, focus, and closing. It reconciles native-client layout changes.
+Unsupported blocks and layers remain visible as placeholders and are not destroyed.
+
+Closing the browser detaches without terminating Rex programs. Use a pane's Reconnect action or workspace Refresh after
+a transport interruption. Explicitly closing a pane, tab, or session is destructive. WeTTY does not silently take
+control from a native client.
+
+Ghostty binary snapshots are detected before any bytes reach xterm.js. Those streams use coalesced authoritative VT
+redraws; ANSI-compatible streams retain incremental output. Formatted redraws are bounded to 1 MiB and fail explicitly
+if incomplete. Native graphics compatibility is not guaranteed.
+
+### Account and storage isolation
+
+All workspace reads, mutations, attachments, and data tickets are authorized against the authenticated user. Session
+labels and browser-provided ownership claims do not authorize access.
+
+Socket configuration rejects root/service-account execution, unknown or duplicate account mappings, reused sockets,
+wrong socket ownership, and unsafe writable ancestors. Each new connection verifies Rex's account and stable host
+identity before session access.
+
+Private user-owned `0600` sockets require WeTTY to run with sufficient privilege to connect across account boundaries. A
+root service can do so, but requires careful deployment review. Group/world-writable sockets and unsafe ancestors are
+rejected; a non-root ACL gateway is not supported.
+
+Ownership records use per-account files derived from `server.rex.ownershipFile`, bound to the canonical socket and Rex
+host ID. Their directory must be service-owned with mode `0700`; records and locks must be mode `0600`. The directory
+must be inaccessible to mapped shell users. Unsafe paths, malformed or mismatched records, failed writes, and concurrent
+writers fail closed.
+
+Users may reach their own Rex server with native clients. OS permissions must prevent them from reaching another user's
+socket or WeTTY's private state. Check groups, ACLs, sudo rights, and account privileges; this is OS-account separation,
+not a container sandbox.
+
+### Existing sessions
+
+Unassigned sessions remain hidden. Let WeTTY initialize its private stores, stop it, then assign existing IDs in the
+appropriate per-account file while preserving the socket and server binding:
 
 ```json
 {
   "version": 1,
-  "socket": "/run/user/1000/rex/server.sock",
+  "socket": "/run/user/1001/rex/server.sock",
   "server_id": "the-existing-stable-rex-host-id",
   "sessions": {
     "session:existing-id": "alice"
@@ -166,45 +182,33 @@ store's socket and server binding:
 }
 ```
 
-Let WeTTY initialize the private store first, then stop it before editing. Use canonical authenticated usernames and
-retain other assignments. Never change the server binding to make an unrelated Rex server inherit old assignments.
+Keep other assignments, use canonical authenticated usernames, and never change a binding to let an unrelated server
+inherit old ownership.
 
-Native access to a user's own Rex socket is permitted; OS-account separation must prevent access to another user's
-socket, files, and programs. This is not a container sandbox: normal filesystem ACLs, group memberships, sudo rights,
-account privileges, and service secrets remain part of the deployment's security boundary. Do not give mapped users
-privilege to become the WeTTY account or another mapped account.
+### Network and jump-box deployments
+
+The implemented Rex backend accepts local Unix sockets only. Remote native Rex HTTP/WebSocket connections require an
+authenticated browser identity and a protected per-account endpoint. Container-local PAM and anonymous Rex listeners do
+not provide that boundary. Do not put a network URL in `userSockets` or assume that mounting a host socket authenticates
+host accounts.
 
 ## Troubleshooting
 
-Sign-in and workspace errors include a next step rather than a generic connection failure:
+- **Too many sign-in attempts:** wait the displayed retry interval.
+- **Password sign-in requires HTTPS:** use the secure URL, or have the operator explicitly configure a trusted
+  TLS-termination exception.
+- **Authentication unavailable:** check the PAM policy, modules, and service permissions. Logs include the service/error
+  code, never the password.
+- **Rex setup failure:** correct the account/socket mapping and start the account's Rex server. Startup diagnostics
+  identify the failed validation.
+- **Ownership storage unavailable:** check directory/file permissions, server binding, and single-writer lock.
+- **Workspace conflict:** release the pane from the native client, refresh, and retry.
 
-- **Too many sign-in attempts:** wait the displayed retry interval before submitting again.
-- **Password sign-in requires HTTPS:** use the secure browser-facing URL. Only explicitly permit insecure auth on a
-  trusted proxy-to-server connection.
-- **Authentication unavailable:** an administrator should check the configured PAM policy, installed modules, and server
-  permissions. Server logs include the PAM service and error code, never the password.
-- **Rex setup failure:** startup diagnostics identify missing account mappings, invalid sockets, unsafe permissions, and
-  service-account collisions. Configure a running, account-specific socket in `server.rexUserSockets`.
-- **Ownership storage unavailable:** verify the service-owned `0700` directory, `0600` records, server binding, and
-  single-writer lock.
-- **Workspace conflict:** release the pane from a native client, refresh the workspace, and retry.
+Credential failures and unavailable/unauthorized workspace IDs intentionally remain indistinguishable. Detailed setup
+diagnostics are operator-facing; runtime errors do not expose other users' accounts, paths, or session metadata.
 
-Invalid credentials and unavailable or unauthorized workspace IDs intentionally remain indistinguishable. Detailed Rex
-configuration diagnostics are operator-facing; runtime errors do not expose other users' usernames, paths, or session
-metadata.
+## Build requirements
 
-## Build and verification
-
-The draft requires Rust 1.89 or newer. On Debian/Ubuntu, native Linux builds additionally need PAM development headers
-and libclang (for example, `libpam0g-dev` and `libclang-dev`). Runtime systems need libpam and the configured PAM
-policy/modules.
-
-Native Linux compilation, Rust unit/integration tests, TypeScript compilation, browser unit tests, and client bundling
-are covered. A live Rex 1.0.1 check verified shell I/O, snapshot reattachment, tabs, and splits before the stricter
-per-account topology was added; that shared-account setup is now intentionally rejected. It does not prove hardened
-multi-user deployment behavior. A temporary live OpenSSH server verified native key authentication, strict host pinning,
-remote PTY execution, output, and exit handling. These checks used explicitly configured proxy identity mode.
-
-Successful PAM login with real OS credentials, end-to-end account-separated Rex deployment, and visual browser
-verification still require deployment testing. Cross-compiled container/release builds need target PAM libraries/headers
-and are not verified by this draft.
+Use Rust 1.89 or newer. Linux source builds require PAM development headers and libclang, for example `libpam0g-dev` and
+`libclang-dev` on Debian/Ubuntu. Runtime systems need libpam, the configured PAM policy, and its modules.
+Cross-compilation must provide these libraries and headers for the target platform.

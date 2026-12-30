@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { isDev } from './environment.js';
-import type { SSH, Server } from './types.js';
+import type { Authentication, SSH, Server } from './types.js';
 
 export const sshDefault: SSH = {
   user: process.env.SSHUSER ?? '',
@@ -56,16 +56,20 @@ export const serverDefault: Server = {
     .filter(Boolean),
   allowMissingOrigin: process.env.ALLOWMISSINGORIGIN === 'true',
   backend: process.env.BACKEND as Server['backend'],
-  rexSocket: process.env.REXSOCKET,
-  rexOwnershipFile: process.env.REXOWNERSHIPFILE,
-  authMode: (process.env.AUTHMODE ?? 'pam') as Server['authMode'],
-  pamService: process.env.PAMSERVICE ?? 'wetty',
-  trustedProxies: (process.env.TRUSTEDPROXIES ?? '')
-    .split(',')
-    .map((peer) => peer.trim())
-    .filter(Boolean),
-  authSessionTimeout: positiveIntOr(process.env.AUTHSESSIONTIMEOUT, 3600),
-  allowInsecureAuth: process.env.ALLOWINSECUREAUTH === 'true',
+  rex: {
+    socket: process.env.REXSOCKET,
+    ownershipFile: process.env.REXOWNERSHIPFILE,
+  },
+  auth: {
+    mode: (process.env.AUTHMODE ?? 'pam') as Authentication['mode'],
+    pamService: process.env.PAMSERVICE ?? 'wetty',
+    trustedProxies: (process.env.TRUSTEDPROXIES ?? '')
+      .split(',')
+      .map((peer) => peer.trim())
+      .filter(Boolean),
+    sessionTimeout: positiveIntOr(process.env.AUTHSESSIONTIMEOUT, 3600),
+    allowInsecure: process.env.ALLOWINSECUREAUTH === 'true',
+  },
 };
 
 export const forceSSHDefault = process.env.FORCESSH === 'true';

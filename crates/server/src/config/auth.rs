@@ -27,6 +27,32 @@ impl AuthMode {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum AuthConfigError {
+    #[error("server.auth.mode must be pam, proxy, or disabled; unsupported mode: {0:?}")]
+    InvalidMode(String),
+    #[error(
+        "server.auth.pamService must be a simple policy name of 1 to 64 letters, digits, underscores, or hyphens"
+    )]
+    InvalidPamService,
+    #[error("server.auth.sessionTimeout must be an integer between 1 and 86400 seconds")]
+    InvalidSessionTimeout,
+    #[error("server.auth.trustedProxies contains an invalid peer IP address: {value:?}")]
+    InvalidProxyAddress {
+        value: String,
+        #[source]
+        source: std::net::AddrParseError,
+    },
+    #[error(
+        "Proxy authentication requires explicitly configured peer IPs in server.auth.trustedProxies"
+    )]
+    MissingTrustedProxies,
+    #[error(
+        "Untrusted-user local Rex requires PAM; IP-only proxy identity can be forged by local shell users"
+    )]
+    RexRequiresPam,
+}
+
 /// Checked at startup alongside the listener/TLS configuration. In particular,
 /// `allow_insecure` is an explicit operator opt-in, not inferred from a forwarded
 /// header. Proxy identity is trusted only from an actual configured peer IP.
@@ -36,7 +62,7 @@ pub struct AuthConfig {
     pub pam_service: String,
     pub trusted_proxies: Vec<IpAddr>,
     pub session_timeout: Duration,
-    /// Set by the server from TLS or a Unix listener, never forwarding headers.
+    /// Set only from `WeTTY`'s TLS listener, never proxy peer addresses or forwarding headers.
     pub secure_transport: bool,
     pub allow_insecure: bool,
 }

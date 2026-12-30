@@ -36,9 +36,13 @@ pub enum ConfigError {
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
     #[error("{0}")]
-    Backend(String),
+    Backend(#[from] crate::services::backends::BackendError),
     #[error("{0}")]
-    Authentication(String),
+    Authentication(#[from] crate::config::auth::AuthConfigError),
+    #[error("{0:?} is not a terminal backend: use pty, ssh or rex")]
+    InvalidBackend(String),
+    #[error("Rex account {0} is mapped more than once; give each account exactly one socket")]
+    DuplicateRexUser(String),
 }
 
 /// Everything a session needs to decide what command to run.

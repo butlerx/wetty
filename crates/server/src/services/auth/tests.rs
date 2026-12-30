@@ -370,11 +370,16 @@ async fn proxy_never_falls_back_to_body_credentials_or_duplicate_identity_header
 }
 
 #[tokio::test]
-async fn pam_requires_configured_security_or_actual_loopback_not_forwarded_proto() {
+async fn pam_requires_tls_or_explicit_exception_not_proxy_peer_or_forwarded_proto() {
     let service = with_config(AuthConfig::default());
     let mut headers = HeaderMap::new();
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-    for socket in [None, Some(peer(Ipv4Addr::new(192, 0, 2, 1), 42))] {
+    for socket in [
+        None,
+        Some(peer(Ipv4Addr::LOCALHOST, 42)),
+        Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 42))),
+        Some(peer(Ipv4Addr::new(192, 0, 2, 1), 42)),
+    ] {
         assert_eq!(
             service
                 .login(
@@ -388,22 +393,25 @@ async fn pam_requires_configured_security_or_actual_loopback_not_forwarded_proto
             AuthError::InsecureTransport
         );
     }
-    for socket in [
-        peer(Ipv4Addr::LOCALHOST, 42),
-        SocketAddr::from((Ipv6Addr::LOCALHOST, 42)),
-    ] {
-        assert!(
-            service
-                .login(
-                    Some("alice".to_owned()),
-                    Some("test-password".to_owned()),
-                    &headers,
-                    Some(socket)
-                )
-                .await
-                .is_ok()
-        );
-    }
+    assert!(
+        service.inner.sessions.lock().expect("sessions").is_empty(),
+        "untrusted transport must not issue a visit token"
+    );
+    let allowed = with_config(AuthConfig {
+        allow_insecure: true,
+        ..AuthConfig::default()
+    });
+    assert!(
+        allowed
+            .login(
+                Some("alice".into()),
+                Some("test-password".into()),
+                &headers,
+                Some(peer(Ipv4Addr::LOCALHOST, 42))
+            )
+            .await
+            .is_ok()
+    );
     let secure = with_config(AuthConfig {
         secure_transport: true,
         ..AuthConfig::default()
@@ -418,6 +426,22 @@ async fn pam_requires_configured_security_or_actual_loopback_not_forwarded_proto
             )
             .await
             .is_ok()
+    );
+    headers.insert(
+        http::header::ORIGIN,
+        HeaderValue::from_static("http://wetty.example"),
+    );
+    assert_eq!(
+        secure
+            .login(
+                Some("alice".into()),
+                Some("test-password".into()),
+                &headers,
+                Some(peer(Ipv4Addr::LOCALHOST, 42))
+            )
+            .await
+            .expect_err("plaintext browser origin"),
+        AuthError::InsecureTransport
     );
     assert_eq!(login(&self::service()).await.token.len(), 64);
 }

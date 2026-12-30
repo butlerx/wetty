@@ -24,8 +24,23 @@ export interface SSLBuffer {
   cert?: Buffer;
 }
 
+export interface Authentication {
+  mode?: 'pam' | 'proxy' | 'disabled';
+  pamService?: string;
+  trustedProxies?: string[];
+  /** Absolute browser-visit lifetime, in seconds. */
+  sessionTimeout?: number;
+  allowInsecure?: boolean;
+}
+
+export interface Rex {
+  /** Legacy single socket. Not a substitute for account-isolated userSockets. */
+  socket?: string;
+  ownershipFile?: string;
+  userSockets?: Record<string, string>;
+}
+
 export interface Server {
-  [s: string]: string | number | boolean | string[] | Record<string, string> | undefined;
   port: number;
   host: string;
   socket: string | boolean;
@@ -42,16 +57,9 @@ export interface Server {
   allowMissingOrigin?: boolean;
   /** Explicit terminal backend; omission retains legacy PTY/SSH selection. */
   backend?: 'pty' | 'ssh' | 'rex';
-  rexSocket?: string;
-  rexOwnershipFile?: string;
-  /** Map canonical OS usernames to account-isolated local Rex sockets. */
-  rexUserSockets?: Record<string, string>;
-  /** PAM is required by default. Proxy and disabled are explicit alternatives. */
-  authMode?: 'pam' | 'proxy' | 'disabled';
-  pamService?: string;
-  trustedProxies?: string[];
-  authSessionTimeout?: number;
-  allowInsecureAuth?: boolean;
+  rex?: Rex;
+  /** Browser authentication settings, independent of backend credentials. */
+  auth?: Authentication;
 }
 
 export interface Config {

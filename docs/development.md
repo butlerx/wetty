@@ -3,8 +3,8 @@
 WeTTY can be installed from source or from npm.
 
 [mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. The
-authenticated backend draft also needs native Linux PAM development headers and libclang (on Debian/Ubuntu,
-`libpam0g-dev` and `libclang-dev`). See [backend and authentication setup](backends.md) before running it.
+authenticated backend also needs native Linux PAM development headers and libclang (on Debian/Ubuntu, `libpam0g-dev` and
+`libclang-dev`). See [backend and authentication setup](backends.md) before running it.
 
 To install from source run:
 
@@ -23,7 +23,9 @@ To run WeTTY in dev mode you can run `mise run dev`.
 WeTTY will then be served from `http://localhost:3000` on your machine.
 
 The server uses [`conf/config.json5`](../conf/config.json5), selecting the local PTY backend with mandatory PAM browser
-authentication. Install `conf/pam/wetty` as `/etc/pam.d/wetty` as described in [backend setup](backends.md).
+authentication. Install `conf/pam/wetty` as `/etc/pam.d/wetty` as described in [backend setup](backends.md). For local
+HTTP development, explicitly set `server.auth.allowInsecure: true`; loopback connections do not establish browser-facing
+TLS.
 
 The sample config explicitly allows `http://localhost:3000`. Update `server.allowedOrigins` if you access the
 development server through another hostname or port. Production deployments must configure their browser-facing origins

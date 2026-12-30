@@ -20,6 +20,8 @@ async fn start(mode: AuthMode, lifetime: u64) -> Running {
     config.auth.mode = mode;
     config.auth.session_timeout = Duration::from_secs(lifetime);
     config.auth.trusted_proxies = vec!["127.0.0.1".parse::<IpAddr>().expect("loopback")];
+    // This HTTP fixture explicitly opts in; transport regressions below do not.
+    config.auth.allow_insecure = true;
     wetty_server::start(config).await.expect("server starts")
 }
 
@@ -41,6 +43,66 @@ async fn login(running: &Running, user: &str) -> String {
     let result: Value = response.json().await.expect("login JSON");
     assert_eq!(result["username"], user);
     result["token"].as_str().expect("visit token").to_owned()
+}
+
+#[tokio::test]
+async fn plaintext_password_submission_through_loopback_proxy_is_refused() {
+    let mut config = StartConfig::new(server_config("/"), command_config(None));
+    config.backend = Some(BackendKind::Pty);
+    config.auth.trusted_proxies = vec!["127.0.0.1".parse().expect("proxy peer")];
+    let running = wetty_server::start(config).await.expect("server");
+    let response = reqwest::Client::new()
+        .post(format!("{}/auth/login", base(&running)))
+        .header("origin", ORIGIN)
+        .header("x-forwarded-proto", "https")
+        .json(&json!({"username":"alice","password":"not-a-real-password"}))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(response.status(), 403);
+    let problem: Value = response.json().await.expect("problem");
+    assert_eq!(problem["code"], "authentication-insecure-transport");
+    assert!(!problem.as_object().expect("object").contains_key("token"));
+    running.trigger.fire();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_proxy_hop_does_not_imply_secure_browser_transport() {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).expect("random");
+    let directory =
+        std::env::temp_dir().join(format!("wetty-auth-{:032x}", u128::from_le_bytes(random)));
+    std::fs::create_dir(&directory).expect("directory");
+    let socket = directory.join("wetty.sock");
+    let mut config = StartConfig::new(server_config("/"), command_config(None));
+    config.backend = Some(BackendKind::Pty);
+    config.server.listen = wetty_server::config::Listen::Unix(socket.clone());
+    let running = wetty_server::start(config).await.expect("Unix server");
+    let mut stream = tokio::net::UnixStream::connect(&socket)
+        .await
+        .expect("connection");
+    let body = r#"{"username":"alice","password":"not-a-real-password"}"#;
+    let request = format!(
+        "POST /auth/login HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nX-Forwarded-Proto: https\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.expect("request");
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .expect("response deadline")
+        .expect("response");
+    let text = String::from_utf8(response).expect("UTF-8");
+    assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+    assert!(text.contains("authentication-insecure-transport"));
+    running.trigger.fire();
+    tokio::time::timeout(Duration::from_secs(2), running.task)
+        .await
+        .expect("shutdown")
+        .expect("task")
+        .expect("server shutdown");
+    std::fs::remove_dir_all(directory).expect("cleanup");
 }
 
 #[tokio::test]

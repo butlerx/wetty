@@ -130,9 +130,9 @@ impl SessionService {
             BackendKind::Pty => {
                 let args = commands::login_command(&commands.command, connection.remote_address);
                 let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
-                Terminal::spawn(args, split).await.map_err(|_| {
-                    BackendError::Connection("couldn't start the local terminal".into())
-                })
+                Terminal::spawn(args, split)
+                    .await
+                    .map_err(BackendError::Pty)
             }
             BackendKind::Ssh => {
                 let user = commands::username(connection, commands.ssh.user.as_deref())
@@ -174,9 +174,7 @@ impl SessionService {
                     rex.terminal(&authorization.identity().username, session, block)
                         .await
                 }
-                _ => Err(BackendError::Configuration(
-                    "Rex requires an authenticated session and terminal block".into(),
-                )),
+                _ => Err(BackendError::RexSelection),
             },
         };
         let spawned = match result {

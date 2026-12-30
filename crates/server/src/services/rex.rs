@@ -61,13 +61,136 @@ impl From<rex::Error> for RexError {
     }
 }
 
-impl From<RexError> for BackendError {
-    fn from(error: RexError) -> Self {
-        match error {
-            RexError::Storage => Self::Configuration(error.to_string()),
-            _ => Self::Connection(error.to_string()),
-        }
-    }
+/// Detailed startup diagnostics for operators only. Runtime requests use [`RexError`].
+#[derive(Debug, thiserror::Error)]
+pub enum RexSetupError {
+    #[error(
+        "Rex requires server.rex.userSockets: map each OS username to its own local Rex socket. A single server.rex.socket cannot isolate untrusted users."
+    )]
+    MissingUserSockets,
+    #[error(
+        "Cannot resolve Rex socket {path:?} for {account}: {source}. Start that account's Rex server and check server.rex.userSockets."
+    )]
+    SocketResolve {
+        account: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "Cannot inspect Rex socket {path:?} for {account}: {source}. Start that account's Rex server and verify the socket path."
+    )]
+    SocketInspect {
+        account: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "Cannot inspect Rex socket directory {path:?} for {account}: {source}. Check that the directory exists and WeTTY can traverse it."
+    )]
+    SocketDirectoryInspect {
+        account: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Rex socket {path:?} for {account} must have an absolute parent directory")]
+    InvalidSocketPath {
+        account: String,
+        path: std::path::PathBuf,
+    },
+    #[error(
+        "Rex endpoint {path:?} for {account} is not a Unix socket. Configure the socket of that account's running Rex server."
+    )]
+    NotUnixSocket {
+        account: String,
+        path: std::path::PathBuf,
+    },
+    #[error(
+        "Rex socket {path:?} for {account} is assigned more than once. Give each mapped account a distinct Rex server socket."
+    )]
+    DuplicateSocket {
+        account: String,
+        path: std::path::PathBuf,
+    },
+    #[error(
+        "Unsafe Rex socket directory {path:?} for {account} (UID {uid}, mode {mode:o}). Use real directories owned by root, WeTTY, or the mapped account; remove group/world write access (root-owned sticky directories are allowed)."
+    )]
+    UnsafeDirectory {
+        account: String,
+        path: std::path::PathBuf,
+        uid: u32,
+        mode: u32,
+    },
+    #[error(
+        "Rex socket {path:?} belongs to UID {actual_uid}, but {account} has UID {expected_uid}. Configure a server running as the mapped account."
+    )]
+    SocketUidMismatch {
+        account: String,
+        path: std::path::PathBuf,
+        actual_uid: u32,
+        expected_uid: u32,
+    },
+    #[error(
+        "Rex socket {path:?} for {account} is group/world-writable (mode {mode:o}). Restrict it to the mapped account (normally mode 0600)."
+    )]
+    SocketPermissions {
+        account: String,
+        path: std::path::PathBuf,
+        mode: u32,
+    },
+    #[error(
+        "Invalid Rex account name {account:?}. Use a canonical OS username of at most 64 characters, containing only letters, digits, underscores, or hyphens."
+    )]
+    InvalidUsername { account: String },
+    #[error(
+        "Rex account {account} does not exist on this host. Create it or correct server.rex.userSockets."
+    )]
+    MissingAccount { account: String },
+    #[error(
+        "Rex account {account} is not canonical. Use the OS account's canonical username {canonical:?}."
+    )]
+    Alias {
+        account: String,
+        canonical: std::ffi::OsString,
+    },
+    #[error(
+        "Rex cannot run user workspaces as root ({account}). Map a separate non-root OS account."
+    )]
+    Root { account: String },
+    #[error(
+        "Rex account {account} uses WeTTY's service UID {uid}. Run WeTTY and user workspaces under separate accounts so shells cannot access the ownership store."
+    )]
+    ServiceUid { account: String, uid: u32 },
+    #[error(
+        "Rex UID {uid} for {account} is mapped more than once. Each user must have a distinct OS execution account."
+    )]
+    DuplicateUid { account: String, uid: u32 },
+    #[error("The local Rex backend requires Unix sockets; this platform is unsupported")]
+    UnsupportedPlatform,
+    #[error(
+        "Rex ownership file {path:?} must be an absolute filename beneath a service-private directory. Set server.rex.ownershipFile."
+    )]
+    InvalidOwnershipPath {
+        path: std::path::PathBuf,
+        #[source]
+        source: RexError,
+    },
+    #[error(
+        "Cannot initialize Rex ownership storage {path:?} for {account}. Use a WeTTY-owned directory with mode 0700 and files with mode 0600; check for unsafe ancestors, malformed or mismatched records, and another WeTTY process holding the lock."
+    )]
+    OwnershipInitialization {
+        account: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: RexError,
+    },
+    #[error("Rex initialization worker failed. Check the server logs before retrying: {source}")]
+    InitializationJoin {
+        #[source]
+        source: tokio::task::JoinError,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -254,15 +377,26 @@ impl RexService {
             let selected = accounts::configured(&config.user_sockets)?;
             let mut accounts = BTreeMap::new();
             for account in selected {
-                let path = account.ownership_path(&config.ownership_file).map_err(|_| BackendError::Configuration("Rex ownership file must be an absolute filename beneath a service-private directory. Set server.rexOwnershipFile.".into()))?;
+                let path = account
+                    .ownership_path(&config.ownership_file)
+                    .map_err(|source| RexSetupError::InvalidOwnershipPath {
+                        path: config.ownership_file.clone(),
+                        source,
+                    })?;
                 let name = account.name.clone();
-                let child = SingleAccountService::load(account, &path).map_err(|_| BackendError::Configuration(format!("Cannot initialize Rex ownership storage {} for {name}. Use a WeTTY-owned directory with mode 0700 and files with mode 0600; check for unsafe ancestors, malformed or mismatched records, and another WeTTY process holding the lock.", path.display())))?;
+                let child = SingleAccountService::load(account, &path).map_err(|source| {
+                    RexSetupError::OwnershipInitialization {
+                        account: name,
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
                 accounts.insert(child.inner.account.name.clone(), child);
             }
             Ok::<_, BackendError>(accounts)
         })
         .await
-        .map_err(|_| BackendError::Configuration("Rex initialization worker failed. Check the server logs before retrying.".into()))??;
+        .map_err(|source| RexSetupError::InitializationJoin { source })??;
         Ok(Self {
             accounts: Arc::new(accounts),
         })

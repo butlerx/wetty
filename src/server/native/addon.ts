@@ -21,6 +21,20 @@ export interface NativeSshOptions {
   config?: string;
 }
 
+export interface NativeAuthOptions {
+  mode?: string;
+  pamService?: string;
+  trustedProxies?: string[];
+  sessionTimeout?: number;
+  allowInsecure?: boolean;
+}
+
+export interface NativeRexOptions {
+  socket?: string;
+  ownershipFile?: string;
+  userSockets?: { username: string; socket: string }[];
+}
+
 /** Server options, as the addon takes them. */
 export interface NativeServerOptions {
   base: string;
@@ -36,14 +50,8 @@ export interface NativeServerOptions {
   allowedOrigins: string[];
   allowMissingOrigin: boolean;
   backend?: string;
-  rexSocket?: string;
-  rexOwnershipFile?: string;
-  rexUserSockets?: { username: string; socket: string }[];
-  authMode?: string;
-  pamService?: string;
-  trustedProxies?: string[];
-  authSessionTimeout?: number;
-  allowInsecureAuth?: boolean;
+  rex?: NativeRexOptions;
+  auth?: NativeAuthOptions;
 }
 
 export interface NativeStartOptions {
