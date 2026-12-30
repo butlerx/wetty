@@ -79,7 +79,11 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let is_root = running_as_root();
     let backend = backend.unwrap_or_else(|| commands.default_backend(is_root));
     if backend == BackendKind::Ssh {
-        services::backends::ssh::validate(&commands).map_err(config::ConfigError::Backend)?;
+        // Not fatal: the files may be fixed, or an unreachable default host
+        // overridden by the page, before anyone connects.
+        if let Err(error) = services::backends::ssh::validate(&commands) {
+            tracing::warn!(%error, "SSH connections will fail with these settings");
+        }
     }
     auth.proxy_peers = match server.listen {
         Listen::Tcp { .. } => ProxyPeers::Addresses,

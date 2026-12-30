@@ -36,7 +36,7 @@ const yargsInstance = yargs(hideBin(process.argv))
     description: 'path to SSL certificate',
   })
   .option('backend', {
-    description: 'terminal backend (PTY, library-backed SSH, or local Rex)',
+    description: 'terminal backend: a local program, SSH, or a local Rex workspace',
     choices: ['pty', 'ssh', 'rex'] as const,
     type: 'string',
   })
@@ -87,7 +87,7 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('ssh-config', {
-    description: 'OpenSSH config file: host aliases, users, ports, identities and known-host settings',
+    description: 'Specifies an alternative ssh configuration file. For further details see "-F" option in ssh(1)',
     type: 'string',
   })
   .option('force-ssh', {

@@ -137,7 +137,7 @@ impl SessionService {
                     .map_err(BackendError::Pty)
             }
             BackendKind::Ssh => {
-                let user = match backends::ssh::configured_user(commands, connection) {
+                let user = match backends::ssh::configured_user(commands, connection).await {
                     Ok(user) => user,
                     Err(error) => {
                         tracing::warn!(error = %error, "couldn't resolve SSH configuration");
@@ -152,6 +152,17 @@ impl SessionService {
                         Ok(user) => user,
                         Err(end) => return end,
                     },
+                };
+                // The username is settled: the browser clears its line and sends
+                // its size before anything else is shown.
+                if client.login().is_err() {
+                    return SessionEnd::SocketDisconnect;
+                }
+                // As on a command line, a typed name loses characters no account
+                // has. A verified one is used exactly or not at all.
+                let user = match connection.verified_username() {
+                    Some(_) => user,
+                    None => commands::escape_username(&user),
                 };
                 let mut visitor = Visitor::new(client, inbox);
                 let result = backends::ssh::spawn(commands, connection, &user, &mut visitor).await;
@@ -179,13 +190,18 @@ impl SessionService {
             }
             Err(error) => {
                 tracing::warn!(error = %error, backend = ?self.inner.backend, "couldn't start the terminal");
-                let _ = client.data(&format!("\r\n{error}\r\n"));
+                // An SSH login has already started a line of its own.
+                let gap = match self.inner.backend {
+                    BackendKind::Ssh => "",
+                    _ => "\r\n",
+                };
+                let _ = client.data(&format!("{gap}{error}\r\n"));
                 client.logout();
                 return SessionEnd::SpawnFailure;
             }
         };
         tracing::info!(pid = spawned.terminal.pid(), backend = ?self.inner.backend, "terminal ready");
-        if client.login().is_err() {
+        if self.inner.backend != BackendKind::Ssh && client.login().is_err() {
             return SessionEnd::SocketDisconnect;
         }
         early.replay(&spawned.terminal);

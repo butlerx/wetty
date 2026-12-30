@@ -85,8 +85,7 @@ terminates the process; local PTY sessions do not persist across visits.
 
 ## SSH
 
-The SSH backend uses `russh` directly, requests a remote PTY, and starts a shell or the configured remote command. It
-does not launch `ssh`/`sshpass` or allocate a local PTY.
+The SSH backend is built in, using `russh`. It doesn't need `ssh` or `sshpass` to be installed.
 
 Remote SSH authentication is separate from signing in to WeTTY through a proxy. When WeTTY holds SSH credentials itself
 (`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` in the OpenSSH configuration), a signed-in
@@ -94,11 +93,14 @@ visitor connects as `ssh.user`, then the configuration's `User`, or as the usern
 unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming another user is refused. Without
 server-held credentials `/ssh/<user>` still selects the user, because the SSH server asks for that user's password.
 
-Supported methods are `password`, `publickey` (configured keys and Unix SSH agents) and `keyboard-interactive`, which
-servers use for one-time codes and expired passwords. `ssh.auth: "none"` puts no restriction on them. Prompts follow the
-OpenSSH client: up to three attempts at a password on one connection, a passphrase for an encrypted key once the server
-wants that key, and the server's own questions and banner. `ssh.pass` answers a password prompt once, and a server that
-refuses it ends the login.
+Supported methods are `password`, `publickey` (key files, certificates and Unix SSH agents) and `keyboard-interactive`,
+which servers use for one-time codes and expired passwords. `ssh.auth` lists the ones to try, in order; `none` leaves
+the choice to the OpenSSH configuration. Prompts and messages follow the OpenSSH client: up to three attempts at a
+password on one connection, a passphrase for an encrypted key once the server wants that key, and the server's own
+questions and banner. `ssh.pass` answers a password prompt once, and a server that refuses it ends the login.
+
+The username comes from a `Remote-User` header, then a `/ssh/<user>` page, then `ssh.user`, and otherwise the visitor is
+asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing.
 
 ### Host keys
 
@@ -108,29 +110,35 @@ refuses it ends the login.
 | a file              | Only hosts already in the file are accepted, and nothing is added to it               |
 | `/dev/null`         | Host keys are not checked, and WeTTY warns about it when it starts                    |
 
+When it is unset, `UserKnownHostsFile` and `StrictHostKeyChecking` in the OpenSSH configuration apply.
+
 If the default file can't be written, WeTTY connects anyway and warns, but it can't notice a changed key. In a
 container, keep the service account's `~/.ssh` on a volume so recorded keys survive a new container. When a server was
 reinstalled, remove its old entry with `ssh-keygen -R <host>`, or `ssh-keygen -R '[<host>]:<port>'` when the port
 isn't 22. A key marked `@revoked` is always refused.
 
-Select an OpenSSH configuration file with `--ssh-config` or `ssh.config`. Supported settings include `Host` patterns and
-negation, `HostName`, `User`, `Port`, ordered `IdentityFile` entries, `UserKnownHostsFile`, `PreferredAuthentications`,
-`IdentityAgent`, `IdentitiesOnly`, `Include`, and supported `Match all/host/originalhost` conditions. Host aliases are
-resolved before connecting; trust checks use the effective hostname and port.
+A `@cert-authority` entry trusts the host certificates that authority signs. `/etc/ssh/ssh_known_hosts` is read as well,
+but never written.
 
-Explicit WeTTY port/authentication/known-host settings and permitted URL overrides take precedence over file defaults.
-Unspecified fields use matched file values, then backend defaults. A configured `User` supplies the account before an
-interactive username prompt. An already-selected account is not replaced by a file default.
+### OpenSSH configuration
 
-Configuration commands are never executed. Unsupported proxy, forwarding, canonicalization, command, and Match criteria
-are rejected, including directives hidden by `IgnoreUnknown`; full OpenSSH compatibility is not implied. When
-`ssh.knownHosts` is unset, `StrictHostKeyChecking` and `UserKnownHostsFile` choose how host keys are checked; `ask` is
-treated as `yes`, because the visitor has no way to check a key. Use config files and include trees controlled by
-trusted operators, especially when WeTTY is privileged.
+WeTTY reads `~/.ssh/config` and `/etc/ssh/ssh_config` of the account it runs as, like the `ssh` command. Choose another
+file with `--ssh-config` or `ssh.config`, or none with `none`. The files are read again for each connection.
 
-Host certificates are not supported. Encrypted/private or public-only identities can use matching keys in a provisioned
-SSH agent; `IdentitiesOnly` excludes unrelated agent identities. The backend does not mutate the process-wide agent
-environment when using `IdentityAgent`.
+- WeTTY's own settings win over the files: the host, port, username, sign-in methods and `ssh.knownHosts`. The port is
+  22 unless `ssh.port` says otherwise. The files' `Port` and `User` apply to jump hosts, and `User` also to visitors a
+  proxy signed in.
+- `Host` and `Match` blocks, `Include`, `%` tokens and `${VARIABLES}` work as in `ssh`. `Match exec`, `ProxyCommand` and
+  `SendEnv` run as, or read from, WeTTY's own account, so let only trusted people edit these files.
+- Connections can go through `ProxyJump` and `ProxyCommand`. Each jump host is looked up in the files on its own, and
+  the visitor is asked for its password.
+- Without a key in the settings or files, the usual `~/.ssh/id_*` keys are offered when `publickey` is allowed.
+- `StrictHostKeyChecking ask` remembers a host's first key, because the visitor has no way to check it.
+
+These have no effect, and WeTTY names the ones it finds for the configured host when it starts: port, agent and X11
+forwarding, `LocalCommand`, `Tunnel`, `BindAddress`, Kerberos (GSSAPI), host-based authentication and PKCS#11. Security
+keys (FIDO) work only through an agent. A connection is refused if its host sets `CanonicalizeHostname`,
+`KnownHostsCommand`, `RevokedHostKeys` or `ProxyUseFdpass`, because ignoring those could change which server is trusted.
 
 ## Rex
 

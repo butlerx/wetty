@@ -4,11 +4,6 @@ services:
     build:
       context: .
       dockerfile: containers/wetty/Dockerfile
-    # Trust the bundled SSH server's host key, then start WeTTY.
-    entrypoint:
-      - '/bin/sh'
-      - '-c'
-      - 'ssh-keyscan -H wetty-ssh >> ~/.ssh/known_hosts; exec node ./build/main.js'
     tty: true
     working_dir: /usr/src/app
     ports:

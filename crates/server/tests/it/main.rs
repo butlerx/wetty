@@ -72,16 +72,13 @@ pub fn command_config(user: Option<&str>) -> CommandConfig {
             host: "127.0.0.1".into(),
             auth: "password".into(),
             port: 1,
-            known_hosts: build_dir()
-                .join("known_hosts")
-                .to_string_lossy()
-                .into_owned(),
+            known_hosts: None,
             allow_remote_hosts: false,
             allow_remote_command: false,
             pass: None,
             key: None,
-            config: None,
-            config_overrides: wetty_server::config::SshConfigOverrides::default(),
+            // Not the files of whoever runs the tests.
+            config: Some("none".into()),
         },
         command: "login".into(),
         force_ssh: true,

@@ -4,9 +4,9 @@ export interface SSH {
   [s: string]: string | number | boolean | undefined;
   user: string;
   host: string;
-  /** Unspecified values use SSH config entries, then the backend defaults. */
-  auth?: string;
-  port?: number;
+  auth: string;
+  port: number;
+  /** Unset remembers each host's first key. */
   knownHosts?: string;
   allowRemoteHosts: boolean;
   allowRemoteCommand: boolean;

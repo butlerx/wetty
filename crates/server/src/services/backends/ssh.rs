@@ -1,15 +1,12 @@
 //! In-process SSH terminals, signed in to the way the OpenSSH client would.
 
 use std::collections::VecDeque;
-use std::net::{Shutdown, TcpStream as StdTcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use russh::client::{self, Handle, Msg};
+use russh::client::{Handle, Msg};
 use russh::keys;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -17,20 +14,24 @@ use super::{BackendError, Prompter, RemoteInput, RemoteIo, Spawned};
 use crate::config::{CommandConfig, Secret};
 use crate::services::commands;
 
+mod algorithms;
 mod auth;
 mod config;
 mod host_keys;
 mod notices;
+mod patterns;
+mod route;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod testing;
 
-use auth::{SignIn, methods};
-use host_keys::{HostKeyCheck, HostKeyPolicy, ServerHandler};
+use auth::{ServerPassword, SignIn, methods};
+use config::MatchExec;
+use host_keys::{HostKeyPolicy, ServerHandler};
 use notices::Notices;
+use route::Connected;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const WINDOW_SIZE: u32 = 256 * 1024;
@@ -39,7 +40,6 @@ const FAILED_EXIT: u32 = 255;
 /// The setup stage whose bounded wait expired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SshTimeoutStage {
-    Connect,
     Auth,
     PtyRequest,
 }
@@ -47,7 +47,6 @@ pub enum SshTimeoutStage {
 impl std::fmt::Display for SshTimeoutStage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Connect => "connection",
             Self::Auth => "authentication",
             Self::PtyRequest => "terminal request",
         })
@@ -61,8 +60,6 @@ pub enum SshBackendError {
         "SSH authentication method {method:?} is unsupported: use password, publickey, keyboard-interactive, or none for all of them"
     )]
     UnsupportedAuthenticationMethod { method: String },
-    #[error("duplicate SSH authentication method {method:?}")]
-    DuplicateAuthenticationMethod { method: String },
     #[error("Cannot read SSH config {path:?}: {source}")]
     ConfigRead {
         path: PathBuf,
@@ -75,16 +72,20 @@ pub enum SshBackendError {
         #[source]
         source: Box<ssh2_config::SshParserError>,
     },
-    #[error(
-        "SSH config directive {directive:?} in {path:?} is not supported by the in-process backend"
-    )]
-    UnsupportedConfigDirective { path: PathBuf, directive: String },
+    #[error("The SSH configuration sets {directive} for this host, which WeTTY doesn't support")]
+    UnsupportedConfigDirective { directive: &'static str },
+    #[error("The SSH configuration refuses this host: {reason}")]
+    RefusedByConfig { reason: String },
     #[error("SSH config policy {directive}={value:?} is not supported")]
     UnsupportedConfigPolicy { directive: String, value: String },
     #[error("Unsupported SSH config path token {token:?} in {value:?}")]
     UnsupportedConfigPathToken { value: String, token: Option<char> },
-    #[error("Environment-variable expansion in SSH config value {value:?} is not supported")]
-    UnsupportedConfigEnvVar { value: String },
+    #[error("SSH path {value:?} uses an environment variable that isn't set")]
+    MissingVariable { value: String },
+    #[error("SSH path {value:?} is in another account's home directory, which isn't supported")]
+    OtherHome { value: String },
+    #[error("ProxyJump passes through too many hosts")]
+    TooManyJumps,
     #[error("SSH config/include tree {path:?} exceeds the bounded file, depth, or byte limit")]
     ConfigLimit { path: PathBuf },
     #[error("SSH {kind} {path:?} exceeds the {limit}-byte limit")]
@@ -93,10 +94,6 @@ pub enum SshBackendError {
         path: PathBuf,
         limit: u64,
     },
-    #[error(
-        "StrictHostKeyChecking needs an SSH known_hosts file with the server's key in it, not {path:?}"
-    )]
-    UnsafeKnownHosts { path: PathBuf },
     #[error("SSH file paths must not be empty")]
     EmptyPath,
     #[error("cannot expand SSH path {path:?} without a home directory")]
@@ -117,8 +114,8 @@ pub enum SshBackendError {
     },
     #[error("SSH destination port must be nonzero")]
     ZeroPort,
-    #[error("SSH host certificates are not supported for {host}:{port}; pin a plain host key")]
-    HostCertificateNotSupported { host: String, port: u16 },
+    #[error("The SSH host certificate of {host} was refused: {reason}")]
+    HostCertificateInvalid { host: String, reason: &'static str },
     #[error("Cannot inspect SSH file {path:?}: {source}")]
     FileInspect {
         path: PathBuf,
@@ -166,44 +163,34 @@ pub enum SshBackendError {
         #[source]
         source: Box<keys::Error>,
     },
-    #[error("Cannot check SSH known_hosts {path:?} for {host}:{port}: {source}")]
-    KnownHostsCheck {
-        host: String,
-        port: u16,
-        path: PathBuf,
-        #[source]
-        source: Box<keys::Error>,
-    },
     #[error("Cannot load SSH private key {path:?}: {source}")]
     PrivateKeyLoad {
         path: PathBuf,
         #[source]
         source: keys::Error,
     },
-    #[error("Cannot load SSH public key {path:?}: {source}")]
-    PublicKeyLoad {
-        path: PathBuf,
+    #[error("ssh: Could not resolve hostname {host}: {}", reason(source))]
+    Resolve {
+        host: String,
         #[source]
-        source: Box<keys::ssh_key::Error>,
+        source: std::io::Error,
     },
-    #[error("Cannot {operation} using the configured SSH agent: {source}")]
-    AgentOperation {
-        operation: &'static str,
-        #[source]
-        source: Box<keys::Error>,
-    },
-    #[error("SSH agent authentication is only supported on Unix")]
-    AgentUnsupported,
-    #[error("Cannot connect to SSH destination {host}:{port}: {source}")]
+    #[error("ssh: connect to host {host} port {port}: {}", reason(source))]
     ConnectSocket {
         host: String,
         port: u16,
         #[source]
         source: std::io::Error,
     },
-    #[error("Cannot {operation} for the SSH transport: {source}")]
-    TransportIo {
-        operation: &'static str,
+    #[error("Cannot reach {host} port {port} through the jump host: {source}")]
+    Forward {
+        host: String,
+        port: u16,
+        #[source]
+        source: russh::Error,
+    },
+    #[error("Cannot run the SSH ProxyCommand: {source}")]
+    ProxyCommand {
         #[source]
         source: std::io::Error,
     },
@@ -218,7 +205,7 @@ pub enum SshBackendError {
         /// What the server would still accept.
         methods: String,
     },
-    #[error("The SSH server closed the connection")]
+    #[error("Connection closed by remote host")]
     ConnectionClosed,
     #[error("SSH {stage} timed out")]
     Timeout {
@@ -234,12 +221,50 @@ pub enum SshBackendError {
     ExcessivePendingData { request: &'static str },
 }
 
-/// Refuse options that cannot be honored by the in-process backend.
+/// An OS error in the words `ssh` uses, without Rust's additions.
+fn reason(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    let text = text
+        .strip_prefix("failed to lookup address information: ")
+        .unwrap_or(&text);
+    text.split(" (os error ").next().unwrap_or(text).to_owned()
+}
+
+/// An error in the words `ssh` uses, when all it says is that the server left.
+fn closed(error: BackendError) -> BackendError {
+    match error {
+        BackendError::Ssh(SshBackendError::Russh(
+            russh::Error::RecvError
+            | russh::Error::SendError
+            | russh::Error::Disconnect
+            | russh::Error::HUP,
+        )) => SshBackendError::ConnectionClosed.into(),
+        error => error,
+    }
+}
+
+/// Checks the SSH settings, and warns the operator about risky or unused ones.
 ///
 /// # Errors
-/// Returns [`BackendError::Ssh`] for unsupported options or unsafe host-key configuration.
+/// Returns why connections to the configured host will fail.
 pub fn validate(config: &CommandConfig) -> Result<(), BackendError> {
-    let resolved = config::resolve(config, &commands::Connection::default())?;
+    let connection = commands::Connection::default();
+    let user = config.ssh.user.as_deref().filter(|user| !user.is_empty());
+    let (files, resolved) = config::resolve(
+        config,
+        &connection,
+        user.unwrap_or("wetty"),
+        None,
+        MatchExec::Skip,
+    )?;
+    let ignored = files.ignored(&config.ssh.host);
+    route::plan(&files, resolved.clone(), MatchExec::Skip)?;
+    if !ignored.is_empty() {
+        tracing::warn!(
+            settings = ignored.join(", "),
+            "some settings in the SSH configuration have no effect in WeTTY"
+        );
+    }
     if resolved.policy == HostKeyPolicy::Off {
         tracing::warn!(
             "SSH host keys are not checked: anyone able to intercept a connection can read its passwords. Unset ssh.knownHosts to remember each host's first key"
@@ -248,16 +273,19 @@ pub fn validate(config: &CommandConfig) -> Result<(), BackendError> {
     Ok(())
 }
 
-/// Resolve an explicitly selected account or the matched SSH config's `User`
-/// before prompting. The file is re-read for each connection, without globals.
+/// The account to sign in as, or `None` to ask the browser for one.
 ///
 /// # Errors
 /// Returns typed SSH config, policy, or destination errors.
-pub fn configured_user(
+pub async fn configured_user(
     config: &CommandConfig,
     connection: &commands::Connection,
 ) -> Result<Option<String>, BackendError> {
-    Ok(config::resolve(config, connection)?.user)
+    let (config, connection) = (config.clone(), connection.clone());
+    // Reads files, and may run the operator's `Match exec` commands.
+    tokio::task::spawn_blocking(move || config::user(&config, &connection))
+        .await
+        .map_err(SshBackendError::Join)?
 }
 
 fn configured_path(value: &str) -> Result<PathBuf, BackendError> {
@@ -277,129 +305,21 @@ fn configured_path(value: &str) -> Result<PathBuf, BackendError> {
     Ok(PathBuf::from(value))
 }
 
-struct Destination {
-    host: String,
-    port: u16,
-    user: String,
-    command: Option<String>,
-}
-
-impl Destination {
-    #[cfg(test)]
-    fn new(
-        config: &CommandConfig,
-        connection: &commands::Connection,
-        user: &str,
-    ) -> Result<Self, BackendError> {
-        let resolved = config::resolve(config, connection)?;
-        Self::resolved(config, connection, user, &resolved)
-    }
-
-    fn resolved(
-        config: &CommandConfig,
-        connection: &commands::Connection,
-        user: &str,
-        resolved: &config::Resolved,
-    ) -> Result<Self, BackendError> {
-        // The caller has already selected/authorized this account. Never
-        // replace it with a different file or URL user during authentication.
-        config::check_user(&resolved.host, user)?;
-        let overrides = commands::url_overrides(
-            connection.referer.as_deref(),
-            config.ssh.allow_remote_hosts,
-            config.ssh.allow_remote_command,
-        );
-        let command = overrides.get("command").unwrap_or(&config.command);
-        let command = commands::remote_command(command, overrides.get("path").map(String::as_str));
-        Ok(Self {
-            host: resolved.host.clone(),
-            port: resolved.port,
-            user: user.to_owned(),
-            command,
-        })
-    }
+/// The command to run instead of a shell, from the page or `WeTTY`'s settings.
+fn command(config: &CommandConfig, connection: &commands::Connection) -> Option<String> {
+    let overrides = commands::url_overrides(
+        connection.referer.as_deref(),
+        config.ssh.allow_remote_hosts,
+        config.ssh.allow_remote_command,
+    );
+    let command = overrides.get("command").unwrap_or(&config.command);
+    commands::remote_command(command, overrides.get("path").map(String::as_str))
 }
 
 impl From<russh::Error> for BackendError {
     fn from(error: russh::Error) -> Self {
         Self::Ssh(SshBackendError::Russh(error))
     }
-}
-
-// Dropping russh's Handle alone does not abort its background task. A cloned
-// socket gives us an unconditional shutdown even if its message queue or a
-// remote write is blocked. This guard also covers cancelled/timed-out setup.
-struct Transport(StdTcpStream);
-
-impl Drop for Transport {
-    fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
-}
-
-struct Connected {
-    handle: Handle<ServerHandler>,
-    _transport: Transport,
-}
-
-async fn connect(
-    destination: &Destination,
-    resolved: &config::Resolved,
-    notices: &Notices,
-) -> Result<Connected, BackendError> {
-    let check = HostKeyCheck {
-        host: destination.host.clone(),
-        port: destination.port,
-        known_hosts: resolved.known_hosts.clone(),
-        policy: resolved.policy,
-    };
-    let preferred = check.preferred().await?;
-    let stream = TcpStream::connect((destination.host.as_str(), destination.port))
-        .await
-        .map_err(|source| SshBackendError::ConnectSocket {
-            host: destination.host.clone(),
-            port: destination.port,
-            source,
-        })?;
-    stream
-        .set_nodelay(true)
-        .map_err(|source| SshBackendError::TransportIo {
-            operation: "disable Nagle's algorithm",
-            source,
-        })?;
-    let stream = stream
-        .into_std()
-        .map_err(|source| SshBackendError::TransportIo {
-            operation: "convert the socket",
-            source,
-        })?;
-    let transport =
-        Transport(
-            stream
-                .try_clone()
-                .map_err(|source| SshBackendError::TransportIo {
-                    operation: "clone the socket",
-                    source,
-                })?,
-        );
-    let stream = TcpStream::from_std(stream).map_err(|source| SshBackendError::TransportIo {
-        operation: "register the socket",
-        source,
-    })?;
-    let mut config = client::Config::default();
-    config.window_size = WINDOW_SIZE;
-    config.max_channels = 1;
-    config.keepalive_interval = Some(Duration::from_secs(30));
-    config.keepalive_max = 3;
-    config.nodelay = true;
-    config.preferred = preferred;
-    let config = Arc::new(config);
-    let handler = ServerHandler::new(check, notices.clone());
-    let handle = client::connect_stream(config, stream, handler).await?;
-    Ok(Connected {
-        handle,
-        _transport: transport,
-    })
 }
 
 /// Connect, authenticate and wait for both PTY and shell/exec acceptance before
@@ -414,35 +334,58 @@ pub async fn spawn(
     user: &str,
     prompter: &mut impl Prompter,
 ) -> Result<Spawned, BackendError> {
-    let resolved = config::resolve_for_user(config, connection, Some(user))?;
-    let destination = Destination::resolved(config, connection, user, &resolved)?;
+    let command = command(config, connection);
+    let route = {
+        let (config, connection) = (config.clone(), connection.clone());
+        let (user, command) = (user.to_owned(), command.clone());
+        prompter
+            .attend(tokio::task::spawn_blocking(move || {
+                let (files, target) = config::resolve(
+                    &config,
+                    &connection,
+                    &user,
+                    command.as_deref(),
+                    MatchExec::Run,
+                )?;
+                route::plan(&files, target, MatchExec::Run)
+            }))
+            .await?
+            .map_err(SshBackendError::Join)??
+    };
     let notices = Notices::default();
-    let connected = prompter
-        .attend(timeout(
-            CONNECT_TIMEOUT,
-            connect(&destination, &resolved, &notices),
-        ))
-        .await?;
-    notices.show(prompter)?;
-    let mut ssh = connected.map_err(|source| SshBackendError::Timeout {
-        stage: SshTimeoutStage::Connect,
-        source,
-    })??;
-    let password = config.ssh.pass.as_ref().map(Secret::expose);
-    let authentication = SignIn::new(
-        &mut ssh.handle,
-        prompter,
-        &notices,
-        &resolved,
-        &destination.user,
-        password,
-    )
-    .run()
-    .await;
-    if let Err(error) = authentication {
-        disconnect(&ssh.handle).await;
-        return Err(error);
+    let mut password = ServerPassword::new(config.ssh.pass.as_ref().map(Secret::expose));
+    let mut reached = None;
+    for hop in &route {
+        let connected = prompter
+            .attend(timeout(
+                hop.connect_timeout,
+                Box::pin(route::connect(hop, reached.take(), &notices)),
+            ))
+            .await?;
+        notices.show(prompter)?;
+        let mut connected = connected.map_err(|_| SshBackendError::ConnectSocket {
+            host: hop.host.clone(),
+            port: hop.port,
+            source: std::io::Error::new(std::io::ErrorKind::TimedOut, "Connection timed out"),
+        })??;
+        let sign_in = SignIn::new(
+            &mut connected.handle,
+            prompter,
+            &notices,
+            hop,
+            &mut password,
+        );
+        if let Err(error) = Box::pin(sign_in.run()).await {
+            disconnect(&connected.handle).await;
+            return Err(error);
+        }
+        reached = Some(connected);
     }
+    // A route always ends at its destination.
+    let (Some(ssh), Some(target)) = (reached, route.last()) else {
+        return Err(SshBackendError::ConnectionClosed.into());
+    };
+    let command = command.or_else(|| target.command.clone());
     let setup = async {
         let mut channel = ssh.handle.channel_open_session().await?;
         let mut pending = VecDeque::new();
@@ -450,7 +393,12 @@ pub async fn spawn(
             .request_pty(true, "xterm-256color", 80, 30, 0, 0, &[])
             .await?;
         wait_reply(&mut channel, &mut pending, "PTY").await?;
-        if let Some(command) = destination.command {
+        for (name, value) in &target.environment {
+            channel
+                .set_env(false, name.as_str(), value.as_str())
+                .await?;
+        }
+        if let Some(command) = command {
             channel.exec(true, command).await?;
         } else {
             channel.request_shell(true).await?;
@@ -475,7 +423,7 @@ pub async fn spawn(
         }
     };
     let (spawned, io) = RemoteIo::new();
-    tokio::spawn(run(ssh, channel, pending, io));
+    tokio::spawn(run(ssh, target.host.clone(), channel, pending, io));
     Ok(spawned)
 }
 
@@ -518,12 +466,23 @@ async fn disconnect(ssh: &Handle<ServerHandler>) {
 
 async fn run(
     ssh: Connected,
+    host: String,
     channel: Channel<Msg>,
     pending: VecDeque<ChannelMsg>,
     mut io: RemoteIo,
 ) {
     let (mut read, write) = channel.split();
     let code = pump(&mut read, &write, pending, &mut io).await;
+    if let Some(code) = code {
+        // Without a status of its own, the session ended because the server went.
+        let lost = if code == FAILED_EXIT && ssh.handle.is_closed() {
+            format!("Connection to {host} closed by remote host.\r\n")
+        } else {
+            String::new()
+        };
+        let text = format!("{lost}Connection to {host} closed.\r\n");
+        send_output(&io.output, &mut io.paused, &mut io.stop, text).await;
+    }
     let _ = timeout(DISCONNECT_TIMEOUT, write.close()).await;
     disconnect(&ssh.handle).await;
     // Also shutdown the socket immediately rather than trusting the peer to
@@ -733,11 +692,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_and_worker_errors_preserve_their_typed_sources() {
         use std::error::Error;
-        for stage in [
-            SshTimeoutStage::Connect,
-            SshTimeoutStage::Auth,
-            SshTimeoutStage::PtyRequest,
-        ] {
+        for stage in [SshTimeoutStage::Auth, SshTimeoutStage::PtyRequest] {
             let source = timeout(Duration::ZERO, std::future::pending::<()>())
                 .await
                 .expect_err("timeout");
@@ -777,47 +732,19 @@ mod tests {
     }
 
     #[test]
-    fn validation_accepts_only_supported_authentication_methods() {
-        for auth in [
-            "password",
-            "publickey",
-            "password,publickey",
-            "publickey,password",
-            "keyboard-interactive",
-            "publickey,keyboard-interactive,password",
-            "none",
+    fn methods_ssh_would_skip_are_skipped_and_nothing_usable_is_an_error() {
+        for (auth, usable) in [
+            ("password", true),
+            ("publickey,keyboard-interactive,password", true),
+            ("none", true),
+            ("gssapi-with-mic,password", true),
+            ("password,password", true),
+            ("", false),
+            ("hostbased", false),
         ] {
             let mut config = config();
             config.ssh.auth = auth.into();
-            assert!(validate(&config).is_ok(), "supported method {auth}");
-        }
-    }
-
-    #[test]
-    fn validation_rejects_unsupported_empty_and_duplicate_methods() {
-        for auth in [
-            "",
-            " ",
-            "gssapi-with-mic",
-            "hostbased",
-            "none,password",
-            "password,",
-            "password,password",
-            "publickey,publickey",
-            "password,publickey,password",
-        ] {
-            let mut config = config();
-            config.ssh.auth = auth.into();
-            assert!(
-                matches!(
-                    validate(&config),
-                    Err(BackendError::Ssh(
-                        SshBackendError::UnsupportedAuthenticationMethod { .. }
-                            | SshBackendError::DuplicateAuthenticationMethod { .. }
-                    ))
-                ),
-                "invalid method {auth}"
-            );
+            assert_eq!(validate(&config).is_ok(), usable, "{auth}");
         }
     }
 
@@ -842,10 +769,9 @@ mod tests {
     #[test]
     fn dev_null_turns_host_key_checking_off_and_an_empty_path_is_refused() {
         let mut config = config();
-        config.ssh.config_overrides.known_hosts = true;
-        config.ssh.known_hosts = "/dev/null".into();
+        config.ssh.known_hosts = Some("/dev/null".into());
         assert_eq!(policy(&config).expect("allowed"), HostKeyPolicy::Off);
-        config.ssh.known_hosts = String::new();
+        config.ssh.known_hosts = Some(String::new());
         assert!(matches!(
             validate(&config),
             Err(BackendError::Ssh(SshBackendError::EmptyPath))
@@ -859,23 +785,32 @@ mod tests {
         std::fs::remove_file(&file.0).expect("remove fixture");
         std::os::unix::fs::symlink("/dev/null", &file.0).expect("create alias");
         let mut config = config();
-        config.ssh.known_hosts = file.0.to_string_lossy().into_owned();
+        config.ssh.known_hosts = Some(file.0.to_string_lossy().into_owned());
         assert_eq!(policy(&config).expect("allowed"), HostKeyPolicy::Off);
     }
 
     fn policy(config: &CommandConfig) -> Result<HostKeyPolicy, BackendError> {
-        Ok(config::resolve(config, &commands::Connection::default())?.policy)
+        Ok(target(config, &commands::Connection::default(), "alice")?.policy)
+    }
+
+    fn target(
+        config: &CommandConfig,
+        connection: &commands::Connection,
+        user: &str,
+    ) -> Result<config::Resolved, BackendError> {
+        config::resolve(config, connection, user, None, MatchExec::Skip).map(|(_, target)| target)
     }
 
     #[test]
     fn destination_requests_a_shell_for_login_and_exec_for_other_commands() {
         let mut config = config();
         let connection = commands::Connection::default();
-        let shell = Destination::new(&config, &connection, "alice").expect("shell target");
-        assert!(shell.command.is_none());
+        assert_eq!(command(&config, &connection), None);
         config.command = "printf '%s' 'hello; world'".into();
-        let exec = Destination::new(&config, &connection, "alice").expect("exec target");
-        assert_eq!(exec.command.as_deref(), Some("printf '%s' 'hello; world'"));
+        assert_eq!(
+            command(&config, &connection).as_deref(),
+            Some("printf '%s' 'hello; world'")
+        );
     }
 
     #[tokio::test]
@@ -889,12 +824,12 @@ mod tests {
         };
         let connection = signed_in("root@other.example.com");
         assert!(matches!(
-            Destination::new(&config, &connection, "alice"),
+            configured_user(&config, &connection).await,
             Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
         ));
         for host in ["alice@other.example.com", "other.example.com"] {
             let connection = signed_in(host);
-            let destination = Destination::new(&config, &connection, "alice").expect("own account");
+            let destination = target(&config, &connection, "alice").expect("own account");
             assert_eq!(destination.user, "alice");
             assert_eq!(destination.host, "other.example.com");
         }
@@ -909,16 +844,15 @@ mod tests {
             ("command", "id"),
             ("path", "/srv"),
         ]);
-        let destination =
-            Destination::new(&config, &connection, "alice").expect("configured target");
+        let destination = target(&config, &connection, "alice").expect("configured target");
         assert_eq!(destination.host, "ssh.example.com");
         assert_eq!(destination.user, "alice");
         assert_eq!(destination.port, 22);
-        assert!(destination.command.is_none());
+        assert_eq!(command(&config, &connection), None);
     }
 
-    #[test]
-    fn destination_preserves_allowed_host_port_command_and_path_overrides() {
+    #[tokio::test]
+    async fn destination_preserves_allowed_host_port_command_and_path_overrides() {
         let mut config = config();
         config.ssh.allow_remote_hosts = true;
         config.ssh.allow_remote_command = true;
@@ -928,10 +862,11 @@ mod tests {
             ("command", "printf SAFE"),
             ("path", "/srv/it's here"),
         ]);
-        let destination = Destination::new(&config, &connection, "alice").expect("URL target");
+        let destination = target(&config, &connection, "alice").expect("URL target");
         assert_eq!(destination.host, "::1");
         assert_eq!(
             configured_user(&config, &connection)
+                .await
                 .expect("URL account")
                 .as_deref(),
             Some("bob")
@@ -939,7 +874,7 @@ mod tests {
         assert_eq!(destination.user, "alice");
         assert_eq!(destination.port, 2022);
         assert_eq!(
-            destination.command.as_deref(),
+            command(&config, &connection).as_deref(),
             Some(r"$SHELL -c 'cd '\''/srv/it'\''\'\'''\''s here'\'';printf SAFE'")
         );
     }
@@ -948,10 +883,8 @@ mod tests {
     fn a_login_working_directory_uses_the_existing_quoted_shell_wrapper() {
         let mut config = config();
         config.ssh.allow_remote_command = true;
-        let destination = Destination::new(&config, &referer(&[("path", "/srv")]), "alice")
-            .expect("working directory");
         assert_eq!(
-            destination.command.as_deref(),
+            command(&config, &referer(&[("path", "/srv")])).as_deref(),
             Some(r"$SHELL -c 'cd '\''/srv'\'';$SHELL'")
         );
     }
@@ -975,7 +908,7 @@ mod tests {
             config.ssh.host = host.into();
             assert!(
                 matches!(
-                    Destination::new(&config, &commands::Connection::default(), "alice"),
+                    target(&config, &commands::Connection::default(), "alice"),
                     Err(BackendError::Ssh(
                         SshBackendError::InvalidDestination { .. }
                             | SshBackendError::InvalidBracketedHost { .. }
@@ -985,15 +918,15 @@ mod tests {
             );
         }
         for user in ["", "alice\0suffix", "alice\nsuffix"] {
-            assert!(Destination::new(&config(), &commands::Connection::default(), user).is_err());
+            assert!(target(&config(), &commands::Connection::default(), user).is_err());
         }
         let mut config = config();
         config.ssh.port = 0;
-        assert!(Destination::new(&config, &commands::Connection::default(), "alice").is_err());
+        assert!(target(&config, &commands::Connection::default(), "alice").is_err());
         config.ssh.port = 22;
         config.ssh.allow_remote_hosts = true;
         for port in ["", "0", "-1", "65536", "port"] {
-            let error = Destination::new(&config, &referer(&[("port", port)]), "alice")
+            let error = target(&config, &referer(&[("port", port)]), "alice")
                 .err()
                 .expect("invalid port");
             if port == "0" {
@@ -1157,25 +1090,26 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn transport_drop_closes_the_socket_without_a_peer_disconnect_reply() {
-        use tokio::io::AsyncReadExt;
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("listener");
-        let stream = TcpStream::connect(listener.local_addr().expect("address"))
-            .await
-            .expect("connection");
-        let (mut peer, _) = listener.accept().await.expect("accepted connection");
-        let transport = Transport(stream.into_std().expect("standard socket"));
-        drop(transport);
-        let mut byte = [0];
+    #[test]
+    fn failures_to_connect_read_as_ssh_words_them() {
+        let refused = SshBackendError::ConnectSocket {
+            host: "db".into(),
+            port: 22,
+            source: std::io::Error::from_raw_os_error(libc::ECONNREFUSED),
+        };
         assert_eq!(
-            timeout(Duration::from_secs(1), peer.read(&mut byte))
-                .await
-                .expect("socket closes promptly")
-                .expect("EOF"),
-            0
+            refused.to_string(),
+            "ssh: connect to host db port 22: Connection refused"
+        );
+        let unknown = SshBackendError::Resolve {
+            host: "db".into(),
+            source: std::io::Error::other(
+                "failed to lookup address information: Name or service not known",
+            ),
+        };
+        assert_eq!(
+            unknown.to_string(),
+            "ssh: Could not resolve hostname db: Name or service not known"
         );
     }
 }

@@ -148,9 +148,13 @@ mod websocket {
         send(&mut socket, Message::binary(b"bob".to_vec())).await;
         send(&mut socket, Message::binary(b"\r".to_vec())).await;
 
-        // The library handshake fails before a terminal is ready: no login control is sent.
+        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
+        assert_eq!(echoed, "bob\r\n");
         let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
-        assert!(output.contains("bob"), "{output}");
+        assert!(
+            output.starts_with("ssh: connect to host 127.0.0.1 port 1: "),
+            "{output}"
+        );
         assert!(
             output.to_lowercase().contains("connection refused"),
             "{output}"
@@ -164,7 +168,7 @@ mod websocket {
         let mut socket = open_path(address(&running), "/ws?page=%2Fssh%2Falice", Some(ORIGIN))
             .await
             .expect("allowed origin connects");
-        // The URL supplies the remote username, but the failed handshake is not a ready terminal.
+        assert_eq!(next_seen(&mut seen(&mut socket)).await, Seen::Login);
         let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
         assert!(!output.contains("Enter your username"), "{output}");
         assert!(

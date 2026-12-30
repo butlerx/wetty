@@ -2,14 +2,6 @@
 
 use std::fmt;
 
-/// Which `WeTTY` options were explicitly provided, rather than supplied as defaults.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SshConfigOverrides {
-    pub port: bool,
-    pub auth: bool,
-    pub known_hosts: bool,
-}
-
 /// SSH connection options.
 #[derive(Debug, Clone)]
 pub struct SshConfig {
@@ -19,7 +11,8 @@ pub struct SshConfig {
     /// Preferred authentication methods (`password`, `publickey,password`), or `none`.
     pub auth: String,
     pub port: u16,
-    pub known_hosts: String,
+    /// The `known_hosts` file the operator filled in; `None` remembers first keys.
+    pub known_hosts: Option<String>,
     /// Let the `host` and `port` query parameters choose the SSH destination.
     pub allow_remote_hosts: bool,
     /// Let the `command` and `path` query parameters choose the remote command.
@@ -27,9 +20,8 @@ pub struct SshConfig {
     pub pass: Option<Secret>,
     /// A private key that logs in without a password.
     pub key: Option<String>,
-    /// An alternative `ssh_config` (`ssh -F`).
+    /// An alternative `ssh_config` (`ssh -F`), or `none`.
     pub config: Option<String>,
-    pub config_overrides: SshConfigOverrides,
 }
 
 impl SshConfig {

@@ -4,12 +4,14 @@ use std::borrow::Cow;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use russh::keys::{self, HashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::ssh_key::{certificate::CertType, public::KeyData};
+use russh::keys::{self, Algorithm, Certificate, HashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Preferred, client};
 
 use super::notices::Notices;
-use super::{BackendError, SshBackendError, config};
+use super::{BackendError, SshBackendError, config, patterns};
 
 /// Held from reading `known_hosts` to adding a key, so two first connections
 /// to one host cannot each record a different key.
@@ -30,6 +32,8 @@ pub(super) enum HostKeyPolicy {
 #[derive(Debug, PartialEq, Eq)]
 enum Trust {
     Recorded,
+    /// Signed by an authority `known_hosts` trusts for this host.
+    Certified,
     /// The host's first key, now in `known_hosts`.
     Remembered,
     /// The host's first key, which couldn't be saved to this file.
@@ -37,9 +41,17 @@ enum Trust {
     Unchecked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marker {
+    Key,
+    Authority,
+}
+
+/// A `known_hosts` line that names this host.
 struct Record {
     path: PathBuf,
     line: usize,
+    marker: Marker,
     key: PublicKey,
 }
 
@@ -48,7 +60,11 @@ struct Record {
 pub(super) struct HostKeyCheck {
     pub host: String,
     pub port: u16,
+    /// Replaces the host and port when looking up its key (`HostKeyAlias`).
+    pub alias: Option<String>,
     pub known_hosts: Vec<PathBuf>,
+    /// Read as well, but never written.
+    pub system_known_hosts: Vec<PathBuf>,
     pub policy: HostKeyPolicy,
 }
 
@@ -57,34 +73,60 @@ impl HostKeyCheck {
         if self.policy == HostKeyPolicy::Off {
             return Ok(Trust::Unchecked);
         }
-        // Checking only the embedded key would silently omit CA, principal,
-        // expiry and revocation checks. Certificates are not supported.
-        let Some(key) = plain_key(presented) else {
-            return Err(SshBackendError::HostCertificateNotSupported {
-                host: self.host.clone(),
-                port: self.port,
-            }
-            .into());
-        };
         let check = self.clone();
-        let key = key.clone();
-        Ok(tokio::task::spawn_blocking(move || check.verify(&key))
-            .await
-            .map_err(SshBackendError::Join)??)
+        let (key, certificate) = match presented {
+            PublicKeyOrCertificate::PublicKey { key, .. } => (key.clone(), None),
+            PublicKeyOrCertificate::Certificate(certificate) => (
+                PublicKey::from(certificate.public_key().clone()),
+                Some(certificate.clone()),
+            ),
+        };
+        Ok(
+            tokio::task::spawn_blocking(move || check.verify(&key, certificate.as_ref()))
+                .await
+                .map_err(SshBackendError::Join)??,
+        )
     }
 
-    fn verify(&self, key: &PublicKey) -> Result<Trust, SshBackendError> {
+    fn verify(
+        &self,
+        key: &PublicKey,
+        certificate: Option<&Certificate>,
+    ) -> Result<Trust, SshBackendError> {
         let _remembering = REMEMBERING.lock().unwrap_or_else(PoisonError::into_inner);
         let present = self.present_files()?;
         // All files are scanned BEFORE accepting any pin. A revoked key in a
         // later file must not be bypassed by an earlier match.
+        let authority = certificate.map(Certificate::signature_key);
         for (path, contents) in &present {
-            self.refuse_revoked(key, path, contents)?;
+            self.refuse_revoked(key.key_data(), path, contents)?;
+            if let Some(authority) = authority {
+                self.refuse_revoked(authority, path, contents)?;
+            }
         }
-        let records = self.records(present.iter().map(|(path, _)| *path))?;
+        let name = self.recorded_name();
+        let records = Self::records(&name, &present);
+        // An entry without the port also vouches for the host, as in OpenSSH.
+        // It can't show that a key changed: another server may be behind it.
+        let portless = if self.alias.is_none() && self.port != 22 {
+            Self::records(&self.host.to_lowercase(), &present)
+        } else {
+            Vec::new()
+        };
+        if let Some(certificate) = certificate
+            && records.iter().chain(&portless).any(|record| {
+                record.marker == Marker::Authority
+                    && record.key.key_data() == certificate.signature_key()
+            })
+        {
+            return self.verify_certificate(certificate);
+        }
+        // Without a trusted authority the certificate says nothing, and its
+        // key is checked like any other.
         if records
             .iter()
-            .any(|record| record.key.key_data() == key.key_data())
+            .chain(&portless)
+            .any(|record| record.marker == Marker::Key && record.key.key_data() == key.key_data())
         {
             return Ok(Trust::Recorded);
         }
@@ -92,7 +134,9 @@ impl HostKeyCheck {
         // still had its recorded key would have presented that one. A key of
         // another type is therefore no reason to trust it as a new host.
         if let Some(record) = records.into_iter().find(|record| {
-            self.policy == HostKeyPolicy::AcceptNew || record.key.algorithm() == key.algorithm()
+            record.marker == Marker::Key
+                && (self.policy == HostKeyPolicy::AcceptNew
+                    || record.key.algorithm() == key.algorithm())
         }) {
             return Err(SshBackendError::HostKeyChanged {
                 host: self.host.clone(),
@@ -121,40 +165,73 @@ impl HostKeyCheck {
         }
     }
 
-    /// The `known_hosts` files that exist, with their contents.
+    /// Checks a certificate from a trusted authority: that it is genuine, in
+    /// date, for a host, and for this one.
+    fn verify_certificate(&self, certificate: &Certificate) -> Result<Trust, SshBackendError> {
+        let refuse = |reason| SshBackendError::HostCertificateInvalid {
+            host: self.host.clone(),
+            reason,
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| refuse("the clock is wrong"))?
+            .as_secs();
+        // Finding the authority in known_hosts is what makes it trusted.
+        let authority = certificate.signature_key().fingerprint(HashAlg::Sha256);
+        certificate
+            .validate_at(now, [&authority])
+            .map_err(|_| refuse("its signature is wrong or it isn't valid now"))?;
+        if certificate.cert_type() != CertType::Host {
+            return Err(refuse("it isn't a host certificate"));
+        }
+        if certificate.critical_options().iter().next().is_some() {
+            return Err(refuse("it has options that aren't supported"));
+        }
+        let name = self.alias.as_deref().unwrap_or(&self.host).to_lowercase();
+        if !certificate
+            .valid_principals()
+            .iter()
+            .any(|principal| patterns::matches(&principal.to_lowercase(), &name))
+        {
+            return Err(refuse("it is for another host"));
+        }
+        Ok(Trust::Certified)
+    }
+
+    /// The name this host's key is recorded under, always in lowercase.
+    fn recorded_name(&self) -> String {
+        match (&self.alias, self.port) {
+            (Some(alias), _) => alias.to_lowercase(),
+            (None, 22) => self.host.to_lowercase(),
+            (None, port) => format!("[{}]:{port}", self.host.to_lowercase()),
+        }
+    }
+
+    /// The `known_hosts` files that can be read, with their contents. As with
+    /// OpenSSH, one that can't be is a file without this host in it.
     fn present_files(&self) -> Result<Vec<(&Path, String)>, SshBackendError> {
         self.known_hosts
             .iter()
+            .chain(&self.system_known_hosts)
             .filter_map(|path| match config::read_file(path, "known_hosts") {
                 Ok(contents) => Some(Ok((path.as_path(), contents))),
-                Err(error) => {
-                    let kind = match &error {
-                        SshBackendError::FileInspect { source, .. }
-                        | SshBackendError::FileRead { source, .. } => Some(source.kind()),
-                        _ => None,
-                    };
-                    match (kind, self.policy) {
-                        (Some(ErrorKind::NotFound), HostKeyPolicy::AcceptNew) => None,
-                        (Some(ErrorKind::NotFound), _) if self.known_hosts.len() > 1 => None,
-                        // A service account that can't open its own ~/.ssh can
-                        // still connect, as it can with OpenSSH.
-                        (
- Some(ErrorKind::PermissionDenied | ErrorKind::NotADirectory),
- HostKeyPolicy::AcceptNew,
- ) => {
-                            tracing::warn!(path = %path.display(), %error, "couldn't read SSH known hosts");
-                            None
-                        }
-                        _ => Some(Err(error)),
+                Err(
+                    SshBackendError::FileInspect { source, .. }
+                    | SshBackendError::FileRead { source, .. },
+                ) => {
+                    if source.kind() != ErrorKind::NotFound {
+                        tracing::warn!(path = %path.display(), error = %source, "couldn't read SSH known hosts");
                     }
+                    None
                 }
+                Err(error) => Some(Err(error)),
             })
             .collect()
     }
 
     fn refuse_revoked(
         &self,
-        key: &PublicKey,
+        key: &KeyData,
         path: &Path,
         contents: &str,
     ) -> Result<(), SshBackendError> {
@@ -178,7 +255,7 @@ impl HostKeyCheck {
                         source,
                     }
                 })?;
-            if revoked.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256) {
+            if revoked.key_data() == key {
                 return Err(SshBackendError::HostKeyRevoked {
                     host: self.host.clone(),
                     port: self.port,
@@ -189,31 +266,46 @@ impl HostKeyCheck {
         Ok(())
     }
 
-    /// Every key recorded for this host. Names are recorded in lowercase.
-    fn records<'a>(
-        &self,
-        paths: impl Iterator<Item = &'a Path>,
-    ) -> Result<Vec<Record>, SshBackendError> {
-        let host = self.host.to_lowercase();
-        paths
-            .map(|path| {
-                keys::known_hosts::known_host_keys_path(&host, self.port, path)
-                    .map(|keys| {
-                        keys.into_iter().map(|(line, key)| Record {
-                            path: path.to_owned(),
-                            line,
+    /// Every key and authority recorded under `name`. Lines that can't be read
+    /// are skipped, as OpenSSH does.
+    fn records(name: &str, files: &[(&Path, String)]) -> Vec<Record> {
+        files
+            .iter()
+            .flat_map(|(path, contents)| {
+                let hashed = hashed_keys(name, path, contents);
+                contents
+                    .lines()
+                    .enumerate()
+                    .filter_map(move |(index, line)| {
+                        let mut fields = line.split_whitespace().peekable();
+                        let marker = match *fields.peek()? {
+                            "@cert-authority" => {
+                                fields.next();
+                                Marker::Authority
+                            }
+                            field if field.starts_with(['@', '#']) => return None,
+                            _ => Marker::Key,
+                        };
+                        let hosts = fields.next()?;
+                        let is_hashed = hosts.starts_with('|');
+                        if !is_hashed && !patterns::list_matches(&hosts.to_lowercase(), name) {
+                            return None;
+                        }
+                        let key = format!("{} {}", fields.next()?, fields.next()?);
+                        let key = PublicKey::from_openssh(&key).ok()?;
+                        if is_hashed && !hashed.iter().any(|hashed| hashed == key.key_data()) {
+                            return None;
+                        }
+                        Some(Record {
+                            path: path.to_path_buf(),
+                            line: index + 1,
+                            marker,
                             key,
                         })
                     })
-                    .map_err(|source| SshBackendError::KnownHostsCheck {
-                        host: self.host.clone(),
-                        port: self.port,
-                        path: path.to_owned(),
-                        source: Box::new(source),
-                    })
+                    .collect::<Vec<_>>()
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(|records| records.into_iter().flatten().collect())
+            .collect()
     }
 
     /// Adds the host's key to `path`, creating the file and its folder.
@@ -237,10 +329,7 @@ impl HostKeyCheck {
             file.read_exact(&mut last)?;
         }
         let separator = if last == *b"\n" { "" } else { "\n" };
-        let host = match (self.host.to_lowercase(), self.port) {
-            (host, 22) => host,
-            (host, port) => format!("[{host}]:{port}"),
-        };
+        let host = self.recorded_name();
         let encoded = PublicKey::from(key.key_data().clone())
             .to_openssh()
             .map_err(std::io::Error::other)?;
@@ -253,50 +342,81 @@ impl HostKeyCheck {
         file.write_all(line.as_bytes())
     }
 
-    /// The key types to ask the server for: those already recorded first, so
-    /// that it proves itself with a key we can compare.
-    pub(super) async fn preferred(&self) -> Result<Preferred, BackendError> {
-        let defaults = Preferred::default();
+    /// What to ask the server for: key types already recorded first, so that
+    /// it proves itself with a key we can compare, and a certificate only when
+    /// an authority is trusted for this host.
+    pub(super) async fn preferred(&self, configured: Preferred) -> Result<Preferred, BackendError> {
         if self.policy == HostKeyPolicy::Off {
-            return Ok(defaults);
+            return Ok(configured);
         }
         let check = self.clone();
         let records = tokio::task::spawn_blocking(move || {
             let present = check.present_files()?;
-            check.records(present.iter().map(|(path, _)| *path))
+            let mut records = Self::records(&check.recorded_name(), &present);
+            if check.alias.is_none() && check.port != 22 {
+                records.extend(Self::records(&check.host.to_lowercase(), &present));
+            }
+            Ok::<_, SshBackendError>(records)
         })
         .await
         .map_err(SshBackendError::Join)??;
         let (recorded, others): (Vec<_>, Vec<_>) =
-            defaults.key.iter().cloned().partition(|algorithm| {
+            configured.key.iter().cloned().partition(|algorithm| {
                 records.iter().any(|record| {
                     let known = record.key.algorithm();
-                    known == *algorithm || (known.is_rsa() && algorithm.clone().is_rsa())
+                    record.marker == Marker::Key
+                        && (known == *algorithm || (known.is_rsa() && algorithm.clone().is_rsa()))
                 })
             });
+        let certified = records
+            .iter()
+            .any(|record| record.marker == Marker::Authority);
         Ok(Preferred {
+            host_key_certificates: if certified {
+                configured.key.clone()
+            } else {
+                Cow::Borrowed(&[])
+            },
             key: Cow::Owned(recorded.into_iter().chain(others).collect()),
-            ..defaults
+            ..configured
         })
     }
 }
 
+/// The keys recorded for `name` in lines that hide the name behind a hash.
+fn hashed_keys(name: &str, path: &Path, contents: &str) -> Vec<KeyData> {
+    if !contents.contains("|1|") {
+        return Vec::new();
+    }
+    // Port 22 makes it look the name up exactly as given.
+    keys::known_hosts::known_host_keys_path(name, 22, path)
+        .inspect_err(|error| tracing::warn!(path = %path.display(), %error, "couldn't read hashed SSH known hosts"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, key)| key.key_data().clone())
+        .collect()
+}
+
+/// A key type as OpenSSH names it to people.
+fn type_name(algorithm: &Algorithm) -> &'static str {
+    match algorithm {
+        Algorithm::Ed25519 => "ED25519",
+        Algorithm::Ecdsa { .. } => "ECDSA",
+        Algorithm::Rsa { .. } => "RSA",
+        _ => "UNKNOWN",
+    }
+}
+
 /// Our side of an SSH connection: checks the server's key and collects what it
-/// wants the visitor to read.
+/// wants the visitor to read. The key may not change while connected.
 pub(super) struct ServerHandler {
     check: HostKeyCheck,
     notices: Notices,
-    /// The key accepted when connecting. The server must keep using it.
-    accepted: Option<PublicKey>,
 }
 
 impl ServerHandler {
     pub(super) fn new(check: HostKeyCheck, notices: Notices) -> Self {
-        Self {
-            check,
-            notices,
-            accepted: None,
-        }
+        Self { check, notices }
     }
 }
 
@@ -307,32 +427,24 @@ impl client::Handler for ServerHandler {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let host = &self.check.host;
-        match self.check.check(key).await? {
-            Trust::Recorded | Trust::Unchecked => {}
+        let trust = self.check.check(key).await?;
+        let algorithm = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.algorithm(),
+            PublicKeyOrCertificate::Certificate(certificate) => certificate.algorithm(),
+        };
+        let host = self.check.recorded_name();
+        match trust {
+            Trust::Recorded | Trust::Certified | Trust::Unchecked => {}
             Trust::Remembered => self.notices.add(&format!(
-                "Warning: Permanently added '{host}' to the list of known hosts.\n"
+                "Warning: Permanently added '{host}' ({}) to the list of known hosts.\n",
+                type_name(&algorithm)
             )),
             Trust::NotSaved(path) => self.notices.add(&format!(
                 "Warning: Couldn't save the host key of '{host}' to {}.\n",
                 path.display()
             )),
         }
-        self.accepted = plain_key(key).cloned();
         Ok(true)
-    }
-
-    fn check_server_key_rekey(
-        &mut self,
-        key: client::RekeyServerKey<'_>,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        std::future::ready(Ok(self
-            .accepted
-            .as_ref()
-            .zip(plain_key(key.presented))
-            .is_some_and(|(accepted, presented)| {
-                accepted.key_data() == presented.key_data()
-            })))
     }
 
     fn auth_banner(
@@ -345,16 +457,9 @@ impl client::Handler for ServerHandler {
     }
 }
 
-fn plain_key(presented: &PublicKeyOrCertificate) -> Option<&PublicKey> {
-    match presented {
-        PublicKeyOrCertificate::PublicKey { key, .. } => Some(key),
-        PublicKeyOrCertificate::Certificate { .. } => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{TestFile, config, public_key};
+    use super::super::testing::{TestFile, config, private_key, public_key};
     use super::*;
     use crate::services::commands;
 
@@ -366,6 +471,8 @@ mod tests {
             key.to_openssh().expect("public key")
         ));
         let mut check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 2022,
             policy: HostKeyPolicy::Strict,
@@ -394,6 +501,8 @@ mod tests {
         let key = public_key(2);
         let unknown = TestFile::new("");
         let mut check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 22,
             policy: HostKeyPolicy::Strict,
@@ -425,6 +534,8 @@ mod tests {
             "target.example.com {encoded}\n@revoked target.example.com {encoded}\n"
         ));
         let check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 22,
             policy: HostKeyPolicy::Strict,
@@ -440,6 +551,8 @@ mod tests {
     async fn missing_known_hosts_is_not_trusted() {
         let file = TestFile::new("");
         let check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 22,
             policy: HostKeyPolicy::Strict,
@@ -450,7 +563,7 @@ mod tests {
             check
                 .check(&PublicKeyOrCertificate::from(public_key(4)))
                 .await,
-            Err(BackendError::Ssh(SshBackendError::FileInspect { source, .. })) if source.kind() == std::io::ErrorKind::NotFound
+            Err(BackendError::Ssh(SshBackendError::HostKeyUnknown { .. }))
         ));
     }
 
@@ -459,6 +572,8 @@ mod tests {
         use std::error::Error;
         let malformed = TestFile::new("@revoked target.example.com\n");
         let mut check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 22,
             policy: HostKeyPolicy::Strict,
@@ -496,6 +611,8 @@ mod tests {
         let good = TestFile::new(&format!("target.example.com {encoded}\n"));
         let revoked = TestFile::new(&format!("@revoked target.example.com {encoded}\n"));
         let mut check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 22,
             policy: HostKeyPolicy::Strict,
@@ -543,15 +660,25 @@ mod tests {
             key.to_openssh().expect("public key")
         ));
         let file = TestFile::new(&format!(
-            "Host alias\n HostName real.example.com\n Port 2022\n User deploy\n UserKnownHostsFile {}\n",
+            "Host alias\n HostName real.example.com\n User deploy\n UserKnownHostsFile {}\n",
             pin.0.display()
         ));
         let mut config = config();
+        config.ssh.port = 2022;
         config.ssh.host = "alias".into();
         config.ssh.config = Some(file.0.to_string_lossy().into_owned());
-        let resolved =
-            config::resolve(&config, &commands::Connection::default()).expect("alias config");
+        let resolved = config::resolve(
+            &config,
+            &commands::Connection::default(),
+            "deploy",
+            None,
+            config::MatchExec::Skip,
+        )
+        .expect("alias config")
+        .1;
         let check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: resolved.host,
             port: resolved.port,
             known_hosts: resolved.known_hosts,
@@ -571,6 +698,8 @@ mod tests {
         let rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCh5fqFWt/Myk88r4CKeBc4yoXKLsyaPQdSTvH0TTpV6UgdGfn4Q9xeppPM3634m+g/aAZDobhPSUYsDEHfDOo0rfbBGuGtR+2gP5NprwqDoVwCuCQQTUlDkBWDTUJjR2vbp02nqas6JvN0ZOq94ewC+MfPkSrNhIUDD93iyVGgIGbxgcXSLBDWeD2uaxKk5shV6dlH6oBeY6CliYGnkieJsGdRwdTNA0pBC7b+CJX8i3uUk+2kVkbt9gA9ZFd9jNLpJlcR05DrrceHBKQcoQ4zXs0vM7kPauoTLvtAFPN83gTq1FJTeTCtLvoUdrXPfQbFX1KM/6faYC/fY3z7jMBz";
         let file = TestFile::new(&format!("target.example.com {rsa}\n"));
         let mut check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "Target.example.com".into(),
             port: 22,
             known_hosts: vec![file.0.clone()],
@@ -581,7 +710,10 @@ mod tests {
             check.check(&key).await,
             Err(BackendError::Ssh(SshBackendError::HostKeyChanged { .. }))
         ));
-        let preferred = check.preferred().await.expect("reads the records");
+        let preferred = check
+            .preferred(Preferred::default())
+            .await
+            .expect("reads the records");
         assert!(preferred.key[0].clone().is_rsa());
         assert_eq!(preferred.key.len(), Preferred::default().key.len());
         check.host = "other.example.com".into();
@@ -596,6 +728,8 @@ mod tests {
     async fn a_remembered_key_starts_on_its_own_line_and_never_overfills_the_file() {
         let file = TestFile::new("# no newline at the end");
         let check = HostKeyCheck {
+            alias: None,
+            system_known_hosts: Vec::new(),
             host: "target.example.com".into(),
             port: 2022,
             known_hosts: vec![file.0.clone()],
@@ -621,5 +755,160 @@ mod tests {
             check.check(&key).await.expect("connects"),
             Trust::NotSaved(file.0.clone())
         );
+    }
+
+    fn check(contents: &str, port: u16) -> (HostKeyCheck, TestFile) {
+        let file = TestFile::new(contents);
+        let check = HostKeyCheck {
+            host: "web1.example.com".into(),
+            port,
+            alias: None,
+            known_hosts: vec![file.0.clone()],
+            system_known_hosts: Vec::new(),
+            policy: HostKeyPolicy::Strict,
+        };
+        (check, file)
+    }
+
+    #[tokio::test]
+    async fn entries_match_as_openssh_writes_them() {
+        let key = public_key(30);
+        let encoded = key.to_openssh().expect("public key");
+        let presented = PublicKeyOrCertificate::from(key);
+        for (line, port, known) in [
+            (format!("*.example.com\t{encoded}"), 22, true),
+            (format!("*.example.com,!web1.* {encoded}"), 22, false),
+            (format!("[*.example.com]:20* {encoded}"), 2022, true),
+            (format!("web1.example.com {encoded}"), 2022, true),
+            (
+                format!("# comment\nbroken line\nWEB1.example.com {encoded}"),
+                22,
+                true,
+            ),
+        ] {
+            let (check, _file) = check(&line, port);
+            assert_eq!(check.check(&presented).await.is_ok(), known, "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_alias_replaces_the_host_and_port_and_system_files_count() {
+        let key = public_key(31);
+        let encoded = key.to_openssh().expect("public key");
+        let (mut check, file) = check(&format!("cluster {encoded}\n"), 2022);
+        let presented = PublicKeyOrCertificate::from(key);
+        assert!(check.check(&presented).await.is_err());
+        check.alias = Some("Cluster".into());
+        assert_eq!(
+            check.check(&presented).await.expect("alias"),
+            Trust::Recorded
+        );
+        check.known_hosts.clear();
+        check.system_known_hosts = vec![file.0.clone()];
+        assert_eq!(
+            check.check(&presented).await.expect("system file"),
+            Trust::Recorded
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hashed_entry_matches_only_its_host() {
+        // `ssh-keygen -H` of "web1.example.com", with a fixed salt.
+        let key = public_key(32);
+        let encoded = key.to_openssh().expect("public key");
+        let line =
+            format!("|1|AAECAwQFBgcICQoLDA0ODxAREhM=|hrtfZrKxbKOpN4lnqwTFNWZAgaI= {encoded}\n");
+        let (check, _file) = check(&line, 22);
+        let presented = PublicKeyOrCertificate::from(key);
+        assert_eq!(
+            check.check(&presented).await.expect("hashed"),
+            Trust::Recorded
+        );
+        let other = HostKeyCheck {
+            host: "web2.example.com".into(),
+            ..check
+        };
+        assert!(other.check(&presented).await.is_err());
+    }
+
+    fn certificate(kind: CertType, principal: &str, days: u64) -> (Certificate, String) {
+        let authority = private_key(40);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let after = now - 10 * 86400;
+        let mut builder = keys::ssh_key::certificate::Builder::new(
+            [7; 16],
+            public_key(41).key_data().clone(),
+            after,
+            after + days * 86400,
+        )
+        .expect("builder");
+        builder.cert_type(kind).expect("type");
+        builder.valid_principal(principal).expect("principal");
+        let certificate = builder.sign(&authority).expect("signed");
+        let line = format!(
+            "@cert-authority *.example.com {}\n",
+            authority.public_key().to_openssh().expect("public key")
+        );
+        (certificate, line)
+    }
+
+    #[tokio::test]
+    async fn a_certificate_is_trusted_only_from_an_authority_for_this_host_in_date() {
+        for (kind, principal, days, trusted) in [
+            (CertType::Host, "web1.example.com", 20, true),
+            (CertType::Host, "web*.example.com", 20, true),
+            (CertType::Host, "web2.example.com", 20, false),
+            (CertType::Host, "web1.example.com", 5, false),
+            (CertType::User, "web1.example.com", 20, false),
+        ] {
+            let (certificate, line) = certificate(kind, principal, days);
+            let (check, _file) = check(&line, 22);
+            let presented = PublicKeyOrCertificate::Certificate(certificate);
+            let result = check.check(&presented).await;
+            if trusted {
+                assert_eq!(result.expect("trusted"), Trust::Certified);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(BackendError::Ssh(
+                        SshBackendError::HostCertificateInvalid { .. }
+                    ))
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn certificates_are_requested_and_used_only_with_a_matching_authority() {
+        let (certificate, line) = certificate(CertType::Host, "web1.example.com", 20);
+        let (check, _file) = check(&line, 22);
+        let preferred = check.preferred(Preferred::default()).await.expect("reads");
+        assert!(!preferred.host_key_certificates.is_empty());
+        let other = HostKeyCheck {
+            host: "web1.example.org".into(),
+            ..check.clone()
+        };
+        let preferred = other.preferred(Preferred::default()).await.expect("reads");
+        assert!(preferred.host_key_certificates.is_empty());
+        let presented = PublicKeyOrCertificate::Certificate(certificate);
+        assert!(matches!(
+            other.check(&presented).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyUnknown { .. }))
+        ));
+        let revoked = TestFile::new(&format!(
+            "@revoked * {}\n",
+            public_key(40).to_openssh().expect("public key")
+        ));
+        let check = HostKeyCheck {
+            system_known_hosts: vec![revoked.0.clone()],
+            ..check
+        };
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
+        ));
     }
 }

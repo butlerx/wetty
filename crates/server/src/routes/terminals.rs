@@ -23,7 +23,7 @@ use http::request::Parts;
 use tokio::sync::mpsc;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::config::BasePath;
+use crate::config::{AuthMode, BasePath};
 use crate::models::ClientEvent;
 use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
 use crate::services::commands::Connection;
@@ -202,6 +202,11 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|info| info.0);
             let authorization = state.auth().authorize(&parts.headers, peer)?;
+            // With a proxy configured, only the identity it vouched for counts.
+            let remote_user = (state.auth().config().mode == AuthMode::Disabled)
+                .then(|| parts.headers.get("remote-user")?.to_str().ok())
+                .flatten()
+                .map(str::to_owned);
             let selectors = parts
                 .uri
                 .query()
@@ -220,6 +225,7 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                         .map(str::to_owned)
                 }),
                 remote_address: peer.map(|peer| peer.ip()),
+                remote_user,
                 // Identity comes from AuthService, never a browser-provided username header.
                 authorization: Some(authorization),
                 session_id: selectors.get("session_id").cloned(),

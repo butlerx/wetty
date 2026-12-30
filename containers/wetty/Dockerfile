@@ -44,7 +44,7 @@ LABEL maintainer="butlerx@notthe.cloud"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
-RUN apk add -U coreutils libgcc openssh-client sshpass && \
+RUN apk add -U coreutils libgcc && \
     mkdir -p ~/.ssh
 
 COPY package.json /usr/src/app/

@@ -14,7 +14,8 @@ them but they are not required to use WeTTY in general.
 `Node` - WeTTY requires node 22.23.4+, 24.22.1+ or 26.12.1+ (see the README). We will install this locally for a non
 root user later in the guide.
 
-`openssh-client` - WeTTY runs `ssh` for each terminal. `curl` is used later in the guide.
+`curl` is used later in the guide, and so is `ssh-keygen` from `openssh-client` if you sign in with a key. WeTTY has its
+own SSH client and doesn't need either to run.
 
 WeTTY ships its server prebuilt for Linux x64, arm64 and armv7, so nothing is compiled on install: no `build-essential`
 or `python` needed.

@@ -1,11 +1,18 @@
-//! A deliberately strict, non-executing subset of operator-selected OpenSSH config.
+//! What an `ssh` command line and OpenSSH configuration files mean for one host.
 
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use ssh2_config::{HostParams, MatchCriterion, ParseRule, SshConfig, StrictHostKeyChecking};
+use russh::Preferred;
+use ssh2_config::{
+    AddressFamily, CanonicalizeHostname, HostParams, HostQuery, MatchCriterion, ParseRule,
+    PubkeyAuthentication, SshConfig, StrictHostKeyChecking,
+};
 
-use super::{BackendError, HostKeyPolicy, SshBackendError, configured_path, methods};
+use super::auth::Method;
+use super::host_keys::HostKeyPolicy;
+use super::{BackendError, SshBackendError, algorithms, configured_path, methods, patterns};
 use crate::{config::CommandConfig, services::commands};
 
 pub(super) const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -13,6 +20,19 @@ const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INCLUDE_DEPTH: usize = 16;
 const MAX_INCLUDE_FILES: usize = 128;
 const MAX_GLOB_ENTRIES: usize = 4096;
+/// How long to wait for a server to accept a connection and prove who it is.
+/// The visitor can leave sooner.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
+/// OpenSSH's `NumberOfPasswordPrompts`.
+const PASSWORD_PROMPTS: usize = 3;
+/// The keys OpenSSH offers when nothing names one.
+const DEFAULT_IDENTITIES: [&str; 5] = [
+    "~/.ssh/id_rsa",
+    "~/.ssh/id_ecdsa",
+    "~/.ssh/id_ecdsa_sk",
+    "~/.ssh/id_ed25519",
+    "~/.ssh/id_ed25519_sk",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Agent {
@@ -21,117 +41,176 @@ pub(super) enum Agent {
     Socket(PathBuf),
 }
 
+/// How to reach a host that isn't connected to directly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Proxy {
+    Direct,
+    /// `ProxyJump`: SSH servers to pass through, nearest first.
+    Jump(Vec<String>),
+    /// `ProxyCommand`: a program whose input and output are the connection.
+    Command(String),
+}
+
+/// A key file to offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    pub path: PathBuf,
+    pub source: Source,
+}
+
+/// Who named a key file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    /// `WeTTY`'s own setting, `ssh.key`.
+    Operator,
+    /// An `IdentityFile` in the files.
+    Files,
+    /// Nobody: it is one `ssh` always looks for.
+    Usual,
+}
+
+/// Everything needed to connect to one host and sign in.
+#[derive(Clone)]
 pub(super) struct Resolved {
     pub host: String,
     pub port: u16,
-    pub user: Option<String>,
-    pub auth: String,
+    pub user: String,
+    pub methods: Vec<Method>,
+    pub password_prompts: usize,
     pub known_hosts: Vec<PathBuf>,
+    /// Read for keys, but never written.
+    pub system_known_hosts: Vec<PathBuf>,
+    /// The name keys are recorded under, when it isn't the host's (`HostKeyAlias`).
+    pub host_key_alias: Option<String>,
     pub policy: HostKeyPolicy,
-    pub identities: Vec<PathBuf>,
-    pub explicit_key: bool,
+    pub identities: Vec<Identity>,
+    pub certificates: Vec<PathBuf>,
     pub agent: Agent,
     pub identities_only: bool,
+    pub proxy: Proxy,
+    pub connect_timeout: Duration,
+    pub address_family: Option<AddressFamily>,
+    pub environment: Vec<(String, String)>,
+    /// `RemoteCommand`, for when nothing else names a command.
+    pub command: Option<String>,
+    pub preferred: Preferred,
 }
 
-/// Resolve the original alias before replacing it with `HostName`. No option is
-/// obtained from browser input except the existing, explicitly allowed overrides.
-pub(super) fn resolve(
-    config: &CommandConfig,
-    connection: &commands::Connection,
-) -> Result<Resolved, BackendError> {
-    resolve_for_user(config, connection, None)
+/// What the `ssh` command line for a host would say. It wins over the files.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CommandLine<'a> {
+    /// The host as written, before `HostName` replaces it.
+    pub alias: &'a str,
+    pub port: Option<u16>,
+    pub user: Option<&'a str>,
+    /// `PreferredAuthentications`; `None` leaves it to the files.
+    pub auth: Option<&'a str>,
+    pub known_hosts: Option<&'a str>,
+    pub key: Option<&'a str>,
+    pub command: Option<&'a str>,
 }
 
-pub(super) fn resolve_for_user(
+/// Whether resolving may run the operator's `Match exec` commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MatchExec {
+    Run,
+    Skip,
+}
+
+/// The account and host a browser's page asks for.
+struct Target {
+    alias: String,
+    /// The user in `user@host`, and whether the browser supplied it.
+    user: Option<(String, bool)>,
+    port: Option<String>,
+}
+
+fn target(
     config: &CommandConfig,
     connection: &commands::Connection,
-    selected_user: Option<&str>,
-) -> Result<Resolved, BackendError> {
+) -> Result<Target, BackendError> {
     let overrides = commands::url_overrides(
         connection.referer.as_deref(),
         config.ssh.allow_remote_hosts,
         config.ssh.allow_remote_command,
     );
     let destination = overrides.get("host").unwrap_or(&config.ssh.host);
-    let (host_user, alias) = destination
+    let (user, alias) = destination
         .rsplit_once('@')
         .map_or((None, destination.as_str()), |(user, host)| {
             (Some(user), host)
         });
     let alias = host(alias)?;
-    if let Some(user) = host_user {
+    if let Some(user) = user {
         check_user(&alias, user)?;
     }
-    let params = config
-        .ssh
-        .config
-        .as_ref()
-        .map(|path| load(path))
-        .transpose()?;
-    let matched = params.as_ref().map(|config| config.query(&alias));
-    let has_file = matched.is_some();
-    let matched = matched.as_ref();
-    let user = select_user(
-        config,
-        connection,
-        matched,
-        host_user.map(|user| (user, overrides.contains_key("host"))),
-        selected_user,
-    )?;
-    if let Some(user) = &user {
-        check_user(&alias, user)?;
-    }
-    let effective_host = matched
-        .and_then(|params| params.host_name.as_deref())
-        .map_or(Ok(alias.clone()), |value| {
-            let value = expand_tokens(value, &alias, &alias, 22, user.as_deref(), true)?;
-            host(&value)
-        })?;
-    let port = select_port(config, matched, overrides.get("port").map(String::as_str))?;
-    let auth = if !has_file || config.ssh.config_overrides.auth {
-        config.ssh.auth.clone()
-    } else {
-        matched
-            .and_then(|params| params.preferred_authentications.clone())
-            .unwrap_or_else(|| "publickey,password".to_owned())
-    };
-    methods(&auth)?;
-    let (known_hosts, policy) = host_key_options(
-        config,
-        matched,
-        &alias,
-        &effective_host,
-        port,
-        user.as_deref(),
-    )?;
-    let (identities, agent) = identity_options(
-        config,
-        matched,
-        &alias,
-        &effective_host,
-        port,
-        user.as_deref(),
-    )?;
-    Ok(Resolved {
-        host: effective_host,
-        port,
-        user,
-        auth,
-        known_hosts,
-        policy,
-        identities,
-        explicit_key: config.ssh.key.is_some(),
-        agent,
-        identities_only: matched
-            .and_then(|params| params.identities_only)
-            .unwrap_or(false),
+    Ok(Target {
+        alias,
+        user: user.map(|user| (user.to_owned(), overrides.contains_key("host"))),
+        port: overrides.get("port").cloned(),
     })
 }
 
-/// The account to sign in as: the caller's choice, one named in the destination
-/// (`host_user`, with whether the browser supplied it), or the first that the
-/// page, `WeTTY`, the config file or the visitor's sign-in names.
+/// The account to sign in as, or `None` to ask the browser.
+///
+/// The files' `User` only matters for a visitor a proxy signed in: `ssh` is
+/// always given a username, so it never decides whether to ask for one.
+///
+/// # Errors
+/// Refuses an invalid destination, and an account the visitor may not use.
+pub(super) fn user(
+    config: &CommandConfig,
+    connection: &commands::Connection,
+) -> Result<Option<String>, BackendError> {
+    let target = target(config, connection)?;
+    let matched = connection
+        .verified_username()
+        .map(|_| {
+            Files::load(config.ssh.config.as_deref())
+                .map(|files| files.query(&target.alias, None, None, MatchExec::Run))
+        })
+        .transpose()?;
+    let user = select_user(config, connection, matched.as_ref(), &target)?;
+    if let Some(user) = &user {
+        check_user(&target.alias, user)?;
+    }
+    Ok(user)
+}
+
+/// Settles how to reach the page's host as `user`, who was already chosen.
+pub(super) fn resolve(
+    config: &CommandConfig,
+    connection: &commands::Connection,
+    user: &str,
+    command: Option<&str>,
+    exec: MatchExec,
+) -> Result<(Files, Resolved), BackendError> {
+    let target = target(config, connection)?;
+    let port = match &target.port {
+        Some(value) => value
+            .parse()
+            .map_err(|source| SshBackendError::InvalidPort {
+                value: value.clone(),
+                source,
+            })?,
+        None => config.ssh.port,
+    };
+    let files = Files::load(config.ssh.config.as_deref())?;
+    let line = CommandLine {
+        alias: &target.alias,
+        port: Some(port),
+        user: Some(user),
+        auth: Some(config.ssh.auth.as_str()).filter(|auth| *auth != "none"),
+        known_hosts: config.ssh.known_hosts.as_deref(),
+        key: config.ssh.key.as_deref(),
+        command,
+    };
+    let resolved = files.settle(&line, exec)?;
+    Ok((files, resolved))
+}
+
+/// The account from, in order: the destination, the page, `WeTTY`'s settings,
+/// the files or the visitor's sign-in.
 ///
 /// # Errors
 /// Refuses a browser's `?host=user@host` when the server would sign a verified
@@ -140,57 +219,28 @@ fn select_user(
     config: &CommandConfig,
     connection: &commands::Connection,
     matched: Option<&HostParams>,
-    host_user: Option<(&str, bool)>,
-    selected: Option<&str>,
+    target: &Target,
 ) -> Result<Option<String>, SshBackendError> {
-    let server_credentials =
-        config.ssh.holds_credentials() || matched.is_some_and(names_credentials);
+    let server_credentials = config.ssh.holds_credentials()
+        || matched.is_some_and(|params| {
+            names_credentials(params) || finds_usual_key(&config.ssh.auth, params)
+        });
     let configured = config
         .ssh
         .user
         .as_deref()
         .filter(|user| !user.is_empty())
         .or_else(|| matched.and_then(|params| params.user.as_deref()));
-    let allowed =
-        selected.or_else(|| commands::username(connection, configured, server_credentials));
-    if let Some((user, true)) = host_user
+    let allowed = commands::username(connection, configured, server_credentials);
+    let user = target.user.as_ref().map(|(user, _)| user.as_str());
+    if let Some((user, true)) = &target.user
         && server_credentials
         && connection.verified_username().is_some()
         && allowed != Some(user)
     {
-        return Err(SshBackendError::UserNotAllowed {
-            user: user.to_owned(),
-        });
+        return Err(SshBackendError::UserNotAllowed { user: user.clone() });
     }
-    Ok(selected
-        .or(host_user.map(|(user, _)| user))
-        .or(allowed)
-        .map(str::to_owned))
-}
-
-/// The port from, in order: the browser's permitted override, an explicit
-/// `WeTTY` port, or the config file.
-fn select_port(
-    config: &CommandConfig,
-    matched: Option<&HostParams>,
-    requested: Option<&str>,
-) -> Result<u16, SshBackendError> {
-    let port = match (requested, matched) {
-        (Some(value), _) => {
-            value
-                .parse::<u16>()
-                .map_err(|source| SshBackendError::InvalidPort {
-                    value: value.to_owned(),
-                    source,
-                })?
-        }
-        (None, Some(params)) if !config.ssh.config_overrides.port => params.port.unwrap_or(22),
-        (None, _) => config.ssh.port,
-    };
-    if port == 0 {
-        return Err(SshBackendError::ZeroPort);
-    }
-    Ok(port)
+    Ok(user.or(allowed).map(str::to_owned))
 }
 
 /// Whether the matched entries give the server a key or an agent of its own.
@@ -206,40 +256,404 @@ fn names_credentials(params: &HostParams) -> bool {
             .is_some_and(|agent| agent != "SSH_AUTH_SOCK" && !agent.eq_ignore_ascii_case("none"))
 }
 
-fn identity_options(
-    config: &CommandConfig,
-    matched: Option<&HostParams>,
-    alias: &str,
-    effective_host: &str,
-    port: u16,
-    user: Option<&str>,
-) -> Result<(Vec<PathBuf>, Agent), BackendError> {
-    let mut identities = Vec::new();
-    // Explicit WeTTY keys precede the matching IdentityFile entries.
-    if let Some(key) = &config.ssh.key {
-        identities.push(configured_path(key)?);
+/// Whether the server would sign in with a key `ssh` looks for by itself.
+fn finds_usual_key(auth: &str, params: &HostParams) -> bool {
+    params.identity_file.is_none()
+        && allowed_methods(Some(auth), params)
+            .is_ok_and(|methods| methods.contains(&Method::PublicKey))
+        && DEFAULT_IDENTITIES
+            .iter()
+            .any(|path| configured_path(path).is_ok_and(|path| path.exists()))
+}
+
+/// The configuration files that apply: the one the operator named (`ssh -F`),
+/// or the account's and then the system's.
+pub(super) struct Files(SshConfig);
+
+impl Files {
+    pub(super) fn load(named: Option<&str>) -> Result<Self, BackendError> {
+        let mut limits = Limits::default();
+        let contents = match named {
+            Some(value) if discards(value)? => String::new(),
+            Some(value) => preflight(&configured_path(value)?, &mut Vec::new(), &mut limits)?,
+            None => default_files()
+                .into_iter()
+                .filter(|path| std::fs::File::open(path).is_ok())
+                .map(|path| {
+                    preflight(&path, &mut Vec::new(), &mut limits)?;
+                    Ok(format!("Include \"{}\"\n", path.display()))
+                })
+                .collect::<Result<String, BackendError>>()?,
+        };
+        parse(&contents, Path::new(named.unwrap_or("ssh_config"))).map(Self)
     }
-    for path in matched
-        .and_then(|params| params.identity_file.as_ref())
+
+    fn query(
+        &self,
+        alias: &str,
+        user: Option<&str>,
+        command: Option<&str>,
+        exec: MatchExec,
+    ) -> HostParams {
+        let mut query = HostQuery::new(alias);
+        if let Some(user) = user {
+            query = query.user(user);
+        }
+        if let Some(local) = local_user() {
+            query = query.local_user(local);
+        }
+        let command = command.map(str::to_owned);
+        self.0
+            .clone()
+            .match_hook(move |context| match context.criterion {
+                MatchCriterion::Exec(line) if exec == MatchExec::Run => {
+                    let names = Names {
+                        alias: context.original_host,
+                        host: context.host,
+                        port: 22,
+                        user: context.user.unwrap_or_default(),
+                        key: context.host,
+                    };
+                    let line = names.expand(line).ok()?;
+                    Some(run_match_exec(&line))
+                }
+                MatchCriterion::Command(pattern) => Some(match &command {
+                    Some(command) => patterns::list_matches(pattern, command),
+                    None => pattern.is_empty(),
+                }),
+                MatchCriterion::SessionType(pattern) => Some(patterns::list_matches(
+                    pattern,
+                    if command.is_some() { "exec" } else { "shell" },
+                )),
+                // There is no `ssh -P <tag>` here.
+                MatchCriterion::Tagged(pattern) => Some(pattern.is_empty()),
+                _ => None,
+            })
+            .query_with(&query)
+    }
+
+    /// What the command line and the files say about one host.
+    pub(super) fn settle(
+        &self,
+        line: &CommandLine<'_>,
+        exec: MatchExec,
+    ) -> Result<Resolved, BackendError> {
+        let alias = line.alias;
+        let params = self.query(alias, line.user, line.command, exec);
+        refuse_unsafe(&params)?;
+        let user = line
+            .user
+            .map(str::to_owned)
+            .or_else(|| params.user.clone())
+            .or_else(local_user)
+            .ok_or_else(|| SshBackendError::InvalidDestination {
+                host: alias.to_owned(),
+                user: String::new(),
+            })?;
+        check_user(alias, &user)?;
+        let effective_host = match &params.host_name {
+            Some(name) => host(&name.replace("%h", alias).replace("%%", "%"))?,
+            None => alias.to_owned(),
+        };
+        let port = line.port.or(params.port).unwrap_or(22);
+        if port == 0 {
+            return Err(SshBackendError::ZeroPort.into());
+        }
+        let names = Names {
+            alias,
+            host: &effective_host,
+            port,
+            user: &user,
+            key: params.host_key_alias.as_deref().unwrap_or(&effective_host),
+        };
+        let (known_hosts, policy) = host_key_options(line.known_hosts, &params, &names)?;
+        let system_known_hosts = params
+            .global_known_hosts_file
+            .clone()
+            .unwrap_or_else(|| {
+                vec![
+                    "/etc/ssh/ssh_known_hosts".to_owned(),
+                    "/etc/ssh/ssh_known_hosts2".to_owned(),
+                ]
+            })
+            .iter()
+            .map(|path| names.path(path))
+            .collect::<Result<_, _>>()?;
+        let identities = identities(line.key, &params, &names)?;
+        let certificates = params
+            .certificate_file
+            .iter()
+            .flatten()
+            .filter(|path| !path.as_os_str().eq_ignore_ascii_case("none"))
+            .map(|path| names.path(&path.to_string_lossy()))
+            .collect::<Result<_, _>>()?;
+        let agent = match params.identity_agent.as_deref() {
+            None | Some("SSH_AUTH_SOCK") => Agent::Environment,
+            Some(value) if value.eq_ignore_ascii_case("none") => Agent::Disabled,
+            Some(value) => {
+                // `$NAME` alone is the older way to name a variable.
+                let value = value
+                    .strip_prefix('$')
+                    .filter(|name| !name.starts_with('{'))
+                    .map_or_else(|| value.to_owned(), |name| format!("${{{name}}}"));
+                Agent::Socket(names.path(&value)?)
+            }
+        };
+        let is_none = |value: &String| value.eq_ignore_ascii_case("none");
+        let proxy = match (&params.proxy_command, &params.proxy_jump) {
+            (Some(command), _) if !is_none(command) => Proxy::Command(names.expand(command)?),
+            (None, Some(jumps)) if !jumps.iter().any(is_none) => Proxy::Jump(jumps.clone()),
+            _ => Proxy::Direct,
+        };
+        let command = params
+            .remote_command
+            .as_ref()
+            .filter(|command| !is_none(command))
+            .map(|command| names.expand(command))
+            .transpose()?;
+        Ok(Resolved {
+            methods: allowed_methods(line.auth, &params)?,
+            password_prompts: params
+                .number_of_password_prompts
+                .unwrap_or(PASSWORD_PROMPTS),
+            known_hosts,
+            system_known_hosts,
+            host_key_alias: params.host_key_alias.clone(),
+            policy,
+            identities,
+            certificates,
+            agent,
+            identities_only: params.identities_only.unwrap_or(false),
+            proxy,
+            connect_timeout: params
+                .connect_timeout
+                .filter(|timeout| !timeout.is_zero())
+                .unwrap_or(CONNECT_TIMEOUT),
+            address_family: params.address_family,
+            environment: environment(&params),
+            command,
+            preferred: algorithms::preferred(&params),
+            host: effective_host,
+            port,
+            user,
+        })
+    }
+
+    /// Settings for this host that have no effect here, for the operator to know.
+    pub(super) fn ignored(&self, alias: &str) -> Vec<String> {
+        let params = self.query(alias, None, None, MatchExec::Skip);
+        let on = |value: Option<bool>| value == Some(true);
+        [
+            ("BindAddress", params.bind_address.is_some()),
+            ("BindInterface", params.bind_interface.is_some()),
+            ("DynamicForward", !params.dynamic_forward.is_empty()),
+            (
+                "ForwardAgent",
+                params
+                    .forward_agent
+                    .as_ref()
+                    .is_some_and(|value| value.to_string() != "no"),
+            ),
+            ("ForwardX11", on(params.forward_x11)),
+            ("GSSAPIAuthentication", on(params.gssapi_authentication)),
+            (
+                "HostbasedAuthentication",
+                on(params.hostbased_authentication),
+            ),
+            ("LocalCommand", on(params.permit_local_command)),
+            ("LocalForward", !params.local_forward.is_empty()),
+            ("PKCS11Provider", params.pkcs11_provider.is_some()),
+            ("RemoteForward", !params.remote_forward.is_empty()),
+        ]
         .into_iter()
-        .flatten()
-    {
-        let value = path.to_string_lossy();
-        if value.eq_ignore_ascii_case("none") {
-            continue;
-        }
-        let value = expand_tokens(&value, alias, effective_host, port, user, false)?;
-        identities.push(configured_path(&value)?);
+        .filter(|(_, set)| *set)
+        .map(|(name, _)| name.to_owned())
+        .chain(params.unsupported_fields.into_keys())
+        .chain(params.ignored_fields.into_keys())
+        .collect()
     }
-    let agent = match matched.and_then(|params| params.identity_agent.as_deref()) {
-        None | Some("SSH_AUTH_SOCK") => Agent::Environment,
-        Some(value) if value.eq_ignore_ascii_case("none") => Agent::Disabled,
-        Some(value) => {
-            let value = expand_tokens(value, alias, effective_host, port, user, false)?;
-            Agent::Socket(configured_path(&value)?)
+}
+
+/// `ssh`'s own files, for when the operator names none.
+fn default_files() -> Vec<PathBuf> {
+    // Tests must not depend on the files of whoever runs them.
+    if cfg!(test) {
+        return Vec::new();
+    }
+    configured_path("~/.ssh/config")
+        .into_iter()
+        .chain([PathBuf::from("/etc/ssh/ssh_config")])
+        .collect()
+}
+
+/// The name of the account `WeTTY` runs as.
+fn local_user() -> Option<String> {
+    ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|user| !user.is_empty())
+}
+
+fn run_match_exec(command: &str) -> bool {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    std::process::Command::new(shell)
+        .args(["-c", command])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .inspect_err(|error| tracing::warn!(%error, "couldn't run a Match exec command"))
+        .is_ok_and(|status| status.success())
+}
+
+/// Refuses settings that decide where the connection goes or whom to trust,
+/// when ignoring them would silently do something else.
+fn refuse_unsafe(params: &HostParams) -> Result<(), SshBackendError> {
+    if let Some(reason) = &params.refuse_connection {
+        return Err(SshBackendError::RefusedByConfig {
+            reason: reason.clone(),
+        });
+    }
+    [
+        (
+            "CanonicalizeHostname",
+            params
+                .canonicalize_hostname
+                .as_ref()
+                .is_some_and(|value| !matches!(value, CanonicalizeHostname::No)),
+        ),
+        ("KnownHostsCommand", params.known_hosts_command.is_some()),
+        ("ProxyUseFdpass", params.proxy_use_fdpass == Some(true)),
+        ("RevokedHostKeys", params.revoked_host_keys.is_some()),
+    ]
+    .into_iter()
+    .find(|(_, set)| *set)
+    .map_or(Ok(()), |(directive, _)| {
+        Err(SshBackendError::UnsupportedConfigDirective { directive })
+    })
+}
+
+fn allowed_methods(auth: Option<&str>, params: &HostParams) -> Result<Vec<Method>, BackendError> {
+    let chosen = methods(
+        auth.or(params.preferred_authentications.as_deref())
+            .unwrap_or("none"),
+    )?;
+    let asks = params.batch_mode != Some(true);
+    Ok(chosen
+        .into_iter()
+        .filter(|method| match method {
+            Method::PublicKey => {
+                !matches!(params.pubkey_authentication, Some(PubkeyAuthentication::No))
+            }
+            Method::KeyboardInteractive => {
+                asks && params.kbd_interactive_authentication != Some(false)
+            }
+            Method::Password => asks && params.password_authentication != Some(false),
+        })
+        .collect())
+}
+
+/// The keys to offer: the operator's, then the files', or else the usual ones.
+fn identities(
+    key: Option<&str>,
+    params: &HostParams,
+    names: &Names<'_>,
+) -> Result<Vec<Identity>, BackendError> {
+    let from = |source| move |path| Identity { path, source };
+    if key.is_none() && params.identity_file.is_none() {
+        return DEFAULT_IDENTITIES
+            .iter()
+            .map(|path| configured_path(path).map(from(Source::Usual)))
+            .collect();
+    }
+    let from_files = params
+        .identity_file
+        .iter()
+        .flatten()
+        .filter(|path| !path.as_os_str().eq_ignore_ascii_case("none"))
+        .map(|path| names.path(&path.to_string_lossy()).map(from(Source::Files)));
+    key.map(|key| configured_path(key).map(from(Source::Operator)))
+        .into_iter()
+        .chain(from_files)
+        .collect()
+}
+
+/// The variables `SendEnv` and `SetEnv` pass on to the remote shell.
+fn environment(params: &HostParams) -> Vec<(String, String)> {
+    let fixed = params.set_env.iter().flat_map(|set| set.0.iter().cloned());
+    let passed_on = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| {
+            params
+                .send_env
+                .iter()
+                .any(|pattern| patterns::matches(pattern, name))
+        });
+    passed_on.chain(fixed).collect()
+}
+
+/// What the `%` tokens in a setting stand for.
+struct Names<'a> {
+    alias: &'a str,
+    host: &'a str,
+    port: u16,
+    user: &'a str,
+    key: &'a str,
+}
+
+impl Names<'_> {
+    fn expand(&self, value: &str) -> Result<String, BackendError> {
+        let mut result = String::new();
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                result.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('%') => result.push('%'),
+                Some('h') => result.push_str(self.host),
+                Some('k') => result.push_str(self.key),
+                Some('n') => result.push_str(self.alias),
+                Some('p') => result.push_str(&self.port.to_string()),
+                Some('r') => result.push_str(self.user),
+                Some('u') => result.push_str(&local_user().unwrap_or_default()),
+                Some('d') => result.push_str(&configured_path("~")?.to_string_lossy()),
+                token => {
+                    return Err(SshBackendError::UnsupportedConfigPathToken {
+                        value: value.to_owned(),
+                        token,
+                    }
+                    .into());
+                }
+            }
         }
-    };
-    Ok((identities, agent))
+        Ok(result)
+    }
+
+    /// Expands tokens, `${VARIABLES}` and `~` in a file name.
+    fn path(&self, value: &str) -> Result<PathBuf, BackendError> {
+        let value = expand_variables(&self.expand(value)?)?;
+        if value.starts_with('~') && value != "~" && !value.starts_with("~/") {
+            return Err(SshBackendError::OtherHome { value }.into());
+        }
+        configured_path(&value)
+    }
+}
+
+fn expand_variables(value: &str) -> Result<String, BackendError> {
+    let mut result = String::new();
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once("${") {
+        let missing = || SshBackendError::MissingVariable {
+            value: value.to_owned(),
+        };
+        let (name, after) = after.split_once('}').ok_or_else(missing)?;
+        result.push_str(before);
+        result.push_str(&std::env::var(name).map_err(|_| missing())?);
+        rest = after;
+    }
+    Ok(result + rest)
 }
 
 pub(super) fn host(value: &str) -> Result<String, BackendError> {
@@ -281,112 +695,56 @@ pub(super) fn check_user(host: &str, user: &str) -> Result<(), BackendError> {
 
 /// Where host keys are recorded, and what to do about one that isn't there.
 ///
-/// `ssh.knownHosts` wins over the config file. Naming a file means the operator
+/// `ssh.knownHosts` wins over the files. Naming a file means the operator
 /// filled it in, so other hosts are refused; `/dev/null` turns checking off.
 /// When nothing says otherwise, a host's first key is remembered.
 fn host_key_options(
-    config: &CommandConfig,
-    matched: Option<&HostParams>,
-    alias: &str,
-    effective_host: &str,
-    port: u16,
-    user: Option<&str>,
+    explicit: Option<&str>,
+    params: &HostParams,
+    names: &Names<'_>,
 ) -> Result<(Vec<PathBuf>, HostKeyPolicy), BackendError> {
-    let (files, checking) = if config.ssh.config_overrides.known_hosts {
-        let files = vec![config.ssh.known_hosts.clone()];
-        let checking = if discards_keys(&config.ssh.known_hosts)? {
-            StrictHostKeyChecking::No
-        } else {
-            StrictHostKeyChecking::Yes
-        };
-        (files, Some(checking))
-    } else {
-        (
-            matched
-                .and_then(|params| params.user_known_hosts_file.clone())
-                .unwrap_or_else(|| vec![config.ssh.known_hosts.clone()]),
-            matched.and_then(|params| params.strict_host_key_checking),
-        )
+    let (files, checking) = match explicit {
+        Some(path) if discards(path)? => return Ok((Vec::new(), HostKeyPolicy::Off)),
+        Some(path) => (vec![path.to_owned()], Some(StrictHostKeyChecking::Yes)),
+        None => (
+            params.user_known_hosts_file.clone().unwrap_or_else(|| {
+                vec![
+                    "~/.ssh/known_hosts".to_owned(),
+                    "~/.ssh/known_hosts2".to_owned(),
+                ]
+            }),
+            params.strict_host_key_checking,
+        ),
     };
     let policy = match checking {
-        None | Some(StrictHostKeyChecking::AcceptNew) => HostKeyPolicy::AcceptNew,
         Some(StrictHostKeyChecking::No) => return Ok((Vec::new(), HostKeyPolicy::Off)),
-        // `yes`, and `ask`: that would put the question to whoever opened the
-        // page, who has no way to check the answer.
-        Some(_) => HostKeyPolicy::Strict,
+        Some(StrictHostKeyChecking::Yes) => HostKeyPolicy::Strict,
+        // `ask` would put the question to whoever opened the page, who has no
+        // way to check the answer.
+        _ => HostKeyPolicy::AcceptNew,
     };
-    let mut kept = Vec::with_capacity(files.len());
-    for value in &files {
-        let value = expand_tokens(value, alias, effective_host, port, user, false)?;
-        if !discards_keys(&value)? {
-            kept.push(configured_path(&value)?);
-        }
-    }
+    let kept = files
+        .iter()
+        .map(|value| names.path(value))
+        .filter(|path| {
+            !path
+                .as_ref()
+                .is_ok_and(|path| discards(&path.to_string_lossy()).unwrap_or(false))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     match (kept.is_empty(), policy) {
-        (false, _) => Ok((kept, policy)),
-        (true, HostKeyPolicy::Strict) => Err(SshBackendError::UnsafeKnownHosts {
-            path: files.first().map(PathBuf::from).unwrap_or_default(),
-        }
-        .into()),
-        (true, _) => Ok((kept, HostKeyPolicy::Off)),
+        (true, HostKeyPolicy::AcceptNew) => Ok((kept, HostKeyPolicy::Off)),
+        _ => Ok((kept, policy)),
     }
 }
 
-/// Whether a `known_hosts` setting names nowhere to keep keys.
-fn discards_keys(value: &str) -> Result<bool, BackendError> {
+/// Whether a file setting names nothing: `none` or `/dev/null`.
+fn discards(value: &str) -> Result<bool, BackendError> {
     let null = Path::new("/dev/null");
     let path = configured_path(value)?;
     Ok(value.eq_ignore_ascii_case("none")
         || path == null
         || path.canonicalize().is_ok_and(|path| path == null))
-}
-
-fn expand_tokens(
-    value: &str,
-    alias: &str,
-    host: &str,
-    port: u16,
-    user: Option<&str>,
-    hostname: bool,
-) -> Result<String, BackendError> {
-    if value.contains('$') {
-        return Err(SshBackendError::UnsupportedConfigEnvVar {
-            value: value.to_owned(),
-        }
-        .into());
-    }
-    let mut result = String::new();
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            result.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('%') => result.push('%'),
-            Some('h') => result.push_str(if hostname { alias } else { host }),
-            Some('n') if !hostname => result.push_str(alias),
-            Some('p') if !hostname => result.push_str(&port.to_string()),
-            // User discovery may precede the browser prompt. Defer this token
-            // until spawn resolves again with the caller's selected account.
-            Some('r') if !hostname => result.push_str(user.unwrap_or("%r")),
-            token => {
-                return Err(SshBackendError::UnsupportedConfigPathToken {
-                    value: value.to_owned(),
-                    token,
-                }
-                .into());
-            }
-        }
-    }
-    if result.starts_with('~') && result != "~" && !result.starts_with("~/") {
-        return Err(SshBackendError::UnsupportedConfigPolicy {
-            directive: "path".into(),
-            value: "~user expansion".into(),
-        }
-        .into());
-    }
-    Ok(result)
 }
 
 /// Read only regular, bounded files. The opened descriptor is checked too, so a
@@ -460,7 +818,10 @@ fn parse(contents: &str, path: &Path) -> Result<SshConfig, BackendError> {
         parser = parser.home_dir(home);
     }
     parser
-        .parse(&mut BufReader::new(contents.as_bytes()), ParseRule::STRICT)
+        .parse(
+            &mut BufReader::new(contents.as_bytes()),
+            ParseRule::ALLOW_UNKNOWN_FIELDS,
+        )
         .map_err(|source| {
             SshBackendError::ConfigParse {
                 path: path.to_owned(),
@@ -470,75 +831,21 @@ fn parse(contents: &str, path: &Path) -> Result<SshConfig, BackendError> {
         })
 }
 
-fn load(value: &str) -> Result<SshConfig, BackendError> {
-    let path = configured_path(value)?;
-    let mut files = 0;
-    let mut bytes = 0;
-    let contents = preflight(&path, &mut Vec::new(), &mut files, &mut bytes)?;
-    let parsed = parse(&contents, &path)?;
-    // Inspect every stored block, not just matching ones. IgnoreUnknown must
-    // never turn a requested unsupported behavior into silent success.
-    for block in parsed.get_hosts() {
-        if let Some(directive) = block
-            .params
-            .unsupported_fields
-            .keys()
-            .chain(block.params.ignored_fields.keys())
-            .next()
-        {
-            return Err(unsupported(&path, directive));
-        }
-        if let Some(criteria) = &block.criteria {
-            for clause in criteria {
-                if !matches!(
-                    clause.criterion,
-                    MatchCriterion::All | MatchCriterion::Host(_) | MatchCriterion::OriginalHost(_)
-                ) {
-                    return Err(unsupported(&path, &format!("Match {clause}")));
-                }
-            }
-        }
-        check_params(&path, &block.params)?;
-    }
-    Ok(parsed)
+#[derive(Default)]
+struct Limits {
+    files: usize,
+    bytes: usize,
 }
 
-fn unsupported(path: &Path, directive: &str) -> BackendError {
-    SshBackendError::UnsupportedConfigDirective {
-        path: path.to_owned(),
-        directive: directive.to_owned(),
-    }
-    .into()
-}
-
-fn check_params(path: &Path, params: &HostParams) -> Result<(), BackendError> {
-    // Clearing ONLY implemented fields and comparing with a pristine instance
-    // also catches future typed fields added by the vendor crate.
-    let mut remainder = params.clone();
-    remainder.user = None;
-    remainder.host_name = None;
-    remainder.port = None;
-    remainder.user_known_hosts_file = None;
-    remainder.preferred_authentications = None;
-    remainder.identity_file = None;
-    remainder.identity_agent = None;
-    remainder.identities_only = None;
-    remainder.strict_host_key_checking = None;
-    remainder.ignore_unknown = None;
-    if remainder != HostParams::new(&ssh2_config::DefaultAlgorithms::default()) {
-        return Err(unsupported(path, "unimplemented option"));
-    }
-    Ok(())
-}
-
+/// Reads a file and everything it includes, so that the parser, which has no
+/// limits of its own, is only given a tree of bounded regular files.
 fn preflight(
     path: &Path,
     stack: &mut Vec<PathBuf>,
-    files: &mut usize,
-    bytes: &mut usize,
+    limits: &mut Limits,
 ) -> Result<String, BackendError> {
-    *files += 1;
-    if stack.len() >= MAX_INCLUDE_DEPTH || *files > MAX_INCLUDE_FILES {
+    limits.files += 1;
+    if stack.len() >= MAX_INCLUDE_DEPTH || limits.files > MAX_INCLUDE_FILES {
         return Err(SshBackendError::ConfigLimit {
             path: path.to_owned(),
         }
@@ -551,8 +858,8 @@ fn preflight(
         }
         error => error,
     })?;
-    *bytes += contents.len();
-    if *bytes > MAX_CONFIG_BYTES {
+    limits.bytes += contents.len();
+    if limits.bytes > MAX_CONFIG_BYTES {
         return Err(SshBackendError::ConfigLimit {
             path: path.to_owned(),
         }
@@ -573,33 +880,13 @@ fn preflight(
     }
     stack.push(canonical);
     for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((keyword, args)) = line.split_once(|c: char| c == '=' || c.is_whitespace()) else {
-            continue; // The STRICT parser supplies its concrete syntax error.
+        let Some((keyword, args)) = line
+            .trim()
+            .split_once(|c: char| c == '=' || c.is_whitespace())
+        else {
+            continue; // The parser supplies its concrete syntax error.
         };
-        let keyword = keyword.to_ascii_lowercase();
-        if !matches!(
-            keyword.as_str(),
-            "host"
-                | "match"
-                | "include"
-                | "ignoreunknown"
-                | "user"
-                | "hostname"
-                | "port"
-                | "userknownhostsfile"
-                | "preferredauthentications"
-                | "identityagent"
-                | "identitiesonly"
-                | "identityfile"
-                | "stricthostkeychecking"
-        ) {
-            return Err(unsupported(path, keyword.as_str()));
-        }
-        if keyword != "include" {
+        if !keyword.eq_ignore_ascii_case("include") {
             continue;
         }
         // Reuse the vendor's path tokenizer (including quotes and comments),
@@ -609,14 +896,12 @@ fn preflight(
             .identity_file
             .unwrap_or_default();
         for pattern in paths {
-            let value = pattern.to_string_lossy();
-            let value = expand_tokens(&value, "", "", 22, None, false)?;
-            let mut pattern = configured_path(&value)?;
+            let mut pattern = configured_path(&pattern.to_string_lossy())?;
             if !pattern.is_absolute() {
                 pattern = configured_path("~/.ssh")?.join(pattern);
             }
             for included in expand_glob(&pattern)? {
-                preflight(&included, stack, files, bytes)?;
+                preflight(&included, stack, limits)?;
             }
         }
     }
@@ -804,9 +1089,8 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::configured_user;
     use super::*;
-    use crate::config::{SshConfig as BackendConfig, SshConfigOverrides};
+    use crate::config::SshConfig as BackendConfig;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixture(PathBuf);
@@ -845,32 +1129,51 @@ mod tests {
                 host: "alias".into(),
                 auth: "password".into(),
                 port: 22,
-                known_hosts: "~/.ssh/known_hosts".into(),
+                known_hosts: None,
                 allow_remote_hosts: false,
                 allow_remote_command: false,
                 pass: None,
                 key: None,
                 config: None,
-                config_overrides: SshConfigOverrides::default(),
             },
             command: "login".into(),
             force_ssh: true,
         }
     }
+    fn attempt(config: &CommandConfig, user: &str) -> Result<Resolved, BackendError> {
+        let connection = commands::Connection::default();
+        resolve(config, &connection, user, None, MatchExec::Skip).map(|(_, resolved)| resolved)
+    }
     fn resolved(config: &CommandConfig) -> Resolved {
-        resolve(config, &commands::Connection::default()).expect("resolved config")
+        attempt(config, "alice").expect("resolved config")
+    }
+    /// What the files alone say, as for a jump host.
+    fn from_files(config: &CommandConfig, alias: &str) -> Resolved {
+        let line = CommandLine {
+            alias,
+            ..CommandLine::default()
+        };
+        Files::load(config.ssh.config.as_deref())
+            .and_then(|files| files.settle(&line, MatchExec::Skip))
+            .expect("settled")
+    }
+    fn paths(resolved: &Resolved) -> Vec<&Path> {
+        resolved
+            .identities
+            .iter()
+            .map(|identity| identity.path.as_path())
+            .collect()
     }
 
     #[test]
     fn original_alias_wildcards_negation_and_first_values() {
         let fixture = Fixture::new();
-        let mut config = fixture.config("User global\nHost a* !avoid\n HostName real.example\n User ignored\n Port 2022\nHost real.example\n Port 9999\nHost *\n Port 2200\n");
-        let options = resolved(&config);
-        assert_eq!(options.user.as_deref(), Some("global"));
+        let config = fixture.config("User global\nHost a* !avoid\n HostName real.example\n User ignored\n Port 2022\nHost real.example\n Port 9999\nHost *\n Port 2200\n");
+        let options = from_files(&config, "alias");
+        assert_eq!(options.user, "global");
         assert_eq!(options.host, "real.example");
         assert_eq!(options.port, 2022);
-        config.ssh.host = "avoid".into();
-        let options = resolved(&config);
+        let options = from_files(&config, "avoid");
         assert_eq!(options.host, "avoid");
         assert_eq!(options.port, 2200);
     }
@@ -892,10 +1195,8 @@ mod tests {
         ));
         config.ssh.key = Some("/keys/explicit".into());
         let options = resolved(&config);
-        assert_eq!(options.user.as_deref(), Some("deploy"));
-        assert_eq!(options.port, 2022);
         assert_eq!(
-            options.identities,
+            paths(&options),
             [
                 "/keys/explicit",
                 "/keys/first",
@@ -903,93 +1204,96 @@ mod tests {
                 "/keys/third",
                 "/keys/fourth"
             ]
-            .map(PathBuf::from)
+            .map(Path::new)
         );
+        assert_eq!(options.identities[0].source, Source::Operator);
+        assert_eq!(options.identities[1].source, Source::Files);
+        let options = from_files(&config, "alias");
+        assert_eq!((options.user.as_str(), options.port), ("deploy", 2022));
         let config = fixture.config(&format!(
             "Host other\n Include {}/*.conf\nHost alias\n User local\n",
             fixture.0.display()
         ));
-        assert_eq!(resolved(&config).user.as_deref(), Some("local"));
+        assert_eq!(from_files(&config, "alias").user, "local");
     }
 
     #[test]
-    fn implicit_defaults_yield_to_file_but_explicit_defaults_win() {
+    fn wettys_settings_win_over_the_files_as_a_command_line_does() {
         let fixture = Fixture::new();
         let mut config = fixture.config("Host alias\n Port 2022\n PreferredAuthentications publickey\n UserKnownHostsFile /pins/one /pins/two\n User file-user\n");
         let options = resolved(&config);
-        assert_eq!(options.port, 2022);
-        assert_eq!(options.auth, "publickey");
+        assert_eq!(options.port, 22);
+        assert_eq!(options.methods, [Method::Password]);
+        assert_eq!(options.user, "alice");
         assert_eq!(
             options.known_hosts,
             [PathBuf::from("/pins/one"), PathBuf::from("/pins/two")]
         );
-        config.ssh.config_overrides = SshConfigOverrides {
-            port: true,
-            auth: true,
-            known_hosts: true,
-        };
-        config.ssh.user = Some("explicit-user".into());
+        config.ssh.auth = "none".into();
+        config.ssh.known_hosts = Some("/pins/mine".into());
         let options = resolved(&config);
-        assert_eq!(options.port, 22);
-        assert_eq!(options.auth, "password");
-        assert_eq!(options.user.as_deref(), Some("explicit-user"));
-        assert_eq!(
-            options.known_hosts,
-            [configured_path("~/.ssh/known_hosts").expect("home")]
+        assert_eq!(options.methods, [Method::PublicKey]);
+        assert_eq!(options.known_hosts, [PathBuf::from("/pins/mine")]);
+        assert_eq!(options.policy, HostKeyPolicy::Strict);
+    }
+
+    #[test]
+    fn without_a_named_key_the_usual_ones_are_offered() {
+        let options = resolved(&base());
+        assert_eq!(options.identities.len(), DEFAULT_IDENTITIES.len());
+        assert!(
+            options
+                .identities
+                .iter()
+                .all(|identity| identity.source == Source::Usual)
         );
     }
 
     #[test]
-    fn config_presence_changes_only_backend_fallback_auth() {
-        let fixture = Fixture::new();
-        assert_eq!(resolved(&base()).auth, "password");
-        let options = resolved(&fixture.config("Host other\n User ignored\n"));
-        assert_eq!(options.auth, "publickey,password");
-        assert_eq!(options.port, 22);
-        assert_eq!(options.user, None);
-        assert_eq!(
-            options.known_hosts,
-            [configured_path("~/.ssh/known_hosts").expect("home")]
-        );
+    fn none_and_dev_null_mean_no_configuration_files() {
+        for value in ["none", "/dev/null"] {
+            let mut config = base();
+            config.ssh.config = Some(value.into());
+            assert_eq!(resolved(&config).host, "alias", "{value}");
+        }
     }
 
     #[test]
-    fn configured_user_discovers_file_account_and_respects_explicit_identity() {
+    fn only_a_signed_in_visitor_is_given_the_files_user() {
         let fixture = Fixture::new();
         let mut config = fixture.config("Host alias\n User deploy\n");
         let mut connection = commands::Connection::default();
-        assert_eq!(
-            configured_user(&config, &connection)
-                .expect("file user")
-                .as_deref(),
-            Some("deploy")
-        );
+        assert_eq!(user(&config, &connection).expect("asks"), None);
         config.ssh.user = Some("explicit".into());
         assert_eq!(
-            configured_user(&config, &connection)
-                .expect("explicit user")
-                .as_deref(),
+            user(&config, &connection).expect("setting").as_deref(),
             Some("explicit")
         );
         connection.referer = Some("http://localhost/wetty/ssh/path-user".into());
         assert_eq!(
-            configured_user(&config, &connection)
-                .expect("path user")
-                .as_deref(),
+            user(&config, &connection).expect("page").as_deref(),
             Some("path-user")
-        );
-        assert_eq!(
-            configured_user(&base(), &commands::Connection::default()).expect("missing user"),
-            None
         );
         config.ssh.user = None;
         config.ssh.host = "host-user@alias".into();
         assert_eq!(
-            configured_user(&config, &commands::Connection::default())
-                .expect("host user")
+            user(&config, &commands::Connection::default())
+                .expect("destination")
                 .as_deref(),
             Some("host-user")
         );
+    }
+
+    #[test]
+    fn asking_for_a_username_does_not_need_readable_files() {
+        let mut config = base();
+        config.ssh.config = Some("/nonexistent/config".into());
+        let connection = commands::Connection::default();
+        assert_eq!(user(&config, &connection).expect("asks"), None);
+        assert!(matches!(
+            attempt(&config, "alice"),
+            Err(BackendError::Ssh(SshBackendError::ConfigRead { .. }))
+        ));
     }
 
     #[tokio::test]
@@ -1004,19 +1308,19 @@ mod tests {
                     authorization: Some(crate::services::auth::testing::signed_in("alice")),
                     ..Default::default()
                 };
-                let user = configured_user(&config, &connection).expect("allowed account");
-                assert_eq!(user.as_deref(), Some(expected));
+                let account = user(&config, &connection).expect("allowed account");
+                assert_eq!(account.as_deref(), Some(expected));
 
                 connection.referer = Some("http://localhost/wetty?host=root%40alias".into());
                 assert!(matches!(
-                    configured_user(&config, &connection),
+                    user(&config, &connection),
                     Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
                 ));
 
                 connection.referer =
                     Some(format!("http://localhost/wetty?host={expected}%40alias"));
-                let user = configured_user(&config, &connection).expect("own account");
-                assert_eq!(user.as_deref(), Some(expected));
+                let account = user(&config, &connection).expect("own account");
+                assert_eq!(account.as_deref(), Some(expected));
             }
         }
     }
@@ -1034,7 +1338,12 @@ mod tests {
         ] {
             let config = fixture.config(&format!("Host alias\n {entry}\n"));
             let path = config.ssh.config.as_deref().expect("config path");
-            let params = load(path).expect("parsed").query("alias");
+            let params = Files::load(Some(path)).expect("parsed").query(
+                "alias",
+                None,
+                None,
+                MatchExec::Skip,
+            );
             assert_eq!(names_credentials(&params), expected, "{entry}");
         }
     }
@@ -1042,90 +1351,167 @@ mod tests {
     #[test]
     fn allowed_url_alias_port_and_user_are_resolved_together() {
         let fixture = Fixture::new();
-        let mut config = fixture.config("Host alias\n User original\nHost remote\n HostName resolved.example\n Port 2222\n User file-user\n");
+        let mut config = fixture.config("Host alias\n HostName first.example\nHost remote\n HostName resolved.example\n Port 2222\n User file-user\n");
+        config.ssh.user = Some("original".into());
         let connection = commands::Connection {
-            referer: Some("http://localhost/wetty?host=url-user%40remote&port=22".into()),
+            referer: Some("http://localhost/wetty?host=url-user%40remote&port=2200".into()),
             ..Default::default()
         };
-        let options = resolve(&config, &connection).expect("disallowed URL");
-        assert_eq!(options.host, "alias");
-        assert_eq!(options.user.as_deref(), Some("original"));
+        let target = |config: &CommandConfig| {
+            let user = user(config, &connection).expect("allowed").expect("a user");
+            resolve(config, &connection, &user, None, MatchExec::Skip)
+                .map(|(_, target)| (target.user, target.host, target.port))
+                .expect("target")
+        };
+        assert_eq!(
+            target(&config),
+            ("original".into(), "first.example".into(), 22)
+        );
         config.ssh.allow_remote_hosts = true;
-        let options = resolve(&config, &connection).expect("allowed URL");
-        assert_eq!(options.host, "resolved.example");
-        assert_eq!(options.port, 22);
-        assert_eq!(options.user.as_deref(), Some("url-user"));
+        assert_eq!(
+            target(&config),
+            ("url-user".into(), "resolved.example".into(), 2200)
+        );
     }
 
     #[test]
-    fn match_all_host_and_originalhost_have_correct_inputs() {
+    fn match_blocks_see_the_host_user_and_command() {
         let fixture = Fixture::new();
-        let config = fixture.config("Host alias\n HostName real.example\nMatch originalhost alias host real.*\n User deploy\nMatch all\n Port 2022\n");
-        let options = resolved(&config);
-        assert_eq!(options.user.as_deref(), Some("deploy"));
-        assert_eq!(options.port, 2022);
+        for (criteria, command, matches) in [
+            ("all", None, true),
+            ("originalhost alias host real.*", None, true),
+            ("host alias", None, false),
+            ("user alice", None, true),
+            ("user bob", None, false),
+            ("!user bob", None, true),
+            ("command top", Some("top"), true),
+            ("command top", None, false),
+            ("sessiontype shell", None, true),
+            ("sessiontype shell", Some("top"), false),
+            ("tagged prod", None, false),
+        ] {
+            let config = fixture.config(&format!(
+                "Host alias\n HostName real.example\nMatch {criteria}\n ConnectTimeout 7\n"
+            ));
+            let connection = commands::Connection::default();
+            let (_, options) =
+                resolve(&config, &connection, "alice", command, MatchExec::Skip).expect("resolved");
+            assert_eq!(
+                options.connect_timeout == Duration::from_secs(7),
+                matches,
+                "{criteria} {command:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn match_exec_runs_for_a_connection_but_not_for_validation() {
+        let fixture = Fixture::new();
+        let marker = fixture.0.join("ran-alias");
+        let config = fixture.config(&format!(
+            "Match exec \"touch {}/ran-%n\"\n ConnectTimeout 7\n",
+            fixture.0.display()
+        ));
+        let connection = commands::Connection::default();
+        let _ = resolve(&config, &connection, "alice", None, MatchExec::Skip);
+        assert!(!marker.exists());
+        let (_, options) =
+            resolve(&config, &connection, "alice", None, MatchExec::Run).expect("resolved");
+        assert!(marker.exists());
+        assert_eq!(options.connect_timeout, Duration::from_secs(7));
     }
 
     #[test]
-    fn unimplemented_options_are_never_silently_ignored_even_in_inactive_blocks() {
+    fn settings_that_would_change_whom_to_trust_are_refused_only_when_they_apply() {
         let fixture = Fixture::new();
         for directive in [
-            "ProxyCommand echo unsafe",
-            "ProxyJump bastion",
-            "RemoteCommand id",
-            "LocalCommand id",
-            "LocalForward 8080 localhost:80",
-            "RemoteForward 8080 localhost:80",
-            "DynamicForward 1080",
-            "ForwardAgent no",
-            "CanonicalizeHostname no",
-            "KnownHostsCommand id",
+            "CanonicalizeHostname yes",
+            "KnownHostsCommand /bin/id",
+            "ProxyUseFdpass yes",
             "RevokedHostKeys /revoked",
-            "HostKeyAlias different",
-            "VerifyHostKeyDNS no",
-            "UpdateHostKeys no",
-            "Ciphers aes128-ctr",
-            "PasswordAuthentication no",
-            "PubkeyAuthentication no",
-            "PermitLocalCommand no",
-            "SendEnv LANG",
-            "ConnectTimeout none",
-            "IgnoreUnknown FutureOption\n FutureOption ignored",
         ] {
-            let config = fixture.config(&format!("Host inactive\n {directive}\n"));
+            let applies = fixture.config(&format!("Host alias\n {directive}\n"));
             assert!(
                 matches!(
-                    resolve(&config, &commands::Connection::default()),
+                    attempt(&applies, "alice"),
                     Err(BackendError::Ssh(
                         SshBackendError::UnsupportedConfigDirective { .. }
                     ))
                 ),
                 "{directive}"
             );
+            let elsewhere = fixture.config(&format!("Host other\n {directive}\n"));
+            assert!(attempt(&elsewhere, "alice").is_ok(), "{directive}");
         }
-        for criterion in [
-            "exec \"touch /never-run-wetty-config\"",
-            "!exec false",
-            "user deploy",
-            "localuser root",
-            "final",
-            "canonical",
-            "command id",
-            "sessiontype shell",
-            "localnetwork 127.0.0.0/8",
-            "tagged prod",
+    }
+
+    #[test]
+    fn settings_without_effect_are_reported_and_do_not_prevent_a_connection() {
+        let fixture = Fixture::new();
+        let config = fixture.config("ForwardAgent yes\nLocalForward 8080 localhost:80\nGSSAPIAuthentication yes\nFutureOption yes\nServerAliveInterval 5\n");
+        let files = Files::load(config.ssh.config.as_deref()).expect("parses");
+        let ignored = files.ignored("alias").join(" ").to_lowercase();
+        for name in [
+            "forwardagent",
+            "localforward",
+            "gssapiauthentication",
+            "futureoption",
         ] {
-            let config = fixture.config(&format!("Match {criterion}\n User deploy\n"));
-            assert!(
-                matches!(
-                    resolve(&config, &commands::Connection::default()),
-                    Err(BackendError::Ssh(
-                        SshBackendError::UnsupportedConfigDirective { .. }
-                    ))
-                ),
-                "{criterion}"
+            assert!(ignored.contains(name), "{name}: {ignored}");
+        }
+        assert!(attempt(&config, "alice").is_ok());
+        let files = Files::load(Some("none")).expect("no files");
+        assert_eq!(files.ignored("alias"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn methods_can_be_turned_off_in_the_files() {
+        let fixture = Fixture::new();
+        let all = [
+            Method::PublicKey,
+            Method::KeyboardInteractive,
+            Method::Password,
+        ];
+        for (settings, expected) in [
+            ("", &all[..]),
+            ("PasswordAuthentication no\n", &all[..2]),
+            ("PubkeyAuthentication no\n", &all[1..]),
+            ("BatchMode yes\n", &all[..1]),
+            (
+                "KbdInteractiveAuthentication no\nPasswordAuthentication no\n",
+                &all[..1],
+            ),
+        ] {
+            let mut config = fixture.config(settings);
+            config.ssh.auth = "none".into();
+            assert_eq!(resolved(&config).methods, expected, "{settings}");
+        }
+        let config = fixture.config("NumberOfPasswordPrompts 1\n");
+        assert_eq!(resolved(&config).password_prompts, 1);
+    }
+
+    #[test]
+    fn proxies_commands_and_variables_come_from_the_files() {
+        let fixture = Fixture::new();
+        let options = resolved(&fixture.config(
+            "Host alias\n HostName real\n ProxyCommand nc -x proxy %h %p %r\n RemoteCommand tmux attach -t %r\n SetEnv ROLE=ops\n",
+        ));
+        assert_eq!(
+            options.proxy,
+            Proxy::Command("nc -x proxy real 22 alice".into())
+        );
+        assert_eq!(options.command.as_deref(), Some("tmux attach -t alice"));
+        assert_eq!(options.environment, [("ROLE".into(), "ops".into())]);
+        for settings in ["ProxyCommand none\n", "ProxyJump none\n", ""] {
+            assert_eq!(
+                resolved(&fixture.config(settings)).proxy,
+                Proxy::Direct,
+                "{settings}"
             );
         }
+        let options = resolved(&fixture.config("ProxyJump one,two\n"));
+        assert_eq!(options.proxy, Proxy::Jump(vec!["one".into(), "two".into()]));
     }
 
     #[test]
@@ -1138,7 +1524,7 @@ mod tests {
                 HostKeyPolicy::AcceptNew,
             ),
             ("StrictHostKeyChecking yes\n", HostKeyPolicy::Strict),
-            ("StrictHostKeyChecking ask\n", HostKeyPolicy::Strict),
+            ("StrictHostKeyChecking ask\n", HostKeyPolicy::AcceptNew),
             ("StrictHostKeyChecking no\n", HostKeyPolicy::Off),
             ("StrictHostKeyChecking off\n", HostKeyPolicy::Off),
             ("UserKnownHostsFile /dev/null\n", HostKeyPolicy::Off),
@@ -1150,38 +1536,35 @@ mod tests {
                 "{settings}"
             );
         }
-        for path in ["none", "/dev/null"] {
-            let config = fixture.config(&format!(
-                "StrictHostKeyChecking yes\nUserKnownHostsFile {path}\n"
-            ));
-            assert!(matches!(
-                resolve(&config, &commands::Connection::default()),
-                Err(BackendError::Ssh(SshBackendError::UnsafeKnownHosts { .. }))
-            ));
-        }
+        // Strict checking against nothing trusts no host.
+        let options =
+            resolved(&fixture.config("StrictHostKeyChecking yes\nUserKnownHostsFile /dev/null\n"));
+        assert_eq!(options.policy, HostKeyPolicy::Strict);
+        assert!(options.known_hosts.is_empty());
     }
 
     #[test]
     fn known_hosts_set_in_wetty_wins_over_the_config_file() {
         let fixture = Fixture::new();
-        let mut config = fixture.config("StrictHostKeyChecking no\n");
-        config.ssh.config_overrides.known_hosts = true;
-        assert_eq!(resolved(&config).policy, HostKeyPolicy::Strict);
-        let mut config = fixture.config("StrictHostKeyChecking yes\n");
-        config.ssh.config_overrides.known_hosts = true;
-        config.ssh.known_hosts = "/dev/null".into();
-        assert_eq!(resolved(&config).policy, HostKeyPolicy::Off);
+        for (setting, checking, policy) in [
+            ("/pins", "no", HostKeyPolicy::Strict),
+            ("/dev/null", "yes", HostKeyPolicy::Off),
+        ] {
+            let mut config = fixture.config(&format!("StrictHostKeyChecking {checking}\n"));
+            config.ssh.known_hosts = Some(setting.into());
+            assert_eq!(resolved(&config).policy, policy);
+        }
     }
 
     #[test]
     fn agent_and_identity_tokens_use_effective_host_port_and_chosen_account() {
         let fixture = Fixture::new();
-        let config = fixture.config("Host alias\n HostName real.example\n Port 2022\n User file-user\n IdentityFile /keys/%h-%n-%p-%r-%%\n IdentityAgent /agent/%r.sock\n IdentitiesOnly yes\n UserKnownHostsFile /pins/%h-%p\n");
-        let options = resolve_for_user(&config, &commands::Connection::default(), Some("chosen"))
-            .expect("selected user");
+        let mut config = fixture.config("Host alias\n HostName real.example\n IdentityFile /keys/%h-%n-%p-%r-%%\n IdentityAgent /agent/%r.sock\n IdentitiesOnly yes\n UserKnownHostsFile /pins/%h-%p\n");
+        config.ssh.port = 2022;
+        let options = attempt(&config, "chosen").expect("selected user");
         assert_eq!(
-            options.identities,
-            [PathBuf::from("/keys/real.example-alias-2022-chosen-%")]
+            paths(&options),
+            [Path::new("/keys/real.example-alias-2022-chosen-%")]
         );
         assert_eq!(
             options.known_hosts,
@@ -1192,37 +1575,22 @@ mod tests {
             Agent::Socket(PathBuf::from("/agent/chosen.sock"))
         );
         assert!(options.identities_only);
-        assert_eq!(
-            resolved(&fixture.config("IdentityAgent none\nIdentityFile none\n")).agent,
-            Agent::Disabled
-        );
-        assert!(
-            resolved(&fixture.config("IdentityFile none\n"))
-                .identities
-                .is_empty()
-        );
+        let options = resolved(&fixture.config("IdentityAgent none\nIdentityFile none\n"));
+        assert_eq!(options.agent, Agent::Disabled);
+        assert!(options.identities.is_empty());
         assert_eq!(
             resolved(&fixture.config("IdentityAgent SSH_AUTH_SOCK\n")).agent,
             Agent::Environment
         );
-        for value in ["/keys/%x", "~other/key"] {
-            assert!(
-                resolve(
-                    &fixture.config(&format!("IdentityFile {value}\n")),
-                    &commands::Connection::default()
-                )
-                .is_err()
-            );
+        let options = resolved(&fixture.config("IdentityFile ${CARGO_MANIFEST_DIR}/key\n"));
+        assert_eq!(
+            paths(&options),
+            [Path::new(env!("CARGO_MANIFEST_DIR")).join("key")]
+        );
+        for value in ["/keys/%x", "~other/key", "${WETTY_UNSET_VARIABLE}/key"] {
+            let config = fixture.config(&format!("IdentityFile {value}\n"));
+            assert!(attempt(&config, "alice").is_err(), "{value}");
         }
-        assert!(matches!(
-            resolve(
-                &fixture.config("IdentityAgent ${AGENT}\n"),
-                &commands::Connection::default()
-            ),
-            Err(BackendError::Ssh(
-                SshBackendError::UnsupportedConfigEnvVar { .. }
-            ))
-        ));
     }
 
     #[test]
@@ -1230,9 +1598,7 @@ mod tests {
         use std::error::Error;
         let fixture = Fixture::new();
         let config = fixture.config("Port invalid\n");
-        let error = resolve(&config, &commands::Connection::default())
-            .err()
-            .expect("parse failure");
+        let error = attempt(&config, "alice").err().expect("parse failure");
         assert!(matches!(
             &error,
             BackendError::Ssh(SshBackendError::ConfigParse { .. })
@@ -1247,7 +1613,7 @@ mod tests {
         );
         let config = fixture.config(&format!("Include {}\n", fixture.0.join("config").display()));
         assert!(
-            matches!(resolve(&config, &commands::Connection::default()), Err(BackendError::Ssh(SshBackendError::ConfigParse { source, .. })) if matches!(*source, ssh2_config::SshParserError::IncludeCycle(_)))
+            matches!(attempt(&config, "alice"), Err(BackendError::Ssh(SshBackendError::ConfigParse { source, .. })) if matches!(*source, ssh2_config::SshParserError::IncludeCycle(_)))
         );
     }
 
@@ -1265,13 +1631,13 @@ mod tests {
         );
         let config = fixture.config(&format!("Include {}\n", fifo.display()));
         assert!(matches!(
-            resolve(&config, &commands::Connection::default()),
+            attempt(&config, "alice"),
             Err(BackendError::Ssh(SshBackendError::NotRegularFile { .. }))
         ));
         let mut config = base();
         config.ssh.config = Some(fifo.to_string_lossy().into_owned());
         assert!(matches!(
-            resolve(&config, &commands::Connection::default()),
+            attempt(&config, "alice"),
             Err(BackendError::Ssh(SshBackendError::NotRegularFile { .. }))
         ));
     }

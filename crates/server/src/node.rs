@@ -261,32 +261,18 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
 }
 
 fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
-    let config_overrides = crate::config::SshConfigOverrides {
-        port: ssh.port.is_some(),
-        auth: ssh.auth.is_some(),
-        known_hosts: ssh.known_hosts.is_some(),
-    };
-    let config = ssh.config.filter(|config| !config.is_empty());
-    let default_auth = if config.is_some() {
-        "publickey,password"
-    } else {
-        "password"
-    };
-    let raw_port = ssh.port.unwrap_or(22);
+    let port = ssh.port.unwrap_or(22);
     Ok(SshConfig {
         user: Some(ssh.user).filter(|user| !user.is_empty()),
         host: ssh.host,
-        auth: ssh.auth.unwrap_or_else(|| default_auth.to_owned()),
-        port: u16::try_from(raw_port).map_err(|_| ConfigError::InvalidPort(f64::from(raw_port)))?,
-        known_hosts: ssh
-            .known_hosts
-            .unwrap_or_else(|| "~/.ssh/known_hosts".into()),
+        auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
+        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)))?,
+        known_hosts: ssh.known_hosts,
         allow_remote_hosts: ssh.allow_remote_hosts,
         allow_remote_command: ssh.allow_remote_command,
         pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
         key: ssh.key.filter(|key| !key.is_empty()),
-        config,
-        config_overrides,
+        config: ssh.config.filter(|config| !config.is_empty()),
     })
 }
 

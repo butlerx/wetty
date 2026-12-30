@@ -11,8 +11,8 @@ import { findUpSync } from 'find-up';
 export interface NativeSshOptions {
   user: string;
   host: string;
-  auth?: string;
-  port?: number;
+  auth: string;
+  port: number;
   knownHosts?: string;
   allowRemoteHosts: boolean;
   allowRemoteCommand: boolean;

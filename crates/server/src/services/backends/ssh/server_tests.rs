@@ -15,7 +15,7 @@ use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use tokio::net::TcpListener;
 
 use super::*;
-use crate::config::{CommandConfig, Secret, SshConfig, SshConfigOverrides};
+use crate::config::{CommandConfig, Secret, SshConfig};
 use crate::models::SessionEnd;
 
 const PASSWORD: &str = "correct horse";
@@ -29,6 +29,8 @@ struct Rules {
     second_factor: bool,
     key: Option<PublicKey>,
     banner: Option<String>,
+    /// Accept certificates signed by this key.
+    authority: Option<PublicKey>,
 }
 
 #[derive(Clone)]
@@ -82,15 +84,22 @@ impl server::Handler for Account {
             .key
             .as_ref()
             .is_some_and(|key| key.key_data() == offer.public_key.key_data());
+        // A certificate's own key is offered here before the certificate.
+        let wanted = wanted || self.rules.authority.is_some();
         Ok(if wanted { Auth::Accept } else { self.reject() })
     }
 
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        _key: server::VerifiedPublicKey<'_>,
+        key: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(Auth::Accept)
+        let wanted = self
+            .rules
+            .key
+            .as_ref()
+            .is_some_and(|wanted| wanted.key_data() == key.public_key.key_data());
+        Ok(if wanted { Auth::Accept } else { self.reject() })
     }
 
     async fn auth_keyboard_interactive<'a>(
@@ -153,6 +162,64 @@ impl server::Handler for Account {
         session.channel_success(channel)?;
         session.data(channel, "welcome")
     }
+
+    async fn env_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        value: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, format!("{name}={value};"))
+    }
+
+    /// `exit` ends as a shell does; anything else is repeated back.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        if command == b"exit" {
+            session.exit_status_request(channel, 0)?;
+            session.close(channel)
+        } else {
+            session.data(channel, command.to_vec())
+        }
+    }
+
+    async fn auth_openssh_certificate(
+        &mut self,
+        _user: &str,
+        certificate: &keys::Certificate,
+    ) -> Result<Auth, Self::Error> {
+        let trusted = self
+            .rules
+            .authority
+            .as_ref()
+            .is_some_and(|key| key.key_data() == certificate.signature_key());
+        Ok(if trusted { Auth::Accept } else { self.reject() })
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let port = u16::try_from(port).expect("a port");
+        let mut target = tokio::net::TcpStream::connect((host, port)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut target).await;
+        });
+        Ok(())
+    }
 }
 
 fn key(seed: u8) -> PrivateKey {
@@ -211,7 +278,15 @@ impl Fixture {
         std::fs::create_dir(&folder).expect("folder");
         // Never reach for the agent of whoever runs the tests.
         let ssh_config = folder.join("config");
-        std::fs::write(&ssh_config, "IdentityAgent none\n").expect("config");
+        let known_hosts = folder.join("ssh/known_hosts");
+        std::fs::write(
+            &ssh_config,
+            format!(
+                "IdentityAgent none\nIdentityFile none\nGlobalKnownHostsFile none\nUserKnownHostsFile {}\n",
+                known_hosts.display()
+            ),
+        )
+        .expect("config");
         let connections = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("listener");
         let port = listener.local_addr().expect("address").port();
@@ -222,20 +297,12 @@ impl Fixture {
                 host: "127.0.0.1".into(),
                 auth: auth.into(),
                 port,
-                known_hosts: folder
-                    .join("ssh/known_hosts")
-                    .to_string_lossy()
-                    .into_owned(),
+                known_hosts: None,
                 allow_remote_hosts: false,
                 allow_remote_command: false,
                 pass: None,
                 key: None,
                 config: Some(ssh_config.to_string_lossy().into_owned()),
-                config_overrides: SshConfigOverrides {
-                    port: true,
-                    auth: true,
-                    known_hosts: false,
-                },
             },
             command: "login".into(),
             force_ssh: true,
@@ -246,6 +313,13 @@ impl Fixture {
             connections,
             task,
         }
+    }
+
+    /// Puts settings before those already in the OpenSSH configuration.
+    fn configure(&mut self, settings: &str) {
+        let path = self.folder.join("config");
+        let rest = std::fs::read_to_string(&path).expect("config");
+        std::fs::write(&path, format!("{settings}{rest}")).expect("config");
     }
 
     async fn password(rules: Rules) -> Self {
@@ -330,7 +404,12 @@ impl Prompter for Script {
     }
 }
 
-const ADDED: &str = "Warning: Permanently added '127.0.0.1' to the list of known hosts.\r\n";
+fn added(server: &Fixture) -> String {
+    format!(
+        "Warning: Permanently added '[127.0.0.1]:{}' (ED25519) to the list of known hosts.\r\n",
+        server.config.ssh.port
+    )
+}
 
 #[tokio::test]
 async fn a_wrong_password_is_asked_for_again_on_the_same_connection() {
@@ -340,9 +419,10 @@ async fn a_wrong_password_is_asked_for_again_on_the_same_connection() {
     assert_eq!(
         screen,
         format!(
-            "{ADDED}alice@127.0.0.1's password: <hidden>\r\n\
+            "{}alice@127.0.0.1's password: <hidden>\r\n\
              Permission denied, please try again.\r\n\
-             alice@127.0.0.1's password: <hidden>\r\n"
+             alice@127.0.0.1's password: <hidden>\r\n",
+            added(&server)
         )
     );
     assert_eq!(server.connections.load(Ordering::Relaxed), 1);
@@ -376,7 +456,7 @@ async fn a_configured_password_never_prompts_and_is_sent_once() {
     server.config.ssh.pass = Some(Secret::new(PASSWORD.into()));
     let (result, screen) = server.login(&[]).await;
     assert!(result.is_ok());
-    assert_eq!(screen, ADDED);
+    assert_eq!(screen, added(&server));
     server.config.ssh.pass = Some(Secret::new("wrong".into()));
     let (result, screen) = server.login(&[]).await;
     assert!(matches!(
@@ -446,7 +526,7 @@ async fn a_method_the_server_does_not_offer_is_not_asked_about() {
         result.err().expect("refused").to_string(),
         "alice@127.0.0.1: Permission denied (keyboard-interactive)."
     );
-    assert_eq!(screen, ADDED);
+    assert_eq!(screen, added(&server));
 }
 
 #[tokio::test]
@@ -467,7 +547,7 @@ async fn a_key_passphrase_is_asked_for_until_it_is_right() {
         "Enter passphrase for key '{}': <hidden>\r\n",
         path.display()
     );
-    assert_eq!(screen, format!("{ADDED}{prompt}{prompt}"));
+    assert_eq!(screen, format!("{}{prompt}{prompt}", added(&server)));
 }
 
 #[tokio::test]
@@ -515,7 +595,10 @@ async fn the_server_banner_is_shown_before_the_first_prompt() {
     assert!(result.is_ok());
     assert_eq!(
         screen,
-        format!("{ADDED}Authorised use only[2J\r\nalice@127.0.0.1's password: <hidden>\r\n")
+        format!(
+            "{}Authorised use only[2J\r\nalice@127.0.0.1's password: <hidden>\r\n",
+            added(&server)
+        )
     );
 }
 
@@ -524,7 +607,7 @@ async fn a_first_host_key_is_remembered_and_a_changed_one_refused_before_any_pro
     let server = Fixture::password(Rules::default()).await;
     let (result, screen) = server.login(&[PASSWORD]).await;
     assert!(result.is_ok());
-    assert!(screen.starts_with(ADDED));
+    assert!(screen.starts_with(&added(&server)));
     let recorded = server.known_hosts();
     assert!(
         recorded.starts_with(&format!(
@@ -556,7 +639,13 @@ async fn a_first_host_key_is_remembered_and_a_changed_one_refused_before_any_pro
 #[tokio::test]
 async fn a_named_known_hosts_file_refuses_other_hosts_and_dev_null_accepts_all() {
     let mut server = Fixture::password(Rules::default()).await;
-    server.config.ssh.config_overrides.known_hosts = true;
+    server.config.ssh.known_hosts = Some(
+        server
+            .folder
+            .join("ssh/known_hosts")
+            .to_string_lossy()
+            .into_owned(),
+    );
     std::fs::create_dir(server.folder.join("ssh")).expect("folder");
     std::fs::write(server.folder.join("ssh/known_hosts"), "").expect("empty file");
     let (result, screen) = server.login(&[PASSWORD]).await;
@@ -565,7 +654,7 @@ async fn a_named_known_hosts_file_refuses_other_hosts_and_dev_null_accepts_all()
         Err(BackendError::Ssh(SshBackendError::HostKeyUnknown { .. }))
     ));
     assert_eq!(screen, "");
-    server.config.ssh.known_hosts = "/dev/null".into();
+    server.config.ssh.known_hosts = Some("/dev/null".into());
     let (result, screen) = server.login(&[PASSWORD]).await;
     assert!(result.is_ok());
     assert_eq!(screen, "alice@127.0.0.1's password: <hidden>\r\n");
@@ -577,11 +666,124 @@ async fn a_host_key_that_cannot_be_saved_still_connects_with_a_warning() {
     // A file where the folder should be.
     std::fs::write(server.folder.join("blocked"), "").expect("file");
     let path = server.folder.join("blocked/known_hosts");
-    server.config.ssh.known_hosts = path.to_string_lossy().into_owned();
+    server.configure(&format!("UserKnownHostsFile {}\n", path.display()));
     let (result, screen) = server.login(&[PASSWORD]).await;
     assert!(result.is_ok(), "{:?}", result.err());
     assert!(
-        screen.starts_with("Warning: Couldn't save the host key of '127.0.0.1'"),
+        screen.starts_with("Warning: Couldn't save the host key of '[127.0.0.1]:"),
+        "{screen}"
+    );
+}
+
+/// Everything the terminal shows, until `end`.
+async fn shown(terminal: &mut Spawned, end: &str) -> String {
+    let mut text = String::new();
+    while !text.ends_with(end) {
+        let output = timeout(Duration::from_secs(10), terminal.output.recv()).await;
+        match output.expect("output in time") {
+            Some(output) => text.push_str(&output),
+            None => break,
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn variables_and_the_remote_command_come_from_the_ssh_configuration() {
+    let mut server = Fixture::password(Rules::default()).await;
+    server.configure("SetEnv ROLE=ops\nRemoteCommand tmux attach\n");
+    let (result, _) = server.login(&[PASSWORD]).await;
+    let mut terminal = result.expect("signs in");
+    assert_eq!(shown(&mut terminal, "attach").await, "ROLE=ops;tmux attach");
+}
+
+#[tokio::test]
+async fn the_session_ends_with_the_message_ssh_prints() {
+    let mut server = Fixture::password(Rules::default()).await;
+    server.config.command = "exit".into();
+    let (result, _) = server.login(&[PASSWORD]).await;
+    let mut terminal = result.expect("signs in");
+    let text = shown(&mut terminal, "closed.\r\n").await;
+    assert_eq!(text, "Connection to 127.0.0.1 closed.\r\n");
+    assert_eq!(terminal.exit.await.ok(), Some(0));
+}
+
+#[tokio::test]
+async fn a_jump_host_is_signed_in_to_first() {
+    let mut target = Fixture::password(Rules::default()).await;
+    let jump = Fixture::password(Rules::default()).await;
+    target.configure(&format!(
+        "Match originalhost 127.0.0.1\n ProxyJump alice@localhost:{}\nMatch all\n",
+        jump.config.ssh.port
+    ));
+    let (result, screen) = target.login(&[PASSWORD, PASSWORD]).await;
+    let mut terminal = result.expect("signs in to both");
+    let first = screen.find("alice@localhost's password: ");
+    let second = screen.find("alice@127.0.0.1's password: ");
+    assert!(first.is_some() && first < second, "{screen}");
+    assert_eq!(shown(&mut terminal, "welcome").await, "welcome");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_proxy_command_carries_the_connection_and_its_errors_are_shown() {
+    let mut server = Fixture::password(Rules::default()).await;
+    server.configure("ProxyCommand sh -c 'echo no route to %h >&2; sleep 1'\n");
+    let (result, screen) = server.login(&[PASSWORD]).await;
+    assert!(result.is_err());
+    assert_eq!(screen, "no route to 127.0.0.1\r\n");
+    assert_eq!(server.connections.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_user_certificate_beside_the_key_signs_in() {
+    let authority = key(50);
+    let mut server = Fixture::new(
+        "publickey",
+        Rules {
+            methods: vec![MethodKind::PublicKey],
+            authority: Some(authority.public_key().clone()),
+            ..Rules::default()
+        },
+    )
+    .await;
+    let path = server.encrypted_key(2, "open sesame");
+    let mut builder = keys::ssh_key::certificate::Builder::new(
+        [7; 16],
+        key(2).public_key().key_data().clone(),
+        1_000_000_000,
+        4_000_000_000,
+    )
+    .expect("builder");
+    builder.valid_principal("alice").expect("principal");
+    let certificate = builder.sign(&authority).expect("signed");
+    std::fs::write(
+        format!("{}-cert.pub", path.display()),
+        certificate.to_openssh().expect("encodes"),
+    )
+    .expect("certificate file");
+    let (result, screen) = server.login(&["open sesame"]).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(screen.matches("passphrase").count(), 1);
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_used_is_reported_and_the_password_asked_for() {
+    let mut server = Fixture::new(
+        "publickey,password",
+        Rules {
+            methods: vec![MethodKind::PublicKey, MethodKind::Password],
+            ..Rules::default()
+        },
+    )
+    .await;
+    server.config.ssh.key = Some("/nonexistent/id".into());
+    let (result, screen) = server.login(&[PASSWORD]).await;
+    assert!(result.is_ok());
+    assert!(
+        screen.contains(
+            "Warning: Identity file /nonexistent/id not accessible: No such file or directory.\r\n"
+        ),
         "{screen}"
     );
 }

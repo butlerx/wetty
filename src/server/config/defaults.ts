@@ -4,10 +4,10 @@ import type { Authentication, SSH, Server } from './types.js';
 export const sshDefault: SSH = {
   user: process.env.SSHUSER ?? '',
   host: process.env.SSHHOST ?? 'localhost',
-  auth: process.env.SSHAUTH,
+  auth: process.env.SSHAUTH ?? 'password',
   pass: process.env.SSHPASS ?? undefined,
   key: process.env.SSHKEY ?? undefined,
-  port: process.env.SSHPORT === undefined ? undefined : parseInt(process.env.SSHPORT, 10),
+  port: parseInt(process.env.SSHPORT ?? '22', 10),
   knownHosts: process.env.KNOWNHOSTS,
   allowRemoteHosts: false,
   allowRemoteCommand: false,

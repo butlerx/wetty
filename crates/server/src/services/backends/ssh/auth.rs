@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
-use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, agent::client::AgentClient};
+use russh::keys::ssh_key::public::KeyData;
+use russh::keys::{self, Certificate, HashAlg, PrivateKeyWithHashAlg, agent::client::AgentClient};
 use russh::{MethodKind, MethodSet};
 use tokio::time::timeout;
 
@@ -19,8 +20,8 @@ use crate::services::backends::Prompter;
 /// on a phone, and matches how long `sshd` allows by default. Time the visitor
 /// spends typing isn't counted.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
-/// OpenSSH's `NumberOfPasswordPrompts`.
-const MAX_PROMPTS: usize = 3;
+/// How many passphrases may be tried for one key.
+const MAX_PASSPHRASES: usize = 3;
 /// Bounds a server that keeps asking for one more thing.
 const MAX_STEPS: usize = 64;
 
@@ -61,25 +62,27 @@ pub(super) fn methods(auth: &str) -> Result<Vec<Method>, BackendError> {
     }
     let mut methods = Vec::new();
     for name in auth.split(',').map(str::trim) {
-        let method = Method::parse(name).ok_or_else(|| {
-            SshBackendError::UnsupportedAuthenticationMethod {
-                method: name.to_owned(),
-            }
-        })?;
-        if methods.contains(&method) {
-            return Err(SshBackendError::DuplicateAuthenticationMethod {
-                method: name.to_owned(),
-            }
-            .into());
+        match Method::parse(name) {
+            Some(method) if !methods.contains(&method) => methods.push(method),
+            Some(_) => {}
+            None => tracing::warn!(
+                method = name,
+                "ignoring an unsupported SSH authentication method"
+            ),
         }
-        methods.push(method);
+    }
+    if methods.is_empty() {
+        return Err(SshBackendError::UnsupportedAuthenticationMethod {
+            method: auth.to_owned(),
+        }
+        .into());
     }
     Ok(methods)
 }
 
 /// The password `WeTTY` was given (`ssh.pass`). It is sent once: a server that
-/// refuses it would refuse it again.
-enum ServerPassword {
+/// refuses it would refuse it again. The servers of one route share it.
+pub(super) enum ServerPassword {
     Absent,
     Unused(String),
     Sent,
@@ -87,6 +90,10 @@ enum ServerPassword {
 }
 
 impl ServerPassword {
+    pub(super) fn new(password: Option<&str>) -> Self {
+        password.map_or(Self::Absent, |password| Self::Unused(password.to_owned()))
+    }
+
     fn take(&mut self) -> Option<String> {
         match std::mem::replace(self, Self::Sent) {
             Self::Unused(password) => Some(password),
@@ -105,7 +112,7 @@ pub(super) struct SignIn<'a, P> {
     notices: &'a Notices,
     resolved: &'a config::Resolved,
     user: &'a str,
-    password: ServerPassword,
+    password: &'a mut ServerPassword,
     password_attempts: usize,
     interactive_attempts: usize,
 }
@@ -116,18 +123,15 @@ impl<'a, P: Prompter> SignIn<'a, P> {
         prompter: &'a mut P,
         notices: &'a Notices,
         resolved: &'a config::Resolved,
-        user: &'a str,
-        password: Option<&str>,
+        password: &'a mut ServerPassword,
     ) -> Self {
         Self {
             ssh,
             prompter,
             notices,
             resolved,
-            user,
-            password: password.map_or(ServerPassword::Absent, |password| {
-                ServerPassword::Unused(password.to_owned())
-            }),
+            user: &resolved.user,
+            password,
             password_attempts: 0,
             interactive_attempts: 0,
         }
@@ -137,7 +141,7 @@ impl<'a, P: Prompter> SignIn<'a, P> {
     /// [`SshBackendError::PermissionDenied`] once nothing allowed is left to
     /// try, or why the exchange ended early.
     pub(super) async fn run(mut self) -> Result<(), BackendError> {
-        let preferred = methods(&self.resolved.auth)?;
+        let preferred = &self.resolved.methods;
         // Asks which methods the server accepts, as OpenSSH does.
         let first = self.ssh.authenticate_none(self.user);
         let mut result = answer(self.prompter, self.notices, first).await?;
@@ -212,7 +216,7 @@ impl<'a, P: Prompter> SignIn<'a, P> {
         let password = match configured {
             Some(password) => password,
             None if matches!(self.password, ServerPassword::Refused)
-                || self.password_attempts >= MAX_PROMPTS =>
+                || self.password_attempts >= self.resolved.password_prompts =>
             {
                 return Ok(None);
             }
@@ -229,14 +233,14 @@ impl<'a, P: Prompter> SignIn<'a, P> {
         let request = self.ssh.authenticate_password(self.user, password);
         let result = answer(self.prompter, self.notices, request).await?;
         if from_server && refused(&result) {
-            self.password = ServerPassword::Refused;
+            *self.password = ServerPassword::Refused;
         }
         Ok(Some(result))
     }
 
     async fn keyboard_interactive(&mut self) -> Result<Option<AuthResult>, BackendError> {
         if matches!(self.password, ServerPassword::Refused)
-            || self.interactive_attempts >= MAX_PROMPTS
+            || self.interactive_attempts >= self.resolved.password_prompts
         {
             return Ok(None);
         }
@@ -255,14 +259,14 @@ impl<'a, P: Prompter> SignIn<'a, P> {
                     partial_success,
                 } => {
                     if !asked {
-                        self.interactive_attempts = MAX_PROMPTS;
+                        self.interactive_attempts = self.resolved.password_prompts;
                     }
                     let result = AuthResult::Failure {
                         remaining_methods,
                         partial_success,
                     };
                     if sent_password && refused(&result) {
-                        self.password = ServerPassword::Refused;
+                        *self.password = ServerPassword::Refused;
                     }
                     return Ok(Some(result));
                 }
@@ -303,71 +307,114 @@ impl<'a, P: Prompter> SignIn<'a, P> {
         Err(SshBackendError::ConnectionClosed.into())
     }
 
-    /// Offers each identity in turn. `None` when there was none to offer.
+    /// Offers keys in OpenSSH's order: the agent's, those named in the
+    /// settings first, then the rest of the key files. `None` when there was
+    /// none to offer.
     async fn public_key(&mut self) -> Result<Option<AuthResult>, BackendError> {
         let request = self.ssh.best_supported_rsa_hash();
         let hash = answer(self.prompter, self.notices, request)
             .await?
             .unwrap_or(Some(HashAlg::Sha512));
-        let mut last = None;
-        for (index, path) in self.resolved.identities.iter().enumerate() {
-            let required = index == 0 && self.resolved.explicit_key;
-            let file = path.clone();
-            let identity = tokio::task::spawn_blocking(move || load_identity(&file, required))
-                .await
-                .map_err(SshBackendError::Join)??;
-            if let Some(private) = identity.private {
-                last = Some(self.offer(private, hash).await?);
-                if last.as_ref().is_some_and(finishes_public_key) {
-                    return Ok(last);
+        let resolved = self.resolved.clone();
+        let (identities, certificates) = tokio::task::spawn_blocking(move || {
+            (load_identities(&resolved), load_certificates(&resolved))
+        })
+        .await
+        .map_err(SshBackendError::Join)?;
+        let identities: Vec<_> = identities
+            .into_iter()
+            .filter_map(|identity| match identity {
+                Ok(identity) => Some(identity),
+                Err(notice) => {
+                    self.notices.add(&notice);
+                    None
                 }
-                continue;
-            }
-            if let Some(public) = &identity.public {
-                let agent = self.agent(hash, Some(public)).await?;
-                let offered = agent.is_some();
-                last = agent.or(last);
-                if last.as_ref().is_some_and(finishes_public_key) {
-                    return Ok(last);
-                }
-                if offered {
-                    continue;
-                }
-            }
-            let Some(encrypted) = identity.encrypted else {
-                continue;
-            };
-            // Only ask for a passphrase when the server would take the key.
-            if let Some(public) = identity.public {
-                let hash = public.algorithm().is_rsa().then_some(hash).flatten();
-                let request = probe(self.ssh, self.user, public, hash);
-                if let Some(refusal) = answer(self.prompter, self.notices, request).await? {
-                    last = Some(refusal);
-                    if last.as_ref().is_some_and(finishes_public_key) {
-                        return Ok(last);
-                    }
-                    continue;
-                }
-            }
-            if let Some(private) = self.unlock(path, encrypted).await? {
-                last = Some(self.offer(private, hash).await?);
-                if last.as_ref().is_some_and(finishes_public_key) {
-                    return Ok(last);
-                }
-            }
+            })
+            .collect();
+        self.notices.show(self.prompter)?;
+
+        let selected: Vec<_> = identities
+            .iter()
+            .filter_map(|identity| identity.public.clone())
+            .collect();
+        let offer = AgentOffer {
+            agent: &self.resolved.agent,
+            selected: &selected,
+            only_selected: self.resolved.identities_only,
+            certificates: &certificates,
+            hash,
+        };
+        let request = authenticate_agent(self.ssh, self.user, &offer);
+        let AgentResult { mut last, offered } =
+            answer(self.prompter, self.notices, request).await?;
+        if last.as_ref().is_some_and(finishes_public_key) {
+            return Ok(last);
         }
-        if !self.resolved.identities_only {
-            last = self.agent(hash, None).await?.or(last);
+
+        for identity in identities {
+            if identity
+                .public
+                .as_ref()
+                .is_some_and(|key| offered.contains(key.key_data()))
+            {
+                continue;
+            }
+            let private = match (identity.private, identity.encrypted) {
+                (Some(private), _) => private,
+                (None, Some(encrypted)) => {
+                    // Only ask for a passphrase when the server would take the key.
+                    if let Some(public) = identity.public
+                        && !certificates
+                            .iter()
+                            .any(|it| it.public_key() == public.key_data())
+                    {
+                        let hash = public.algorithm().is_rsa().then_some(hash).flatten();
+                        let request = probe(self.ssh, self.user, public, hash);
+                        if let Some(refusal) = answer(self.prompter, self.notices, request).await? {
+                            last = Some(refusal);
+                            if last.as_ref().is_some_and(finishes_public_key) {
+                                return Ok(last);
+                            }
+                            continue;
+                        }
+                    }
+                    match self.unlock(&identity.path, encrypted).await? {
+                        Some(private) => private,
+                        None => continue,
+                    }
+                }
+                (None, None) => continue,
+            };
+            last = Some(self.offer(private, &certificates, hash).await?);
+            if last.as_ref().is_some_and(finishes_public_key) {
+                return Ok(last);
+            }
         }
         Ok(last)
     }
 
+    /// Offers a key: with each certificate for it, then on its own.
     async fn offer(
         &mut self,
         key: keys::PrivateKey,
+        certificates: &[Certificate],
         hash: Option<HashAlg>,
     ) -> Result<AuthResult, BackendError> {
-        let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+        let key = Arc::new(key);
+        for certificate in certificates {
+            if certificate.public_key() != key.public_key().key_data() {
+                continue;
+            }
+            let signer = PrivateKeyWithHashAlg::new(Arc::clone(&key), hash);
+            let request =
+                self.ssh
+                    .authenticate_openssh_cert(self.user, signer, certificate.clone());
+            let result = answer(self.prompter, self.notices, request).await?;
+            if finishes_public_key(&result) {
+                return Ok(result);
+            }
+        }
+        let key = PrivateKeyWithHashAlg::new(key, hash);
         let request = self.ssh.authenticate_publickey(self.user, key);
         answer(self.prompter, self.notices, request).await
     }
@@ -381,7 +428,7 @@ impl<'a, P: Prompter> SignIn<'a, P> {
     ) -> Result<Option<keys::PrivateKey>, BackendError> {
         let encrypted = Arc::new(encrypted);
         let prompt = format!("Enter passphrase for key '{}': ", path.display());
-        for _ in 0..MAX_PROMPTS {
+        for _ in 0..MAX_PASSPHRASES {
             let passphrase = self.ask(&prompt, false).await?;
             if passphrase.is_empty() {
                 return Ok(None);
@@ -400,17 +447,6 @@ impl<'a, P: Prompter> SignIn<'a, P> {
         }
         Ok(None)
     }
-
-    /// Offers the agent's keys, or only `selected`. `None` when it had none.
-    async fn agent(
-        &mut self,
-        hash: Option<HashAlg>,
-        selected: Option<&keys::PublicKey>,
-    ) -> Result<Option<AuthResult>, BackendError> {
-        let configured = &self.resolved.agent;
-        let request = authenticate_agent(self.ssh, self.user, hash, configured, selected);
-        answer(self.prompter, self.notices, request).await
-    }
 }
 
 /// Waits for the server while still noticing that the visitor has left, then
@@ -427,12 +463,7 @@ async fn answer<P: Prompter, T: Send, E: Into<BackendError> + Send>(
             stage: SshTimeoutStage::Auth,
             source,
         })?
-        .map_err(|error| match error.into() {
-            BackendError::Ssh(SshBackendError::Russh(
-                russh::Error::RecvError | russh::Error::SendError | russh::Error::Disconnect,
-            )) => SshBackendError::ConnectionClosed.into(),
-            error => error,
-        });
+        .map_err(|error| super::closed(error.into()));
     notices.show(prompter)?;
     result
 }
@@ -486,18 +517,61 @@ async fn probe(
 }
 
 struct LoadedIdentity {
+    path: PathBuf,
     private: Option<keys::PrivateKey>,
     public: Option<keys::PublicKey>,
     /// The key file's contents, when it needs a passphrase.
     encrypted: Option<String>,
 }
 
-fn load_identity(path: &Path, required: bool) -> Result<LoadedIdentity, SshBackendError> {
+/// Every key file that can be used, or what to tell the visitor about one that
+/// can't, in the words of `ssh`. A usual key that isn't there says nothing.
+fn load_identities(resolved: &config::Resolved) -> Vec<Result<LoadedIdentity, String>> {
+    resolved
+        .identities
+        .iter()
+        .filter_map(|identity| {
+            let path = identity.path.display();
+            match load_identity(&identity.path) {
+                Ok(loaded) => Some(Ok(loaded)),
+                Err(error) => {
+                    tracing::debug!(%path, %error, "couldn't load an SSH key");
+                    match (&error, identity.source) {
+                        (_, config::Source::Usual) => None,
+                        (
+                            SshBackendError::FileInspect { source, .. }
+                            | SshBackendError::FileRead { source, .. },
+                            named,
+                        ) => {
+                            let reason = super::reason(source);
+                            Some(Err(match named {
+                                config::Source::Operator => {
+                                    format!(
+                                        "Warning: Identity file {path} not accessible: {reason}."
+                                    )
+                                }
+                                _ => format!("no such identity: {path}: {reason}"),
+                            }))
+                        }
+                        (SshBackendError::PrivateKeyLoad { .. }, _) => {
+                            Some(Err(format!("Load key \"{path}\": invalid format")))
+                        }
+                        (error, _) => Some(Err(format!("Load key \"{path}\": {error}"))),
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+fn load_identity(path: &Path) -> Result<LoadedIdentity, SshBackendError> {
     let mut identity = LoadedIdentity {
+        path: path.to_owned(),
         private: None,
         public: None,
         encrypted: None,
     };
+    let mut missing = None;
     match config::read_file(path, "private key") {
         Ok(contents) => match keys::decode_secret_key(&contents, None) {
             Ok(private) => {
@@ -514,138 +588,181 @@ fn load_identity(path: &Path, required: bool) -> Result<LoadedIdentity, SshBacke
             Err(source) => {
                 // OpenSSH also permits public-only IdentityFile entries for
                 // selecting an agent identity with IdentitiesOnly.
-                match keys::PublicKey::from_openssh(&contents) {
-                    Ok(public) => identity.public = Some(public),
-                    Err(_) => {
-                        return Err(SshBackendError::PrivateKeyLoad {
-                            path: path.to_owned(),
-                            source,
-                        });
+                let public = keys::PublicKey::from_openssh(&contents).map_err(|_| {
+                    SshBackendError::PrivateKeyLoad {
+                        path: path.to_owned(),
+                        source,
                     }
-                }
+                })?;
+                identity.public = Some(public);
             }
         },
-        Err(SshBackendError::FileInspect { source, .. })
-            if !required && source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        // The agent may hold it, and its public half says which it is.
+        Err(error) => missing = Some(error),
     }
     if identity.public.is_none() {
-        let mut public_path = path.as_os_str().to_owned();
-        public_path.push(".pub");
-        let public_path = PathBuf::from(public_path);
-        match config::read_file(&public_path, "public key") {
-            Ok(contents) => {
-                identity.public =
-                    Some(keys::PublicKey::from_openssh(&contents).map_err(|source| {
-                        SshBackendError::PublicKeyLoad {
-                            path: public_path,
-                            source: Box::new(source),
-                        }
-                    })?);
-            }
-            Err(SshBackendError::FileInspect { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        identity.public = read_beside(path, ".pub")
+            .and_then(|contents| keys::PublicKey::from_openssh(&contents).ok());
     }
-    Ok(identity)
+    match missing {
+        Some(error) if identity.public.is_none() => Err(error),
+        _ => Ok(identity),
+    }
 }
 
-fn agent_identity_matches(key: &keys::PublicKey, selected: Option<&keys::PublicKey>) -> bool {
-    selected.is_none_or(|selected| {
-        selected.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256)
-    })
+/// The certificates the settings name, and those beside each key file.
+fn load_certificates(resolved: &config::Resolved) -> Vec<Certificate> {
+    let named = resolved.certificates.iter().filter_map(|path| {
+        config::read_file(path, "certificate")
+            .inspect_err(|error| tracing::warn!(%error, "couldn't read an SSH certificate"))
+            .ok()
+    });
+    let beside = resolved
+        .identities
+        .iter()
+        .filter_map(|identity| read_beside(&identity.path, "-cert.pub"));
+    named
+        .chain(beside)
+        .filter_map(|contents| {
+            Certificate::from_openssh(contents.trim())
+                .inspect_err(|error| tracing::warn!(%error, "couldn't load an SSH certificate"))
+                .ok()
+        })
+        .collect()
 }
 
+/// The contents of the file named like `path` with `suffix` added, if any.
+fn read_beside(path: &Path, suffix: &str) -> Option<String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    config::read_file(Path::new(&name), "public key").ok()
+}
+
+/// Which of an agent's keys to offer.
+struct AgentOffer<'a> {
+    agent: &'a config::Agent,
+    /// The keys the settings name, offered first.
+    selected: &'a [keys::PublicKey],
+    only_selected: bool,
+    certificates: &'a [Certificate],
+    hash: Option<HashAlg>,
+}
+
+#[derive(Default)]
+struct AgentResult {
+    /// The server's last answer, if anything was offered.
+    last: Option<AuthResult>,
+    offered: Vec<KeyData>,
+}
+
+/// Offers an agent's keys. As with `ssh`, an agent that doesn't work is no
+/// reason not to try the other ways to sign in.
 #[cfg(unix)]
 async fn authenticate_agent(
     ssh: &mut Handle<ServerHandler>,
     user: &str,
-    hash: Option<HashAlg>,
-    configured: &config::Agent,
-    selected: Option<&keys::PublicKey>,
-) -> Result<Option<AuthResult>, BackendError> {
+    offer: &AgentOffer<'_>,
+) -> Result<AgentResult, BackendError> {
     use keys::agent::AgentIdentity;
 
-    let connection = match configured {
-        config::Agent::Disabled => return Ok(None),
+    let mut result = AgentResult::default();
+    let connection = match offer.agent {
+        config::Agent::Disabled => return Ok(result),
         config::Agent::Environment if std::env::var_os("SSH_AUTH_SOCK").is_none() => {
-            return Ok(None);
+            return Ok(result);
         }
         config::Agent::Environment => AgentClient::connect_env().await,
         config::Agent::Socket(path) => AgentClient::connect_uds(path).await,
     };
     let mut agent = match connection {
         Ok(agent) => agent,
-        Err(source) if matches!(configured, config::Agent::Socket(_)) => {
-            return Err(SshBackendError::AgentOperation {
-                operation: "connect",
-                source: Box::new(source),
-            }
-            .into());
-        }
         Err(error) => {
-            tracing::debug!(%error, "SSH agent unavailable; continuing allowed authentication methods");
-            return Ok(None);
+            tracing::warn!(%error, "couldn't connect to the SSH agent");
+            return Ok(result);
         }
     };
     let identities = match agent.request_identities().await {
         Ok(identities) => identities,
-        Err(source) if matches!(configured, config::Agent::Socket(_)) => {
-            return Err(SshBackendError::AgentOperation {
-                operation: "request identities",
-                source: Box::new(source),
-            }
-            .into());
-        }
         Err(error) => {
-            tracing::debug!(%error, "SSH agent identities unavailable");
-            return Ok(None);
+            tracing::warn!(%error, "couldn't list the SSH agent's keys");
+            return Ok(result);
         }
     };
-    let mut last = None;
-    for identity in identities {
-        // Do not strip a certificate and pretend to authenticate with it.
-        let AgentIdentity::PublicKey { key, .. } = identity else {
-            continue;
-        };
-        if !agent_identity_matches(&key, selected) {
-            continue;
-        }
-        let hash = key.algorithm().is_rsa().then_some(hash).flatten();
-        match ssh
-            .authenticate_publickey_with(user, key, hash, &mut agent)
-            .await
-        {
-            Ok(result) => {
-                last = Some(result);
-                if last.as_ref().is_some_and(finishes_public_key) {
-                    return Ok(last);
+    let mut ranked: Vec<_> = identities
+        .into_iter()
+        .map(|identity| match identity {
+            AgentIdentity::PublicKey { key, .. } => (key, None),
+            AgentIdentity::Certificate { certificate, .. } => (
+                keys::PublicKey::from(certificate.public_key().clone()),
+                Some(certificate),
+            ),
+        })
+        .map(|(key, certificate)| {
+            let rank = offer
+                .selected
+                .iter()
+                .position(|selected| selected.key_data() == key.key_data());
+            (rank.unwrap_or(usize::MAX), key, certificate)
+        })
+        .filter(|(rank, ..)| !offer.only_selected || *rank != usize::MAX)
+        .collect();
+    ranked.sort_by_key(|(rank, ..)| *rank);
+
+    for (_, key, own) in ranked {
+        let hash = key.algorithm().is_rsa().then_some(offer.hash).flatten();
+        let plain = own.is_none();
+        let beside = offer
+            .certificates
+            .iter()
+            .filter(|certificate| plain && certificate.public_key() == key.key_data())
+            .cloned();
+        let attempts = own
+            .into_iter()
+            .chain(beside)
+            .map(Some)
+            .chain(plain.then_some(None));
+        for certificate in attempts {
+            let answer = match certificate {
+                Some(certificate) => {
+                    ssh.authenticate_certificate_with(user, certificate, hash, &mut agent)
+                        .await
+                }
+                None => {
+                    ssh.authenticate_publickey_with(user, key.clone(), hash, &mut agent)
+                        .await
+                }
+            };
+            match answer {
+                Ok(answer) => {
+                    let finished = finishes_public_key(&answer);
+                    result.last = Some(answer);
+                    if finished {
+                        return Ok(result);
+                    }
+                }
+                Err(_) if ssh.is_closed() => return Err(SshBackendError::ConnectionClosed.into()),
+                Err(error) => {
+                    tracing::debug!(%error, "the SSH agent couldn't sign; trying the next key");
                 }
             }
-            Err(error) => {
-                tracing::debug!(%error, "SSH agent signing failed; continuing allowed authentication methods");
-            }
+        }
+        if plain {
+            result.offered.push(key.key_data().clone());
         }
     }
-    Ok(last)
+    Ok(result)
 }
 
 #[cfg(not(unix))]
 async fn authenticate_agent(
     _ssh: &mut Handle<ServerHandler>,
     _user: &str,
-    _hash: Option<HashAlg>,
-    configured: &config::Agent,
-    _selected: Option<&keys::PublicKey>,
-) -> Result<Option<AuthResult>, BackendError> {
-    if matches!(configured, config::Agent::Socket(_))
-        || (matches!(configured, config::Agent::Environment)
-            && std::env::var_os("SSH_AUTH_SOCK").is_some())
-    {
-        return Err(SshBackendError::AgentUnsupported.into());
+    offer: &AgentOffer<'_>,
+) -> Result<AgentResult, BackendError> {
+    if matches!(offer.agent, config::Agent::Socket(_)) {
+        tracing::warn!("SSH agents are only supported on Unix");
     }
-    Ok(None)
+    Ok(AgentResult::default())
 }
 
 #[cfg(test)]
@@ -658,8 +775,9 @@ mod tests {
         assert!(
             matches!(methods("hostbased"), Err(BackendError::Ssh(SshBackendError::UnsupportedAuthenticationMethod { method })) if method == "hostbased")
         );
-        assert!(
-            matches!(methods("password,password"), Err(BackendError::Ssh(SshBackendError::DuplicateAuthenticationMethod { method })) if method == "password")
+        assert_eq!(
+            methods("password,hostbased,password").expect("one is usable"),
+            [Method::Password]
         );
     }
 
@@ -680,15 +798,13 @@ mod tests {
     }
 
     #[test]
-    fn configured_public_only_identity_selects_matching_agent_keys() {
+    fn a_public_key_alone_names_one_of_the_agents_keys() {
         let selected = public_key(14);
         let file = TestFile::new(&selected.to_openssh().expect("public key"));
-        let loaded = load_identity(&file.0, true).expect("public-only identity");
+        let loaded = load_identity(&file.0).expect("public-only identity");
         assert!(loaded.private.is_none());
         assert!(loaded.encrypted.is_none());
         let public = loaded.public.expect("selected public key");
-        assert!(agent_identity_matches(&selected, Some(&public)));
-        assert!(!agent_identity_matches(&public_key(15), Some(&public)));
-        assert!(agent_identity_matches(&public_key(15), None));
+        assert_eq!(public.key_data(), selected.key_data());
     }
 }

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use russh::keys;
 
-use crate::config::{CommandConfig, SshConfig, SshConfigOverrides};
+use crate::config::{CommandConfig, SshConfig};
 
 pub(super) fn config() -> CommandConfig {
     CommandConfig {
@@ -16,22 +16,26 @@ pub(super) fn config() -> CommandConfig {
             host: "ssh.example.com".into(),
             auth: "password".into(),
             port: 22,
-            known_hosts: "known_hosts".into(),
+            known_hosts: None,
             allow_remote_hosts: false,
             allow_remote_command: false,
             pass: None,
             key: None,
             config: None,
-            config_overrides: SshConfigOverrides::default(),
         },
         command: "login".into(),
         force_ssh: true,
     }
 }
 
+pub(super) fn private_key(seed: u8) -> keys::PrivateKey {
+    keys::PrivateKey::from(keys::ssh_key::private::Ed25519Keypair::from_seed(
+        &[seed; 32],
+    ))
+}
+
 pub(super) fn public_key(seed: u8) -> keys::PublicKey {
-    let key = keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
-    keys::PrivateKey::from(key).public_key().clone()
+    private_key(seed).public_key().clone()
 }
 
 pub(super) struct TestFile(pub PathBuf);
