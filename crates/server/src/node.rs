@@ -230,8 +230,9 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         ),
         transport: match server.transport.as_deref() {
             None | Some("") => Transport::Auto,
-            Some(value) => Transport::parse(value)
-                .ok_or_else(|| ConfigError::InvalidTransport(value.to_owned()))?,
+            Some(value) => value
+                .parse()
+                .map_err(|_| ConfigError::InvalidTransport(value.to_owned()))?,
         },
         origins: OriginPolicy::new(origins.iter().map(String::as_str), missing)?,
         tls: ssl.map(|ssl| TlsConfig {
@@ -284,7 +285,9 @@ fn backend_options(
         .backend
         .as_deref()
         .map(|value| {
-            BackendKind::parse(value).ok_or_else(|| ConfigError::InvalidBackend(value.to_owned()))
+            value
+                .parse::<BackendKind>()
+                .map_err(|_| ConfigError::InvalidBackend(value.to_owned()))
         })
         .transpose()?;
     let default_rex = RexOptions::default();

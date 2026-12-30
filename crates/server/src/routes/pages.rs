@@ -50,7 +50,7 @@ impl Page {
         let template = IndexTemplate {
             base: base.as_str(),
             title,
-            transport: transport.as_str(),
+            transport: transport.into(),
             auth: auth.into(),
             scripts,
         };

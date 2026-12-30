@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use strum::{EnumString, IntoStaticStr};
+
 use crate::models::Origin;
 
 /// HTTP and terminal transport options.
@@ -73,8 +75,10 @@ pub enum Listen {
     Unix(PathBuf),
 }
 
-/// How the browser reaches its terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How the browser reaches its terminal: the `--transport` value, which the
+/// page also passes to the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum Transport {
     /// A WebSocket, falling back to the event stream when one won't open.
     #[default]
@@ -82,30 +86,8 @@ pub enum Transport {
     /// Only a WebSocket.
     WebSocket,
     /// Only the event stream and POSTs, for proxies that block `WebSockets`.
+    #[strum(serialize = "sse")]
     EventStream,
-}
-
-impl Transport {
-    /// Parses the `--transport` value: `auto`, `websocket` or `sse`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "websocket" => Some(Self::WebSocket),
-            "sse" => Some(Self::EventStream),
-            _ => None,
-        }
-    }
-
-    /// The `--transport` value, as the page passes it to the client.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::WebSocket => "websocket",
-            Self::EventStream => "sse",
-        }
-    }
 }
 
 /// Which sites may embed `WeTTY` in a frame.
@@ -257,6 +239,21 @@ impl OriginPolicy {
 mod tests {
     use super::*;
     use crate::config::ConfigError;
+
+    #[test]
+    fn transports_are_read_and_written_by_their_exact_names() {
+        for (transport, name) in [
+            (Transport::Auto, "auto"),
+            (Transport::WebSocket, "websocket"),
+            (Transport::EventStream, "sse"),
+        ] {
+            assert_eq!(name.parse(), Ok(transport));
+            assert_eq!(<&str>::from(transport), name);
+        }
+        for name in ["", "SSE", "WebSocket", "eventstream"] {
+            assert!(name.parse::<Transport>().is_err(), "{name:?}");
+        }
+    }
 
     #[test]
     fn framing_follows_the_options() {

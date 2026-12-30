@@ -4,25 +4,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use strum::EnumString;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumString)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub enum BackendKind {
     Pty,
     Ssh,
     Rex,
-}
-
-impl BackendKind {
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "pty" => Some(Self::Pty),
-            "ssh" => Some(Self::Ssh),
-            "rex" => Some(Self::Rex),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +33,25 @@ impl Default for RexConfig {
         Self {
             ownership_file: state.join("wetty/rex-owners.json"),
             user_sockets: BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backends_are_read_by_their_exact_names() {
+        for (backend, name) in [
+            (BackendKind::Pty, "pty"),
+            (BackendKind::Ssh, "ssh"),
+            (BackendKind::Rex, "rex"),
+        ] {
+            assert_eq!(name.parse(), Ok(backend));
+        }
+        for name in ["", "SSH", "login"] {
+            assert!(name.parse::<BackendKind>().is_err(), "{name:?}");
         }
     }
 }
