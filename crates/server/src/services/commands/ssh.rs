@@ -24,6 +24,8 @@ pub(crate) fn remote_command(command: &str, path: Option<&str>) -> Option<String
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]
@@ -41,7 +43,7 @@ mod tests {
         // Run the script as the remote login shell would, with $SHELL=/bin/sh.
         let script = remote_command("echo SAFE", Some("/nonexistent'; echo PWNED; echo '"))
             .expect("a command");
-        let output = std::process::Command::new("/bin/sh")
+        let output = Command::new("/bin/sh")
             .args(["-c", &script])
             .env("SHELL", "/bin/sh")
             .output()
@@ -56,7 +58,7 @@ mod tests {
     #[test]
     fn a_quoted_path_is_the_working_directory() {
         let script = remote_command("pwd", Some("/")).expect("a command");
-        let output = std::process::Command::new("/bin/sh")
+        let output = Command::new("/bin/sh")
             .args(["-c", &script])
             .env("SHELL", "/bin/sh")
             .output()

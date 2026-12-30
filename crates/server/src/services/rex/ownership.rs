@@ -6,10 +6,14 @@
 //! not its process-specific `instance_id`. Unassigned sessions are never adopted.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 
+use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::RexError;
@@ -28,23 +32,20 @@ pub(super) struct Assignments {
     pub active: BTreeMap<String, String>,
 }
 
-fn unique_assignments<'de, D: serde::Deserializer<'de>>(
+fn unique_assignments<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, String>, D::Error> {
     struct Unique;
-    impl<'de> serde::de::Visitor<'de> for Unique {
+    impl<'de> Visitor<'de> for Unique {
         type Value = BTreeMap<String, String>;
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("an assignment map without duplicate keys")
         }
-        fn visit_map<M: serde::de::MapAccess<'de>>(
-            self,
-            mut map: M,
-        ) -> Result<Self::Value, M::Error> {
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
             let mut assignments = BTreeMap::new();
             while let Some((key, value)) = map.next_entry::<String, String>()? {
                 if assignments.insert(key, value).is_some() {
-                    return Err(serde::de::Error::custom("duplicate assignment"));
+                    return Err(M::Error::custom("duplicate assignment"));
                 }
             }
             Ok(assignments)
@@ -65,7 +66,6 @@ pub(super) struct Ownership {
 impl Ownership {
     #[cfg(unix)]
     pub fn load(path: &Path, socket: PathBuf) -> Result<Self, RexError> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         if !path.is_absolute() || path.file_name().is_none() {
             return Err(RexError::Storage);
         }
@@ -245,7 +245,6 @@ fn valid_text(text: &str, limit: usize) -> bool {
 
 #[cfg(unix)]
 fn reject_symlinks(path: &Path) -> Result<(), RexError> {
-    use std::os::unix::fs::MetadataExt;
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(meta)
@@ -254,14 +253,14 @@ fn reject_symlinks(path: &Path) -> Result<(), RexError> {
                 && (meta.uid() == 0 || meta.uid() == users::get_effective_uid())
                 // Sticky /tmp is safe: shell users cannot rename service-owned entries.
                 && (meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
             _ => return Err(RexError::Storage),
         }
     }
     // Also reject '..' and noncanonical aliases of existing directories.
     if path
         .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
+        .any(|part| matches!(part, Component::ParentDir))
     {
         return Err(RexError::Storage);
     }
@@ -270,7 +269,6 @@ fn reject_symlinks(path: &Path) -> Result<(), RexError> {
 
 #[cfg(unix)]
 fn private_directory(path: &Path) -> Result<(), RexError> {
-    use std::os::unix::fs::MetadataExt;
     reject_symlinks(path)?;
     let meta = fs::symlink_metadata(path).map_err(|_| RexError::Storage)?;
     if !meta.is_dir() || meta.mode() & 0o777 != 0o700 || meta.uid() != users::get_effective_uid() {
@@ -281,7 +279,6 @@ fn private_directory(path: &Path) -> Result<(), RexError> {
 
 #[cfg(unix)]
 fn private_file(file: &File, parent: &Path) -> Result<(), RexError> {
-    use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().map_err(|_| RexError::Storage)?;
     let dir = fs::metadata(parent).map_err(|_| RexError::Storage)?;
     if !meta.is_file()
@@ -296,14 +293,13 @@ fn private_file(file: &File, parent: &Path) -> Result<(), RexError> {
 
 #[cfg(unix)]
 fn read_store(path: &Path) -> Result<Option<Assignments>, RexError> {
-    use std::os::unix::fs::OpenOptionsExt;
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(RexError::Storage),
     };
     private_file(&file, path.parent().ok_or(RexError::Storage)?)?;
@@ -321,7 +317,6 @@ fn read_store(path: &Path) -> Result<Option<Assignments>, RexError> {
 
 #[cfg(unix)]
 fn atomic_save(path: &Path, next: &Assignments) -> Result<(), RexError> {
-    use std::os::unix::fs::OpenOptionsExt;
     let parent = path.parent().ok_or(RexError::Storage)?;
     private_directory(parent)?;
     // Do not replace a symlink, hard link, or a file that changed permissions.
@@ -366,8 +361,9 @@ fn atomic_save(_path: &Path, _next: &Assignments) -> Result<(), RexError> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
     use super::*;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -397,7 +393,6 @@ mod tests {
 
     #[test]
     fn persistence_is_private_atomic_and_bound() {
-        use std::os::unix::fs::MetadataExt;
         let dir = TestDir::new();
         let mut store = dir.load().expect("store");
         let old_inode = fs::metadata(dir.file()).expect("metadata").ino();

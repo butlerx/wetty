@@ -1,6 +1,10 @@
 //! Operator-selected Unix accounts and sockets. No shared-account fallback.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use super::{RexError, RexSetupError};
@@ -27,7 +31,6 @@ impl Account {
 
     #[cfg(unix)]
     fn check_configuration(&self) -> Result<(), RexSetupError> {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let service_uid = users::get_effective_uid();
         let parent = self
             .socket
@@ -109,37 +112,38 @@ fn safe_username(name: &str) -> bool {
 fn canonical_sockets(
     sockets: &BTreeMap<String, PathBuf>,
 ) -> Result<BTreeMap<String, PathBuf>, RexSetupError> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let mut endpoints = BTreeSet::new();
-    let mut canonical = BTreeMap::new();
-    for (name, path) in sockets {
-        let socket =
-            std::fs::canonicalize(path).map_err(|source| RexSetupError::SocketResolve {
-                account: name.clone(),
-                path: path.clone(),
-                source,
-            })?;
-        let meta = std::fs::metadata(&socket).map_err(|source| RexSetupError::SocketInspect {
-            account: name.clone(),
-            path: socket.clone(),
-            source,
-        })?;
-        if !meta.file_type().is_socket() {
-            return Err(RexSetupError::NotUnixSocket {
-                account: name.clone(),
-                path: socket,
-            });
-        }
-        // Detect canonical aliases and hard links before resolving any accounts.
-        if !endpoints.insert((meta.dev(), meta.ino())) {
-            return Err(RexSetupError::DuplicateSocket {
-                account: name.clone(),
-                path: socket,
-            });
-        }
-        canonical.insert(name.clone(), socket);
-    }
-    Ok(canonical)
+    sockets
+        .iter()
+        .map(|(name, path)| {
+            let socket =
+                std::fs::canonicalize(path).map_err(|source| RexSetupError::SocketResolve {
+                    account: name.clone(),
+                    path: path.clone(),
+                    source,
+                })?;
+            let meta =
+                std::fs::metadata(&socket).map_err(|source| RexSetupError::SocketInspect {
+                    account: name.clone(),
+                    path: socket.clone(),
+                    source,
+                })?;
+            if !meta.file_type().is_socket() {
+                return Err(RexSetupError::NotUnixSocket {
+                    account: name.clone(),
+                    path: socket,
+                });
+            }
+            // Detect canonical aliases and hard links before resolving any accounts.
+            if !endpoints.insert((meta.dev(), meta.ino())) {
+                return Err(RexSetupError::DuplicateSocket {
+                    account: name.clone(),
+                    path: socket,
+                });
+            }
+            Ok((name.clone(), socket))
+        })
+        .collect()
 }
 
 /// No RPCs or store writes occur until every OS account and endpoint passes.
@@ -152,44 +156,46 @@ pub(super) fn configured(
     }
     let service_uid = users::get_effective_uid();
     let mut uids = BTreeSet::new();
-    let mut accounts = Vec::new();
-    for (name, socket) in canonical_sockets(sockets)? {
-        if !safe_username(&name) {
-            return Err(RexSetupError::InvalidUsername { account: name });
-        }
-        let user = users::get_user_by_name(&name).ok_or_else(|| RexSetupError::MissingAccount {
-            account: name.clone(),
-        })?;
-        if user.name() != std::ffi::OsStr::new(&name) {
-            return Err(RexSetupError::Alias {
-                account: name,
-                canonical: user.name().to_os_string(),
-            });
-        }
-        if user.uid() == 0 {
-            return Err(RexSetupError::Root { account: name });
-        }
-        if user.uid() == service_uid {
-            return Err(RexSetupError::ServiceUid {
-                account: name,
-                uid: service_uid,
-            });
-        }
-        if !uids.insert(user.uid()) {
-            return Err(RexSetupError::DuplicateUid {
-                account: name,
+    canonical_sockets(sockets)?
+        .into_iter()
+        .map(|(name, socket)| {
+            if !safe_username(&name) {
+                return Err(RexSetupError::InvalidUsername { account: name });
+            }
+            let user =
+                users::get_user_by_name(&name).ok_or_else(|| RexSetupError::MissingAccount {
+                    account: name.clone(),
+                })?;
+            if user.name() != OsStr::new(&name) {
+                return Err(RexSetupError::Alias {
+                    account: name,
+                    canonical: user.name().to_os_string(),
+                });
+            }
+            if user.uid() == 0 {
+                return Err(RexSetupError::Root { account: name });
+            }
+            if user.uid() == service_uid {
+                return Err(RexSetupError::ServiceUid {
+                    account: name,
+                    uid: service_uid,
+                });
+            }
+            if !uids.insert(user.uid()) {
+                return Err(RexSetupError::DuplicateUid {
+                    account: name,
+                    uid: user.uid(),
+                });
+            }
+            let account = Account {
+                name,
                 uid: user.uid(),
-            });
-        }
-        let account = Account {
-            name,
-            uid: user.uid(),
-            socket,
-        };
-        account.check_configuration()?;
-        accounts.push(account);
-    }
-    Ok(accounts)
+                socket,
+            };
+            account.check_configuration()?;
+            Ok(account)
+        })
+        .collect()
 }
 
 #[cfg(not(unix))]
@@ -201,10 +207,13 @@ pub(super) fn configured(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
     use std::error::Error;
+    use std::fs::{DirBuilder, Permissions};
+    use std::io::{self, ErrorKind};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::os::unix::net::UnixListener;
+
+    use super::*;
 
     #[test]
     fn missing_account_mapping_has_actionable_startup_diagnostics() {
@@ -225,7 +234,7 @@ mod tests {
             "../alice".into(),
         ] {
             assert!(
-                matches!(configured(&BTreeMap::from([(name, absent.clone())])), Err(RexSetupError::SocketResolve { source, .. }) if source.kind() == std::io::ErrorKind::NotFound)
+                matches!(configured(&BTreeMap::from([(name, absent.clone())])), Err(RexSetupError::SocketResolve { source, .. }) if source.kind() == ErrorKind::NotFound)
             );
         }
     }
@@ -253,10 +262,7 @@ mod tests {
             "wetty-rex-account-{:032x}",
             u128::from_le_bytes(random)
         ));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .expect("dir");
+        DirBuilder::new().mode(0o700).create(&dir).expect("dir");
         let path = dir.join("server.sock");
         let mut account = Account {
             name: "alice".into(),
@@ -265,14 +271,14 @@ mod tests {
         };
         let error = account.check_configuration().expect_err("missing socket");
         assert!(
-            matches!(&error, RexSetupError::SocketInspect { account, path: actual, source } if account == "alice" && actual == &path && source.kind() == std::io::ErrorKind::NotFound)
+            matches!(&error, RexSetupError::SocketInspect { account, path: actual, source } if account == "alice" && actual == &path && source.kind() == ErrorKind::NotFound)
         );
         assert!(
             error
                 .to_string()
                 .contains("Start that account's Rex server")
         );
-        assert!(error.source().expect("io cause").is::<std::io::Error>());
+        assert!(error.source().expect("io cause").is::<io::Error>());
         std::fs::write(&path, []).expect("regular file");
         assert!(matches!(
             account.check_configuration(),
@@ -280,10 +286,9 @@ mod tests {
         ));
         std::fs::remove_file(&path).expect("remove");
         let _socket = UnixListener::bind(&path).expect("socket");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).expect("mode");
         account.check_socket().expect("matching uid");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777))
-            .expect("unsafe ancestor");
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o777)).expect("unsafe ancestor");
         assert!(matches!(
             account.check_configuration(),
             Err(RexSetupError::UnsafeDirectory { .. })
@@ -293,8 +298,7 @@ mod tests {
             Err(RexError::Storage),
             "another user could replace a socket ancestor"
         );
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .expect("safe ancestor");
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).expect("safe ancestor");
         let current = users::get_user_by_uid(users::get_effective_uid()).expect("service");
         for name in [
             current.name().to_string_lossy().into_owned(),
@@ -315,7 +319,7 @@ mod tests {
             matches!(account.check_configuration(), Err(RexSetupError::SocketUidMismatch { actual_uid, expected_uid, .. }) if actual_uid == users::get_effective_uid() && expected_uid == account.uid)
         );
         account.uid = users::get_effective_uid();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o622)).expect("mode");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o622)).expect("mode");
         let error = account.check_configuration().expect_err("unsafe socket");
         assert!(matches!(error, RexSetupError::SocketPermissions { .. }));
         assert!(error.to_string().contains("normally mode 0600"));

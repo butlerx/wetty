@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::response::{IntoResponse, Response};
-use http::header::{AUTHORIZATION, CACHE_CONTROL, SEC_WEBSOCKET_PROTOCOL};
+use http::header::{AUTHORIZATION, CACHE_CONTROL, SEC_WEBSOCKET_PROTOCOL, WWW_AUTHENTICATE};
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
@@ -19,12 +19,15 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
+use crate::routes::problem::problem;
 use crate::state::AppState;
 
 const MAX_SESSIONS: usize = 4096;
 /// One user can't fill the registry: past this, their oldest visit ends.
 const MAX_SESSIONS_PER_USER: usize = 64;
 const MAX_USERNAME_BYTES: usize = 256;
+/// The most `Sec-WebSocket-Protocol` text to read.
+const MAX_PROTOCOL_BYTES: usize = 4096;
 /// Only this header carries proxy identity, and only at login from a trusted
 /// peer or over a Unix socket. `X-Forwarded-For` is never consulted.
 pub const PROXY_IDENTITY_HEADER: &str = "remote-user";
@@ -144,17 +147,13 @@ impl IntoResponse for AuthError {
             Self::Full => "authentication-full",
             Self::Internal => "authentication-unavailable",
         };
-        let mut response = crate::routes::problem::problem(self.status(), code, self.to_string());
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        if self == Self::Unauthorized {
-            response.headers_mut().insert(
-                http::header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer"),
-            );
-        }
-        response
+        let challenge = (self == Self::Unauthorized).then_some([(WWW_AUTHENTICATE, "Bearer")]);
+        (
+            [(CACHE_CONTROL, "no-store")],
+            challenge,
+            problem(self.status(), code, self.to_string()),
+        )
+            .into_response()
     }
 }
 
@@ -353,33 +352,29 @@ impl AuthService {
             return Err(AuthError::Full);
         }
         end_oldest_visit(&mut sessions, &identity);
-        for _ in 0..3 {
-            let mut random = [0_u8; 32];
-            getrandom::fill(&mut random).map_err(|_| AuthError::Internal)?;
-            let mut token = String::with_capacity(64);
-            for byte in random {
-                use std::fmt::Write;
-                write!(&mut token, "{byte:02x}").map_err(|_| AuthError::Internal)?;
-            }
-            if sessions.contains_key(&token) {
-                continue;
-            }
-            sessions.insert(
-                token.clone(),
-                Session {
-                    identity: identity.clone(),
-                    expires_at,
-                    revoked: watch::channel(false).0,
-                },
-            );
-            return Ok(LoginResult {
-                token,
-                username: identity.username,
-                expires_in: self.config().session_timeout.as_secs(),
-            });
-        }
-        Err(AuthError::Internal)
+        let token = new_token()?;
+        sessions.insert(
+            token.clone(),
+            Session {
+                identity: identity.clone(),
+                expires_at,
+                revoked: watch::channel(false).0,
+            },
+        );
+        Ok(LoginResult {
+            token,
+            username: identity.username,
+            expires_in: self.config().session_timeout.as_secs(),
+        })
     }
+}
+
+/// 256 random bits, in hex: too many for two visits to ever share a token.
+fn new_token() -> Result<String, AuthError> {
+    let mut random = [[0_u8; 16]; 2];
+    getrandom::fill(random.as_flattened_mut()).map_err(|_| AuthError::Internal)?;
+    let [high, low] = random.map(u128::from_be_bytes);
+    Ok(format!("{high:032x}{low:032x}"))
 }
 
 fn cleanup(sessions: &mut HashMap<String, Session>, now: Instant) {
@@ -429,36 +424,47 @@ fn valid_token(token: &str) -> bool {
 /// header happens to be first. Other WebSocket subprotocols may coexist with
 /// one `wetty-auth` offer, but do not themselves carry identity.
 fn request_token(headers: &HeaderMap) -> Result<String, AuthError> {
-    let mut token: Option<&str> = None;
-    let mut authorizations = headers.get_all(AUTHORIZATION).iter();
-    if let Some(value) = authorizations.next() {
-        if authorizations.next().is_some() {
-            return Err(AuthError::Unauthorized);
-        }
-        let value = value.to_str().map_err(|_| AuthError::Unauthorized)?;
-        let (scheme, credential) = value.split_once(' ').ok_or(AuthError::Unauthorized)?;
-        if !scheme.eq_ignore_ascii_case("Bearer") || !valid_token(credential) {
-            return Err(AuthError::Unauthorized);
-        }
-        token = Some(credential);
+    let mut offered = bearer_token(headers)?
+        .into_iter()
+        .chain(protocol_tokens(headers)?);
+    match (offered.next(), offered.next()) {
+        (Some(token), None) if valid_token(token) => Ok(token.to_owned()),
+        _ => Err(AuthError::Unauthorized),
     }
-    let mut protocol_bytes = 0_usize;
-    for value in headers.get_all(SEC_WEBSOCKET_PROTOCOL) {
-        protocol_bytes = protocol_bytes.saturating_add(value.as_bytes().len());
-        if protocol_bytes > 4096 {
-            return Err(AuthError::Unauthorized);
-        }
-        let value = value.to_str().map_err(|_| AuthError::Unauthorized)?;
-        for protocol in value.split(',').map(str::trim) {
-            if let Some(credential) = protocol.strip_prefix(WS_TOKEN_PREFIX) {
-                if token.is_some() || !valid_token(credential) {
-                    return Err(AuthError::Unauthorized);
-                }
-                token = Some(credential);
-            }
-        }
+}
+
+/// The credential in an `Authorization` header, which may only be a Bearer one.
+fn bearer_token(headers: &HeaderMap) -> Result<Option<&str>, AuthError> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    match (values.next(), values.next()) {
+        (None, _) => Ok(None),
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+            .map(|(_, token)| Some(token))
+            .ok_or(AuthError::Unauthorized),
+        _ => Err(AuthError::Unauthorized),
     }
-    token.map(str::to_owned).ok_or(AuthError::Unauthorized)
+}
+
+/// The credentials among the offered WebSocket subprotocols.
+fn protocol_tokens(headers: &HeaderMap) -> Result<Vec<&str>, AuthError> {
+    let values = headers.get_all(SEC_WEBSOCKET_PROTOCOL);
+    if values.iter().map(HeaderValue::len).sum::<usize>() > MAX_PROTOCOL_BYTES {
+        return Err(AuthError::Unauthorized);
+    }
+    let lists = values
+        .iter()
+        .map(HeaderValue::to_str)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| AuthError::Unauthorized)?;
+    Ok(lists
+        .into_iter()
+        .flat_map(|list| list.split(','))
+        .filter_map(|protocol| protocol.trim().strip_prefix(WS_TOKEN_PREFIX))
+        .collect())
 }
 
 impl FromRequestParts<Arc<AppState>> for Authorized {
@@ -467,7 +473,7 @@ impl FromRequestParts<Arc<AppState>> for Authorized {
     fn from_request_parts(
         parts: &mut Parts,
         state: &Arc<AppState>,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()

@@ -1,13 +1,19 @@
 //! What an `ssh` command line and OpenSSH configuration files mean for one host.
 
+use std::collections::HashMap;
+use std::fs::{DirEntry, File, OpenOptions};
 use std::io::{BufReader, Read};
+use std::net::Ipv6Addr;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use russh::Preferred;
 use ssh2_config::{
     AddressFamily, CanonicalizeHostname, HostParams, HostQuery, MatchCriterion, ParseRule,
-    PubkeyAuthentication, SshConfig, StrictHostKeyChecking,
+    PubkeyAuthentication, SshConfig, SshParserError, StrictHostKeyChecking,
 };
 
 use super::auth::Method;
@@ -294,7 +300,7 @@ impl Files {
             Some(value) => preflight(&configured_path(value)?, &mut Vec::new(), &mut limits)?,
             None => default_files()
                 .into_iter()
-                .filter(|path| std::fs::File::open(path).is_ok())
+                .filter(|path| File::open(path).is_ok())
                 .map(|path| {
                     preflight(&path, &mut Vec::new(), &mut limits)?;
                     Ok(format!("Include \"{}\"\n", path.display()))
@@ -524,11 +530,11 @@ fn account_name() -> Option<String> {
 
 fn run_match_exec(command: &str) -> bool {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    std::process::Command::new(shell)
+    Command::new(shell)
         .args(["-c", command])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .inspect_err(|error| tracing::warn!(%error, "couldn't run a Match exec command"))
         .is_ok_and(|status| status.success())
@@ -689,7 +695,7 @@ pub(super) fn host(value: &str) -> Result<String, BackendError> {
         value
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
-            .filter(|host| host.parse::<std::net::Ipv6Addr>().is_ok())
+            .filter(|host| host.parse::<Ipv6Addr>().is_ok())
             .ok_or_else(|| SshBackendError::InvalidBracketedHost {
                 host: value.to_owned(),
             })?
@@ -699,7 +705,7 @@ pub(super) fn host(value: &str) -> Result<String, BackendError> {
     if host.is_empty()
         || host.chars().any(|c| c.is_whitespace() || c.is_control())
         || host.contains(['/', '\\', '[', ']', '?', '#'])
-        || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
+        || (host.contains(':') && host.parse::<Ipv6Addr>().is_err())
     {
         return Err(SshBackendError::InvalidDestination {
             host: host.to_owned(),
@@ -797,13 +803,10 @@ pub(super) fn read_file(path: &Path, kind: &'static str) -> Result<String, SshBa
             limit: MAX_FILE_BYTES,
         });
     }
-    let mut options = std::fs::OpenOptions::new();
+    let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
+    options.custom_flags(libc::O_NONBLOCK);
     let file = options
         .open(path)
         .map_err(|source| SshBackendError::FileRead {
@@ -902,7 +905,7 @@ fn preflight(
     if stack.contains(&canonical) {
         return Err(SshBackendError::ConfigParse {
             path: path.to_owned(),
-            source: Box::new(ssh2_config::SshParserError::IncludeCycle(canonical)),
+            source: Box::new(SshParserError::IncludeCycle(canonical)),
         }
         .into());
     }
@@ -958,33 +961,13 @@ fn expand_glob(pattern: &Path) -> Result<Vec<PathBuf>, BackendError> {
             }
             next.sort();
         } else if name.contains(['*', '?', '[']) {
-            for directory in candidates {
-                if !directory.is_dir() {
-                    continue;
-                }
-                let reader = std::fs::read_dir(&directory).map_err(|source| {
-                    SshBackendError::ConfigRead {
-                        path: directory.clone(),
-                        source,
-                    }
-                })?;
-                for entry in reader {
-                    entries += 1;
-                    if entries > MAX_GLOB_ENTRIES {
-                        return Err(SshBackendError::ConfigLimit {
-                            path: pattern.to_owned(),
-                        }
-                        .into());
-                    }
-                    let entry = entry.map_err(|source| SshBackendError::ConfigRead {
-                        path: directory.clone(),
-                        source,
-                    })?;
-                    let filename = entry.file_name();
-                    if glob_matches(&name, &filename.to_string_lossy()) {
-                        next.push(entry.path());
-                    }
-                }
+            for directory in candidates.iter().filter(|path| path.is_dir()) {
+                next.extend(
+                    directory_entries(directory, pattern, &mut entries)?
+                        .iter()
+                        .filter(|entry| glob_matches(&name, &entry.file_name().to_string_lossy()))
+                        .map(DirEntry::path),
+                );
             }
             next.sort();
         } else {
@@ -1000,6 +983,30 @@ fn expand_glob(pattern: &Path) -> Result<Vec<PathBuf>, BackendError> {
         candidates = next;
     }
     Ok(candidates)
+}
+
+/// What `directory` holds, counted towards the limit for one `Include` pattern.
+fn directory_entries(
+    directory: &Path,
+    pattern: &Path,
+    entries: &mut usize,
+) -> Result<Vec<DirEntry>, SshBackendError> {
+    let failed = |source| SshBackendError::ConfigRead {
+        path: directory.to_owned(),
+        source,
+    };
+    std::fs::read_dir(directory)
+        .map_err(failed)?
+        .map(|entry| {
+            *entries += 1;
+            if *entries > MAX_GLOB_ENTRIES {
+                return Err(SshBackendError::ConfigLimit {
+                    path: pattern.to_owned(),
+                });
+            }
+            entry.map_err(failed)
+        })
+        .collect()
 }
 
 fn recursive_directories(
@@ -1018,22 +1025,7 @@ fn recursive_directories(
         return Ok(());
     }
     result.push(directory.to_owned());
-    let reader = std::fs::read_dir(directory).map_err(|source| SshBackendError::ConfigRead {
-        path: directory.to_owned(),
-        source,
-    })?;
-    for entry in reader {
-        *entries += 1;
-        if *entries > MAX_GLOB_ENTRIES {
-            return Err(SshBackendError::ConfigLimit {
-                path: directory.to_owned(),
-            }
-            .into());
-        }
-        let entry = entry.map_err(|source| SshBackendError::ConfigRead {
-            path: directory.to_owned(),
-            source,
-        })?;
+    for entry in directory_entries(directory, directory, entries)? {
         let path = entry.path();
         if !path.is_dir() {
             continue;
@@ -1056,12 +1048,19 @@ fn recursive_directories(
     Ok(())
 }
 
+/// Whether the inside of a glob's `[abc]` or `[a-z]` names `character`.
+fn in_class(class: &[char], character: char) -> bool {
+    match class {
+        [low, '-', high, rest @ ..] => {
+            (*low..=*high).contains(&character) || in_class(rest, character)
+        }
+        [one, rest @ ..] => *one == character || in_class(rest, character),
+        [] => false,
+    }
+}
+
 fn glob_matches(pattern: &str, value: &str) -> bool {
-    fn matches(
-        pattern: &[char],
-        value: &[char],
-        memo: &mut std::collections::HashMap<(usize, usize), bool>,
-    ) -> bool {
+    fn matches(pattern: &[char], value: &[char], memo: &mut HashMap<(usize, usize), bool>) -> bool {
         let key = (pattern.len(), value.len());
         if let Some(result) = memo.get(&key) {
             return *result;
@@ -1084,18 +1083,7 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
                     .find(|(_, c)| **c == ']')
                     .map(|(index, _)| index);
                 if let (Some(end), Some(character)) = (end, value.first()) {
-                    let mut member = false;
-                    let mut index = start;
-                    while index < end {
-                        if index + 2 < end && pattern[index + 1] == '-' {
-                            member |=
-                                pattern[index] <= *character && *character <= pattern[index + 2];
-                            index += 3;
-                        } else {
-                            member |= pattern[index] == *character;
-                            index += 1;
-                        }
-                    }
+                    let member = in_class(&pattern[start..end], *character);
                     (member != (start == 2)) && matches(&pattern[end + 1..], &value[1..], memo)
                 } else {
                     false
@@ -1111,15 +1099,18 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     matches(
         &pattern.chars().collect::<Vec<_>>(),
         &value.chars().collect::<Vec<_>>(),
-        &mut std::collections::HashMap::new(),
+        &mut HashMap::new(),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::config::SshConfig as BackendConfig;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::services::auth::testing::signed_in;
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -1333,7 +1324,7 @@ mod tests {
                 config.ssh.allow_remote_hosts = true;
                 let mut connection = commands::Connection {
                     referer: Some("http://localhost/wetty/ssh/root".into()),
-                    authorization: Some(crate::services::auth::testing::signed_in("alice")),
+                    authorization: Some(signed_in("alice")),
                     ..Default::default()
                 };
                 let account = user(&config, &connection).expect("allowed account");
@@ -1644,7 +1635,6 @@ mod tests {
 
     #[test]
     fn config_parse_keeps_concrete_source_and_include_cycles_fail() {
-        use std::error::Error;
         let fixture = Fixture::new();
         let config = fixture.config("Port invalid\n");
         let error = attempt(&config, "alice").err().expect("parse failure");
@@ -1662,7 +1652,7 @@ mod tests {
         );
         let config = fixture.config(&format!("Include {}\n", fixture.0.join("config").display()));
         assert!(
-            matches!(attempt(&config, "alice"), Err(BackendError::Ssh(SshBackendError::ConfigParse { source, .. })) if matches!(*source, ssh2_config::SshParserError::IncludeCycle(_)))
+            matches!(attempt(&config, "alice"), Err(BackendError::Ssh(SshBackendError::ConfigParse { source, .. })) if matches!(*source, SshParserError::IncludeCycle(_)))
         );
     }
 
@@ -1672,7 +1662,7 @@ mod tests {
         let fixture = Fixture::new();
         let fifo = fixture.0.join("fifo");
         assert!(
-            std::process::Command::new("mkfifo")
+            Command::new("mkfifo")
                 .arg(&fifo)
                 .status()
                 .expect("create FIFO fixture")

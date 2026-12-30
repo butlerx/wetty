@@ -6,6 +6,7 @@
 //! `ping_timeout` past that.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -128,7 +129,7 @@ async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
             reason: reason.into(),
         };
         let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            Duration::from_secs(1),
             sink.send(Message::Close(Some(frame))),
         )
         .await;

@@ -1,19 +1,5 @@
 //! In-process SSH terminals, signed in to the way the OpenSSH client would.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::time::Duration;
-
-use russh::client::{Handle, Msg};
-use russh::keys;
-use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::timeout;
-
-use super::{BackendError, Prompter, RemoteInput, RemoteIo, Spawned};
-use crate::config::{CommandConfig, Secret};
-use crate::services::commands;
-
 mod algorithms;
 mod auth;
 mod config;
@@ -26,6 +12,23 @@ mod server_tests;
 #[cfg(test)]
 mod testing;
 
+use std::collections::VecDeque;
+use std::fmt;
+use std::io;
+use std::num::ParseIntError;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use russh::client::{Handle, Msg};
+use russh::keys;
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
+
+use super::{BackendError, Prompter, RemoteInput, RemoteIo, Spawned};
+use crate::config::{CommandConfig, Secret};
+use crate::services::commands;
+use crate::services::terminals::Utf8Decoder;
 use auth::{ServerPassword, SignIn, methods};
 use config::MatchExec;
 use host_keys::{HostKeyPolicy, ServerHandler};
@@ -44,8 +47,8 @@ pub enum SshTimeoutStage {
     PtyRequest,
 }
 
-impl std::fmt::Display for SshTimeoutStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SshTimeoutStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Auth => "authentication",
             Self::PtyRequest => "terminal request",
@@ -95,7 +98,7 @@ pub enum SshBackendError {
     ConfigRead {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("Cannot parse SSH config {path:?}: {source}")]
     ConfigParse {
@@ -141,7 +144,7 @@ pub enum SshBackendError {
     InvalidPort {
         value: String,
         #[source]
-        source: std::num::ParseIntError,
+        source: ParseIntError,
     },
     #[error("SSH destination port must be nonzero")]
     ZeroPort,
@@ -151,13 +154,13 @@ pub enum SshBackendError {
     FileInspect {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("Cannot read SSH file {path:?}: {source}")]
     FileRead {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("SSH {kind} {path:?} must be a regular file")]
     NotRegularFile { kind: &'static str, path: PathBuf },
@@ -192,14 +195,14 @@ pub enum SshBackendError {
     Resolve {
         host: String,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("ssh: connect to host {host} port {port}: {}", reason(source))]
     ConnectSocket {
         host: String,
         port: u16,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("Cannot reach {host} port {port} through the jump host: {source}")]
     Forward {
@@ -211,7 +214,7 @@ pub enum SshBackendError {
     #[error("Cannot run the SSH ProxyCommand: {source}")]
     ProxyCommand {
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("Cannot open the remote terminal: {0}")]
     Russh(#[from] russh::Error),
@@ -241,7 +244,7 @@ pub enum SshBackendError {
 }
 
 /// An OS error in the words `ssh` uses, without Rust's additions.
-fn reason(error: &std::io::Error) -> String {
+fn reason(error: &io::Error) -> String {
     let text = error.to_string();
     let text = text
         .strip_prefix("failed to lookup address information: ")
@@ -390,7 +393,7 @@ pub async fn spawn(
         let mut connected = connected.map_err(|_| SshBackendError::ConnectSocket {
             host: hop.host.clone(),
             port: hop.port,
-            source: std::io::Error::new(std::io::ErrorKind::TimedOut, "Connection timed out"),
+            source: io::Error::new(io::ErrorKind::TimedOut, "Connection timed out"),
         })??;
         let sign_in = SignIn::new(
             &mut connected.handle,
@@ -597,6 +600,7 @@ async fn pump(
 
 #[derive(Default)]
 struct OutputState {
+    // Separate, so an interleaved stderr packet cannot split a stdout character.
     stdout: Utf8Decoder,
     stderr: Utf8Decoder,
     status: Option<u32>,
@@ -658,49 +662,13 @@ async fn send_output(
     }
 }
 
-// Keep incomplete codepoints across SSH packets, separately for stdout and
-// extended data so an interleaved stderr packet cannot corrupt stdout UTF-8.
-#[derive(Default)]
-struct Utf8Decoder(Vec<u8>);
-
-impl Utf8Decoder {
-    fn decode(&mut self, bytes: &[u8]) -> String {
-        self.0.extend_from_slice(bytes);
-        let mut text = String::new();
-        let mut consumed = 0;
-        while consumed < self.0.len() {
-            match std::str::from_utf8(&self.0[consumed..]) {
-                Ok(valid) => {
-                    text.push_str(valid);
-                    consumed = self.0.len();
-                }
-                Err(error) => {
-                    let end = consumed + error.valid_up_to();
-                    text.push_str(std::str::from_utf8(&self.0[consumed..end]).unwrap_or_default());
-                    consumed = end;
-                    let Some(length) = error.error_len() else {
-                        break;
-                    };
-                    text.push(char::REPLACEMENT_CHARACTER);
-                    consumed += length;
-                }
-            }
-        }
-        self.0.drain(..consumed);
-        text
-    }
-
-    fn finish(&mut self) -> String {
-        let text = String::from_utf8_lossy(&self.0).into_owned();
-        self.0.clear();
-        text
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use super::testing::{TestFile, config};
     use super::*;
+    use crate::services::auth::testing::signed_in;
 
     fn referer(pairs: &[(&str, &str)]) -> commands::Connection {
         let mut url = url::Url::parse("https://wetty.example.com/ssh/alice").expect("valid URL");
@@ -713,14 +681,13 @@ mod tests {
 
     #[test]
     fn concrete_errors_keep_transport_sources_and_actionable_messages() {
-        use std::error::Error;
         let error: BackendError =
-            russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into();
+            russh::Error::IO(io::Error::from(io::ErrorKind::ConnectionReset)).into();
         let ssh = error.source().expect("SSH source");
         assert!(ssh.is::<SshBackendError>());
         let cause = ssh.source().expect("russh source");
         assert!(
-            matches!(cause.downcast_ref::<russh::Error>(), Some(russh::Error::IO(source)) if source.kind() == std::io::ErrorKind::ConnectionReset)
+            matches!(cause.downcast_ref::<russh::Error>(), Some(russh::Error::IO(source)) if source.kind() == io::ErrorKind::ConnectionReset)
         );
 
         for request in ["PTY", "shell/exec"] {
@@ -734,7 +701,6 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_and_worker_errors_preserve_their_typed_sources() {
-        use std::error::Error;
         for stage in [SshTimeoutStage::Auth, SshTimeoutStage::PtyRequest] {
             let source = timeout(Duration::ZERO, std::future::pending::<()>())
                 .await
@@ -800,7 +766,7 @@ mod tests {
         config.ssh.config = Some(path.to_string_lossy().into_owned());
         assert!(
             matches!(validate(&config), Err(BackendError::Ssh(SshBackendError::ConfigRead { path: actual, source }))
-            if actual == path && source.kind() == std::io::ErrorKind::NotFound)
+            if actual == path && source.kind() == io::ErrorKind::NotFound)
         );
         config.ssh.config = Some(String::new());
         assert!(matches!(
@@ -861,17 +827,17 @@ mod tests {
         let mut config = config();
         config.ssh.allow_remote_hosts = true;
         config.ssh.key = Some("/keys/wetty".into());
-        let signed_in = |host| commands::Connection {
-            authorization: Some(crate::services::auth::testing::signed_in("alice")),
+        let picking = |host| commands::Connection {
+            authorization: Some(signed_in("alice")),
             ..referer(&[("host", host)])
         };
-        let connection = signed_in("root@other.example.com");
+        let connection = picking("root@other.example.com");
         assert!(matches!(
             configured_user(&config, &connection).await,
             Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
         ));
         for host in ["alice@other.example.com", "other.example.com"] {
-            let connection = signed_in(host);
+            let connection = picking(host);
             let destination = target(&config, &connection, "alice").expect("own account");
             assert_eq!(destination.user, "alice");
             assert_eq!(destination.host, "other.example.com");
@@ -1131,7 +1097,7 @@ mod tests {
         let refused = SshBackendError::ConnectSocket {
             host: "db".into(),
             port: 22,
-            source: std::io::Error::from_raw_os_error(libc::ECONNREFUSED),
+            source: io::Error::from_raw_os_error(libc::ECONNREFUSED),
         };
         assert_eq!(
             refused.to_string(),
@@ -1139,7 +1105,7 @@ mod tests {
         );
         let unknown = SshBackendError::Resolve {
             host: "db".into(),
-            source: std::io::Error::other(
+            source: io::Error::other(
                 "failed to lookup address information: Name or service not known",
             ),
         };

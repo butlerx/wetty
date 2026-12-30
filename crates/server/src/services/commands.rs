@@ -11,6 +11,7 @@ pub use shell::escape_username;
 pub(crate) use ssh::remote_command;
 
 use crate::config::CommandConfig;
+use crate::services::auth::Authorized;
 
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
@@ -23,7 +24,7 @@ pub struct Connection {
     /// only saves typing a name: the SSH server still asks for proof.
     pub remote_user: Option<String>,
     /// Verified browser identity and bounded authorization lease, never a raw header.
-    pub authorization: Option<crate::services::auth::Authorized>,
+    pub authorization: Option<Authorized>,
     pub session_id: Option<String>,
     pub block_id: Option<String>,
 }
@@ -34,7 +35,7 @@ impl Connection {
     pub fn verified_username(&self) -> Option<&str> {
         self.authorization
             .as_ref()
-            .and_then(crate::services::auth::Authorized::verified_username)
+            .and_then(Authorized::verified_username)
     }
 }
 
@@ -119,11 +120,11 @@ pub(crate) fn url_overrides(
 
 #[cfg(test)]
 mod tests {
-    use crate::config::backend::{Backend, BackendKind};
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::config::SshConfig;
+    use crate::config::{Backend, BackendKind, SshConfig};
+    use crate::services::auth::testing::signed_in;
 
     fn config(user: Option<&str>) -> CommandConfig {
         CommandConfig {
@@ -194,7 +195,7 @@ mod tests {
     #[tokio::test]
     async fn a_signed_in_visitor_cannot_pick_the_user_for_the_servers_credentials() {
         let connection = Connection {
-            authorization: Some(crate::services::auth::testing::signed_in("alice")),
+            authorization: Some(signed_in("alice")),
             ..referer("https://w.example.com/ssh/root")
         };
         assert_eq!(username(&connection, None, true), Some("alice"));
@@ -206,7 +207,7 @@ mod tests {
     #[tokio::test]
     async fn an_identity_named_anonymous_is_still_a_verified_identity() {
         let connection = Connection {
-            authorization: Some(crate::services::auth::testing::signed_in("anonymous")),
+            authorization: Some(signed_in("anonymous")),
             ..referer("https://w.example.com/ssh/root")
         };
         assert_eq!(username(&connection, None, true), Some("anonymous"));

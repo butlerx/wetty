@@ -7,6 +7,7 @@ use crate::middleware::{OriginGuard, SecurityHeaders};
 use crate::routes::pages::Page;
 use crate::routes::terminals::Terminals;
 use crate::services::auth::AuthService;
+use crate::services::rex::RexService;
 use crate::services::sessions::SessionService;
 
 #[derive(Debug, Clone)]
@@ -18,7 +19,7 @@ pub struct AppState {
     metrics: PrometheusHandle,
     terminals: Terminals,
     auth: AuthService,
-    rex: Option<crate::services::rex::RexService>,
+    rex: Option<RexService>,
 }
 
 impl AppState {
@@ -55,13 +56,13 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_rex(mut self, rex: Option<crate::services::rex::RexService>) -> Self {
+    pub fn with_rex(mut self, rex: Option<RexService>) -> Self {
         self.rex = rex;
         self
     }
 
     #[must_use]
-    pub fn rex(&self) -> Option<&crate::services::rex::RexService> {
+    pub fn rex(&self) -> Option<&RexService> {
         self.rex.as_ref()
     }
 

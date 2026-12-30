@@ -3,14 +3,17 @@
 //! The CLI resolves defaults, the config file and flags; this module turns
 //! what it passes into checked config, refusing what can't work.
 
+use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use tokio::task::JoinHandle;
 
+use crate::config::auth::AuthConfigError;
 use crate::config::server::MissingOrigin;
 use crate::config::{
     AssetMode, AuthConfig, AuthMode, Backend, BasePath, CommandConfig, ConfigError, Framing,
@@ -124,7 +127,7 @@ impl ServerHandle {
         if let Some(trigger) = self
             .trigger
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .take()
         {
             trigger.fire();
@@ -288,19 +291,22 @@ fn backend_options(
         .map_err(|_| ConfigError::InvalidBackend(server.backend.clone()))?;
     let default_rex = RexOptions::default();
     let rex_options = server.rex.as_ref().unwrap_or(&default_rex);
-    let mut rex = RexConfig::default();
-    if let Some(path) = &rex_options.ownership_file {
-        rex.ownership_file = PathBuf::from(path);
-    }
-    for entry in rex_options.user_sockets.as_deref().unwrap_or_default() {
-        if rex
-            .user_sockets
+    let user_sockets = rex_options.user_sockets.iter().flatten().try_fold(
+        BTreeMap::new(),
+        |mut sockets, entry| match sockets
             .insert(entry.username.clone(), PathBuf::from(&entry.socket))
-            .is_some()
         {
-            return Err(ConfigError::DuplicateRexUser(entry.username.clone()));
-        }
-    }
+            None => Ok(sockets),
+            Some(_) => Err(ConfigError::DuplicateRexUser(entry.username.clone())),
+        },
+    )?;
+    let rex = RexConfig {
+        ownership_file: rex_options
+            .ownership_file
+            .as_ref()
+            .map_or_else(|| RexConfig::default().ownership_file, PathBuf::from),
+        user_sockets,
+    };
     let default_auth = AuthOptions::default();
     let auth_options = server.auth.as_ref().unwrap_or(&default_auth);
     let mode = match auth_options.mode.as_deref() {
@@ -309,11 +315,11 @@ fn backend_options(
         None => AuthMode::default(),
         Some(value) => value
             .parse()
-            .map_err(|_| crate::config::auth::AuthConfigError::InvalidMode(value.to_owned()))?,
+            .map_err(|_| AuthConfigError::InvalidMode(value.to_owned()))?,
     };
     let timeout = auth_options.session_timeout.unwrap_or(3600.0);
     if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
-        return Err(crate::config::auth::AuthConfigError::InvalidSessionTimeout.into());
+        return Err(AuthConfigError::InvalidSessionTimeout.into());
     }
     let trusted_proxies = auth_options
         .trusted_proxies
@@ -321,13 +327,11 @@ fn backend_options(
         .unwrap_or_default()
         .iter()
         .map(|peer| {
-            peer.parse::<std::net::IpAddr>().map_err(|source| {
-                ConfigError::Authentication(
-                    crate::config::auth::AuthConfigError::InvalidProxyAddress {
-                        value: peer.clone(),
-                        source,
-                    },
-                )
+            peer.parse::<IpAddr>().map_err(|source| {
+                ConfigError::Authentication(AuthConfigError::InvalidProxyAddress {
+                    value: peer.clone(),
+                    source,
+                })
             })
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;

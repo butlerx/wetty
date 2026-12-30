@@ -1,5 +1,7 @@
 //! Authentication is enforced through the real router, not only the verifier.
 
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -7,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 use wetty_server::config::{AuthMode, Backend, Listen};
+use wetty_server::error::Error;
 use wetty_server::{Running, StartConfig};
 
 use crate::{ORIGIN, command_config, server_config};
@@ -30,14 +33,14 @@ async fn start(mode: AuthMode, lifetime: u64) -> Running {
 }
 
 /// A socket beside the stand-in client, with a name short enough for every platform.
-fn socket_path() -> std::path::PathBuf {
+fn socket_path() -> PathBuf {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).expect("random");
     crate::build_dir().join(format!("{:016x}.sock", u64::from_le_bytes(random)))
 }
 
 /// Stands in for a reverse proxy: a TCP address in front of `WeTTY`'s Unix socket.
-async fn proxy(socket: std::path::PathBuf) -> std::net::SocketAddr {
+async fn proxy(socket: PathBuf) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("proxy listens");
@@ -58,7 +61,7 @@ async fn proxy(socket: std::path::PathBuf) -> std::net::SocketAddr {
 /// The message a server refuses to start with.
 async fn refusal(config: StartConfig) -> String {
     match wetty_server::start(config).await {
-        Err(wetty_server::error::Error::Config(error)) => error.to_string(),
+        Err(Error::Config(error)) => error.to_string(),
         other => panic!("expected a refused configuration, got {other:?}"),
     }
 }
@@ -386,7 +389,7 @@ async fn shared_account_rex_is_refused_before_serving_untrusted_users() {
     assert!(
         matches!(
             wetty_server::start(config.clone()).await,
-            Err(wetty_server::error::Error::Config(_))
+            Err(Error::Config(_))
         ),
         "Rex requires explicit per-user socket configuration"
     );
@@ -399,10 +402,7 @@ async fn shared_account_rex_is_refused_before_serving_untrusted_users() {
             .into_owned();
         config.rex.user_sockets.insert(service_user, socket);
         assert!(
-            matches!(
-                wetty_server::start(config).await,
-                Err(wetty_server::error::Error::Config(_))
-            ),
+            matches!(wetty_server::start(config).await, Err(Error::Config(_))),
             "shell users must not run as the WeTTY service account"
         );
     }

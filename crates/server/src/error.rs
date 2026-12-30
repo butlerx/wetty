@@ -1,5 +1,7 @@
 //! [`Error`]: what stops the server from starting or serving.
 
+use std::io;
+
 use crate::config::ConfigError;
 
 #[derive(Debug, thiserror::Error)]
@@ -10,12 +12,12 @@ pub enum Error {
     Bind {
         address: String,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("couldn't load the SSL certificate and key")]
-    Tls(#[source] std::io::Error),
+    Tls(#[source] io::Error),
     #[error("couldn't install the metrics recorder")]
     Metrics(#[from] metrics_exporter_prometheus::BuildError),
     #[error("the server stopped")]
-    Serve(#[source] std::io::Error),
+    Serve(#[source] io::Error),
 }

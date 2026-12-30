@@ -1,6 +1,6 @@
 //! Whether `WeTTY` itself identifies visitors, before the terminal's own login.
 
-use std::net::IpAddr;
+use std::net::{AddrParseError, IpAddr};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ pub enum AuthConfigError {
     InvalidProxyAddress {
         value: String,
         #[source]
-        source: std::net::AddrParseError,
+        source: AddrParseError,
     },
     #[error(
         "Proxy authentication requires explicitly configured peer IPs in server.auth.trustedProxies"

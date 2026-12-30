@@ -1,6 +1,7 @@
 //! Terminal sessions against a running server, over each transport.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
+use std::pin::Pin;
 use std::time::Duration;
 
 use futures_util::{SinkExt, Stream, StreamExt};
@@ -8,6 +9,9 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use wetty_server::config::server::MissingOrigin;
+use wetty_server::config::{AuthConfig, AuthMode, Backend, Listen, OriginPolicy, RexConfig};
+use wetty_server::error::Error;
 use wetty_server::{Running, StartConfig};
 
 use crate::{ORIGIN, command_config, server_config};
@@ -18,10 +22,10 @@ async fn server(user: Option<&str>) -> Running {
     wetty_server::start(StartConfig {
         server: server_config("/"),
         commands: command_config(user),
-        backend: wetty_server::config::Backend::Auto,
-        rex: wetty_server::config::RexConfig::default(),
-        auth: wetty_server::config::AuthConfig {
-            mode: wetty_server::config::AuthMode::Disabled,
+        backend: Backend::Auto,
+        rex: RexConfig::default(),
+        auth: AuthConfig {
+            mode: AuthMode::Disabled,
             ..Default::default()
         },
     })
@@ -232,7 +236,7 @@ mod events {
     /// An open event stream, and the token that drives its session.
     struct Opened {
         token: String,
-        events: std::pin::Pin<Box<dyn Stream<Item = Seen> + Send>>,
+        events: Pin<Box<dyn Stream<Item = Seen> + Send>>,
     }
 
     fn client() -> reqwest::Client {
@@ -335,18 +339,16 @@ mod events {
     #[tokio::test]
     async fn a_same_origin_stream_without_origin_accepts_an_explicit_default_port() {
         let mut config = server_config("/");
-        config.origins = wetty_server::config::OriginPolicy::new(
-            ["https://wetty.example.com"],
-            wetty_server::config::server::MissingOrigin::SameOriginOnly,
-        )
-        .expect("valid origins");
+        config.origins =
+            OriginPolicy::new(["https://wetty.example.com"], MissingOrigin::SameOriginOnly)
+                .expect("valid origins");
         let running = wetty_server::start(StartConfig {
             server: config,
             commands: command_config(None),
-            backend: wetty_server::config::Backend::Auto,
-            rex: wetty_server::config::RexConfig::default(),
-            auth: wetty_server::config::AuthConfig {
-                mode: wetty_server::config::AuthMode::Disabled,
+            backend: Backend::Auto,
+            rex: RexConfig::default(),
+            auth: AuthConfig {
+                mode: AuthMode::Disabled,
                 ..Default::default()
             },
         })
@@ -449,44 +451,41 @@ mod events {
 /// connection: starting on the wildcard address must fail, not shadow it.
 #[tokio::test]
 async fn a_port_another_process_holds_on_loopback_is_refused() {
-    let squatter = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let squatter = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = squatter.local_addr().expect("address").port();
     let mut server = server_config("/");
-    server.listen = wetty_server::config::Listen::Tcp {
+    server.listen = Listen::Tcp {
         host: "0.0.0.0".into(),
         port,
     };
     let started = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
-        backend: wetty_server::config::Backend::Auto,
-        rex: wetty_server::config::RexConfig::default(),
-        auth: wetty_server::config::AuthConfig {
-            mode: wetty_server::config::AuthMode::Disabled,
+        backend: Backend::Auto,
+        rex: RexConfig::default(),
+        auth: AuthConfig {
+            mode: AuthMode::Disabled,
             ..Default::default()
         },
     })
     .await;
-    assert!(
-        matches!(started, Err(wetty_server::error::Error::Bind { .. })),
-        "{started:?}"
-    );
+    assert!(matches!(started, Err(Error::Bind { .. })), "{started:?}");
 }
 
 #[tokio::test]
 async fn the_wildcard_address_still_binds_a_free_port() {
     let mut server = server_config("/");
-    server.listen = wetty_server::config::Listen::Tcp {
+    server.listen = Listen::Tcp {
         host: "0.0.0.0".into(),
         port: 0,
     };
     let running = wetty_server::start(StartConfig {
         server,
         commands: command_config(None),
-        backend: wetty_server::config::Backend::Auto,
-        rex: wetty_server::config::RexConfig::default(),
-        auth: wetty_server::config::AuthConfig {
-            mode: wetty_server::config::AuthMode::Disabled,
+        backend: Backend::Auto,
+        rex: RexConfig::default(),
+        auth: AuthConfig {
+            mode: AuthMode::Disabled,
             ..Default::default()
         },
     })

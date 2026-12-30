@@ -1,13 +1,17 @@
 //! Account-isolated Rex workspaces. Untrusted shell users never share the service UID.
-#[path = "rex/accounts.rs"]
+
 mod accounts;
-#[path = "rex/ownership.rs"]
 mod ownership;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
+use bytes::Bytes;
 use rex::api::events::{ServerEvent, SessionEvent};
 use rex::api::{block, server, session, terminal, types};
 use rex::data::{TerminalChunk, TerminalStream};
@@ -19,6 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::config::backend::RexConfig;
 use crate::services::backends::{BackendError, RemoteInput, RemoteIo, Spawned};
+use crate::services::terminals::Utf8Decoder;
 use accounts::Account;
 use ownership::Ownership;
 
@@ -80,53 +85,44 @@ pub enum RexSetupError {
     )]
     SocketResolve {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error(
         "Cannot inspect Rex socket {path:?} for {account}: {source}. Start that account's Rex server and verify the socket path."
     )]
     SocketInspect {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error(
         "Cannot inspect Rex socket directory {path:?} for {account}: {source}. Check that the directory exists and WeTTY can traverse it."
     )]
     SocketDirectoryInspect {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("Rex socket {path:?} for {account} must have an absolute parent directory")]
-    InvalidSocketPath {
-        account: String,
-        path: std::path::PathBuf,
-    },
+    InvalidSocketPath { account: String, path: PathBuf },
     #[error(
         "Rex endpoint {path:?} for {account} is not a Unix socket. Configure the socket of that account's running Rex server."
     )]
-    NotUnixSocket {
-        account: String,
-        path: std::path::PathBuf,
-    },
+    NotUnixSocket { account: String, path: PathBuf },
     #[error(
         "Rex socket {path:?} for {account} is assigned more than once. Give each mapped account a distinct Rex server socket."
     )]
-    DuplicateSocket {
-        account: String,
-        path: std::path::PathBuf,
-    },
+    DuplicateSocket { account: String, path: PathBuf },
     #[error(
         "Unsafe Rex socket directory {path:?} for {account} (UID {uid}, mode {mode:o}). Use real directories owned by root, WeTTY, or the mapped account; remove group/world write access (root-owned sticky directories are allowed)."
     )]
     UnsafeDirectory {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         uid: u32,
         mode: u32,
     },
@@ -135,7 +131,7 @@ pub enum RexSetupError {
     )]
     SocketUidMismatch {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         actual_uid: u32,
         expected_uid: u32,
     },
@@ -144,7 +140,7 @@ pub enum RexSetupError {
     )]
     SocketPermissions {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         mode: u32,
     },
     #[error(
@@ -160,7 +156,7 @@ pub enum RexSetupError {
     )]
     Alias {
         account: String,
-        canonical: std::ffi::OsString,
+        canonical: OsString,
     },
     #[error(
         "Rex cannot run user workspaces as root ({account}). Map a separate non-root OS account."
@@ -180,7 +176,7 @@ pub enum RexSetupError {
         "Rex ownership file {path:?} must be an absolute filename beneath a service-private directory. Set server.rex.ownershipFile."
     )]
     InvalidOwnershipPath {
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
         source: RexError,
     },
@@ -189,7 +185,7 @@ pub enum RexSetupError {
     )]
     OwnershipInitialization {
         account: String,
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
         source: RexError,
     },
@@ -400,8 +396,8 @@ impl Drop for OpenPane {
     }
 }
 
-impl std::fmt::Debug for RexService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for RexService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RexService").finish_non_exhaustive()
     }
 }
@@ -414,26 +410,27 @@ impl RexService {
     /// Returns [`BackendError`] when any account, socket, or ownership directory is unsafe.
     pub async fn new(config: RexConfig) -> Result<Self, BackendError> {
         let accounts = tokio::task::spawn_blocking(move || {
-            let selected = accounts::configured(&config.user_sockets)?;
-            let mut accounts = BTreeMap::new();
-            for account in selected {
-                let path = account
-                    .ownership_path(&config.ownership_file)
-                    .map_err(|source| RexSetupError::InvalidOwnershipPath {
-                        path: config.ownership_file.clone(),
-                        source,
-                    })?;
-                let name = account.name.clone();
-                let child = SingleAccountService::load(account, &path).map_err(|source| {
-                    RexSetupError::OwnershipInitialization {
-                        account: name,
-                        path: path.clone(),
-                        source,
+            accounts::configured(&config.user_sockets)?
+                .into_iter()
+                .map(|account| {
+                    let path =
+                        account
+                            .ownership_path(&config.ownership_file)
+                            .map_err(|source| RexSetupError::InvalidOwnershipPath {
+                                path: config.ownership_file.clone(),
+                                source,
+                            })?;
+                    let name = account.name.clone();
+                    match SingleAccountService::load(account, &path) {
+                        Ok(service) => Ok((name, service)),
+                        Err(source) => Err(RexSetupError::OwnershipInitialization {
+                            account: name,
+                            path,
+                            source,
+                        }),
                     }
-                })?;
-                accounts.insert(child.inner.account.name.clone(), child);
-            }
-            Ok::<_, BackendError>(accounts)
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()
         })
         .await
         .map_err(|source| RexSetupError::InitializationJoin { source })??;
@@ -510,7 +507,7 @@ impl RexService {
 impl SingleAccountService {
     // Production calls this only after accounts::configured validates the OS setup.
     // Unit fixtures inject an Account for MockServer but use the same RPC identity checks.
-    fn load(account: Account, path: &std::path::Path) -> Result<Self, RexError> {
+    fn load(account: Account, path: &Path) -> Result<Self, RexError> {
         let ownership = Ownership::load(path, account.socket.clone())?;
         if ownership
             .assignments
@@ -1012,9 +1009,7 @@ impl Pane {
     }
 }
 
-async fn timed<T>(
-    future: impl std::future::Future<Output = Result<T, rex::Error>>,
-) -> Result<T, RexError> {
+async fn timed<T>(future: impl Future<Output = Result<T, rex::Error>>) -> Result<T, RexError> {
     tokio::time::timeout(RPC_TIMEOUT, future)
         .await
         .map_err(|_| RexError::Connection)?
@@ -1114,42 +1109,6 @@ fn require_native_owner(block: &Value, client_id: &str) -> Result<(), RexError> 
     }
 }
 
-/// Small streaming decoder: at most three incomplete UTF-8 bytes are carried.
-#[derive(Default)]
-struct Decoder {
-    carry: Vec<u8>,
-}
-impl Decoder {
-    fn decode(&mut self, bytes: &[u8]) -> String {
-        self.carry.extend_from_slice(bytes);
-        let mut consumed = self.carry.len();
-        if let Err(error) = std::str::from_utf8(&self.carry) {
-            // Find a trailing incomplete character even if an earlier byte was invalid.
-            let mut offset = error.valid_up_to();
-            loop {
-                match std::str::from_utf8(&self.carry[offset..]) {
-                    Ok(_) => break,
-                    Err(error) => {
-                        offset += error.valid_up_to();
-                        if let Some(length) = error.error_len() {
-                            offset += length;
-                        } else {
-                            consumed = offset;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let text = String::from_utf8_lossy(&self.carry[..consumed]).into_owned();
-        self.carry.drain(..consumed);
-        text
-    }
-    fn finish(&mut self) -> String {
-        String::from_utf8_lossy(&std::mem::take(&mut self.carry)).into_owned()
-    }
-}
-
 /// Detect Rex's Ghostty snapshot before exposing any native bytes to xterm.
 #[derive(Default)]
 enum SnapshotMode {
@@ -1161,7 +1120,7 @@ enum SnapshotMode {
 }
 
 impl SnapshotMode {
-    fn output(&mut self, next: bytes::Bytes) -> Option<bytes::Bytes> {
+    fn output(&mut self, next: Bytes) -> Option<Bytes> {
         const MAGIC: &[u8] = b"GHOSTSNP";
         match self {
             Self::Ghostty => None,
@@ -1189,7 +1148,7 @@ impl SnapshotMode {
                         None
                     } else {
                         *self = Self::Ansi;
-                        Some(bytes::Bytes::from(prefix))
+                        Some(Bytes::from(prefix))
                     }
                 }
             }
@@ -1214,8 +1173,8 @@ async fn run_terminal(
     mut io: RemoteIo,
 ) {
     let output_tx = io.output.clone();
-    let mut decoder = Decoder::default();
-    let mut bytes = bytes::Bytes::new();
+    let mut decoder = Utf8Decoder::default();
+    let mut bytes = Bytes::new();
     let mut output: Option<String> = None;
     let mut exited = None;
     let mut ended = false;
@@ -1271,7 +1230,7 @@ async fn run_terminal(
                 dirty = false;
                 render_at = None;
                 match snapshot {
-                    Ok(frame) => bytes = bytes::Bytes::from(frame),
+                    Ok(frame) => bytes = Bytes::from(frame),
                     // The program is over: report that rather than wait for a last redraw.
                     Err(_) if ended || exited.is_some() => {}
                     // An incomplete redraw would show the wrong screen; it fails explicitly.
@@ -1346,26 +1305,29 @@ async fn run_terminal(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
     use rex::testing::MockServer;
+
+    use super::*;
+    use crate::models::Dimensions;
 
     async fn fixture() -> (MockServer, SingleAccountService) {
         fixture_for("alice").await
     }
 
     async fn fixture_for(owner: &str) -> (MockServer, SingleAccountService) {
-        use std::os::unix::fs::PermissionsExt;
         let mock = MockServer::start().await;
         let Endpoint::Unix(socket) = mock.endpoint() else {
             panic!("Unix mock");
         };
         std::fs::set_permissions(
             socket.parent().expect("mock directory"),
-            std::fs::Permissions::from_mode(0o700),
+            Permissions::from_mode(0o700),
         )
         .expect("private mock directory");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("socket mode");
+        std::fs::set_permissions(&socket, Permissions::from_mode(0o600)).expect("socket mode");
         mock.reply(
             "server.whoami",
             serde_json::to_value(server::whoami::Output {
@@ -1670,12 +1632,12 @@ mod tests {
             alice_child
                 .inner
                 .account
-                .ownership_path(std::path::Path::new("/private/owners.json"))
+                .ownership_path(Path::new("/private/owners.json"))
                 .expect("alice store"),
             bob_child
                 .inner
                 .account
-                .ownership_path(std::path::Path::new("/private/owners.json"))
+                .ownership_path(Path::new("/private/owners.json"))
                 .expect("bob store")
         );
         for mock in [&alice_mock, &bob_mock] {
@@ -1760,7 +1722,6 @@ mod tests {
 
     #[tokio::test]
     async fn failed_ownership_save_destroys_only_the_unpublished_new_session() {
-        use std::os::unix::fs::symlink;
         let (mock, service) = fixture().await;
         let account = &service.inner.account;
         let path = account
@@ -1850,22 +1811,20 @@ mod tests {
     #[test]
     fn ghostty_magic_is_detected_across_chunks_without_emitting_binary_snapshot_bytes() {
         let mut mode = SnapshotMode::default();
-        assert!(mode.output(bytes::Bytes::from_static(b"GHO")).is_none());
+        assert!(mode.output(Bytes::from_static(b"GHO")).is_none());
         assert!(
-            mode.output(bytes::Bytes::from_static(b"STSNP\0binary snapshot"))
+            mode.output(Bytes::from_static(b"STSNP\0binary snapshot"))
                 .is_none()
         );
         assert!(matches!(mode, SnapshotMode::Ghostty));
         assert!(
-            mode.output(bytes::Bytes::from_static(
-                b"live output is a change notification"
-            ))
-            .is_none()
+            mode.output(Bytes::from_static(b"live output is a change notification"))
+                .is_none()
         );
         let mut ansi = SnapshotMode::default();
         assert_eq!(
-            ansi.output(bytes::Bytes::from_static(b"screen")),
-            Some(bytes::Bytes::from_static(b"screen"))
+            ansi.output(Bytes::from_static(b"screen")),
+            Some(Bytes::from_static(b"screen"))
         );
         assert!(matches!(ansi, SnapshotMode::Ansi));
     }
@@ -1972,7 +1931,7 @@ mod tests {
             .terminal
             .write(b"echo hi\n".to_vec())
             .expect("input");
-        spawned.terminal.resize(crate::models::Dimensions {
+        spawned.terminal.resize(Dimensions {
             cols: 100,
             rows: 40,
         });
@@ -2144,11 +2103,8 @@ mod tests {
                 .all(|r| !r.method.starts_with("com.superlogical.terminal."))
         );
         assert_eq!(
-            pane.input(RemoteInput::Resize(crate::models::Dimensions {
-                cols: 0,
-                rows: 24
-            }))
-            .await,
+            pane.input(RemoteInput::Resize(Dimensions { cols: 0, rows: 24 }))
+                .await,
             Ok(())
         );
         assert!(
@@ -2325,7 +2281,7 @@ mod tests {
 
     #[test]
     fn utf8_output_spans_snapshots_and_stream_chunks() {
-        let mut decoder = Decoder::default();
+        let mut decoder = Utf8Decoder::default();
         let mut output = String::new();
         for byte in "é€😀".as_bytes() {
             output.push_str(&decoder.decode(&[*byte]));

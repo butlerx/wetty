@@ -8,12 +8,13 @@ pub mod problem;
 pub mod terminals;
 pub mod workspace;
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
+use axum_server::tls_rustls::RustlsConfig;
 use http::StatusCode;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
@@ -90,7 +91,7 @@ pub fn router(state: AppState, server: &ServerConfig) -> Router {
 /// A bound listener, ready to serve.
 pub enum Listener {
     Tcp(tokio::net::TcpListener),
-    Tls(std::net::TcpListener, axum_server::tls_rustls::RustlsConfig),
+    Tls(TcpListener, RustlsConfig),
     #[cfg(unix)]
     Unix(tokio::net::UnixListener),
 }

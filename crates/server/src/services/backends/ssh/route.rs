@@ -1,5 +1,6 @@
 //! Reaching an SSH server: directly, through other servers, or through a program.
 
+use std::io::ErrorKind;
 use std::net::{Shutdown, TcpStream as StdTcpStream};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -11,10 +12,10 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader}
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 
-use super::config::{CommandLine, Files, MatchExec, Proxy, Resolved};
+use super::config::{self, CommandLine, Files, MatchExec, Proxy, Resolved};
 use super::host_keys::{HostKeyCheck, ServerHandler};
 use super::notices::Notices;
-use super::{BackendError, SshBackendError, WINDOW_SIZE};
+use super::{BackendError, SshBackendError, WINDOW_SIZE, closed};
 
 /// How many servers a connection may pass through, its destination included.
 const MAX_HOPS: usize = 8;
@@ -69,7 +70,7 @@ fn jump(files: &Files, entry: &str, exec: MatchExec) -> Result<Resolved, Backend
             source,
         })?;
     let line = CommandLine {
-        alias: &super::config::host(host)?,
+        alias: &config::host(host)?,
         port,
         user,
         ..CommandLine::default()
@@ -151,7 +152,7 @@ pub(super) async fn connect(
     let handler = ServerHandler::new(check, notices.clone());
     let handle = client::connect_stream(Arc::new(config), stream, handler)
         .await
-        .map_err(super::closed)?;
+        .map_err(closed)?;
     Ok(Connected {
         handle,
         _carrier: carrier,
@@ -199,7 +200,7 @@ fn run_proxy(command: &str, notices: &Notices) -> Result<(Box<dyn Stream>, Child
         .kill_on_drop(true)
         .spawn()
         .map_err(failed)?;
-    let closed = || failed(std::io::ErrorKind::BrokenPipe.into());
+    let closed = || failed(ErrorKind::BrokenPipe.into());
     let input = child.stdin.take().ok_or_else(closed)?;
     let output = child.stdout.take().ok_or_else(closed)?;
     let errors = child.stderr.take().ok_or_else(closed)?;

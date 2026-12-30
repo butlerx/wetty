@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -24,7 +25,7 @@ use tokio::sync::mpsc;
 use super::{Browser, Delivery, Outgoing, Session, deliver, start};
 use crate::models::{ClientEvent, ServerControl};
 use crate::routes::problem::problem;
-use crate::services::auth::Authorized;
+use crate::services::auth::{AuthError, Authorized};
 use crate::services::sessions::Incoming;
 use crate::state::AppState;
 
@@ -63,7 +64,7 @@ impl Streams {
             .map(|entry| entry.inbox.clone())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, StreamEntry>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, StreamEntry>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -111,7 +112,7 @@ fn token() -> Option<String> {
 pub async fn stream(State(state): State<Arc<AppState>>, Browser(connection): Browser) -> Response {
     let terminals = state.terminals();
     let Some(authorization) = connection.authorization.clone() else {
-        return crate::services::auth::AuthError::Unauthorized.into_response();
+        return AuthError::Unauthorized.into_response();
     };
     let owner = authorization.identity().username.clone();
     let Session { inbox, outbox } = start(&state, connection);
@@ -145,7 +146,7 @@ pub async fn stream(State(state): State<Arc<AppState>>, Browser(connection): Bro
 /// The stream as a response that no proxy buffers or rewrites.
 fn sse(
     events: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
-    keepalive: std::time::Duration,
+    keepalive: Duration,
 ) -> Response {
     let headers = [
         (

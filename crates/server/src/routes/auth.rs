@@ -4,15 +4,14 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
-use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::middleware::from_fn;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
-use http::header::CACHE_CONTROL;
-use http::{HeaderMap, HeaderValue, StatusCode};
+use http::{HeaderMap, StatusCode};
 
 use crate::config::BasePath;
+use crate::middleware::no_store;
 use crate::services::auth::{AuthError, Authorized, LoginResult};
 use crate::state::AppState;
 
@@ -24,7 +23,7 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
         .route(&base.join("/auth/logout"), post(logout))
         .layer(DefaultBodyLimit::max(8 * 1024))
         // Covers extractor errors as well as successful responses.
-        .layer(middleware::from_fn(no_store))
+        .layer(from_fn(no_store))
 }
 
 async fn login(
@@ -43,12 +42,4 @@ async fn logout(
 ) -> Result<StatusCode, AuthError> {
     state.auth().revoke(&headers)?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn no_store(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }

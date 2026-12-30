@@ -212,6 +212,7 @@ impl<C: Client> Prompter for Visitor<'_, C> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use super::*;
     use crate::services::sessions::Gone;
@@ -326,7 +327,7 @@ mod tests {
         let mut visitor = Visitor::new(&screen, &mut rx);
         tx.send(input("too early\r")).await.expect("queued");
         visitor
-            .attend(tokio::time::sleep(std::time::Duration::from_millis(50)))
+            .attend(tokio::time::sleep(Duration::from_millis(50)))
             .await
             .expect("still here");
         tx.send(input("secrex\u{7f}t\r")).await.expect("queued");
@@ -366,7 +367,7 @@ mod tests {
             .expect("queued");
         let mut visitor = Visitor::new(&screen, &mut rx);
         visitor
-            .attend(tokio::time::sleep(std::time::Duration::from_millis(50)))
+            .attend(tokio::time::sleep(Duration::from_millis(50)))
             .await
             .expect("still here");
         assert_eq!(

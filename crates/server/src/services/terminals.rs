@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, oneshot};
 
+pub(crate) use decoder::Utf8Decoder;
 pub use env::EnvSplit;
 
 use crate::models::Dimensions;
-use decoder::Utf8Decoder;
 use gate::Gate;
 
 /// Output chunks waiting for the session. The reader blocks when it is full,

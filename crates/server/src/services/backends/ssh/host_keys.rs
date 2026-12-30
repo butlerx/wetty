@@ -1,7 +1,10 @@
 //! Whether to trust the key an SSH server presents.
 
 use std::borrow::Cow;
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -312,15 +315,15 @@ impl HostKeyCheck {
     }
 
     /// Adds the host's key to `path`, creating the file and its folder.
-    fn remember(&self, key: &PublicKey, path: &Path) -> std::io::Result<()> {
+    fn remember(&self, key: &PublicKey, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
-            let mut builder = std::fs::DirBuilder::new();
+            let mut builder = DirBuilder::new();
             builder.recursive(true);
             #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.mode(0o700);
             builder.create(folder)?;
         }
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = OpenOptions::new()
             .read(true)
             .append(true)
             .create(true)
@@ -335,11 +338,11 @@ impl HostKeyCheck {
         let host = self.recorded_name();
         let encoded = PublicKey::from(key.key_data().clone())
             .to_openssh()
-            .map_err(std::io::Error::other)?;
+            .map_err(io::Error::other)?;
         let line = format!("{separator}{host} {encoded}\n");
         // Never grow the file past what the next connection is willing to read.
         if length + line.len() as u64 > config::MAX_FILE_BYTES {
-            return Err(std::io::Error::other("the file is full"));
+            return Err(io::Error::other("the file is full"));
         }
         // One write, so other programs never see part of a line.
         file.write_all(line.as_bytes())
@@ -355,10 +358,12 @@ impl HostKeyCheck {
         let check = self.clone();
         let records = tokio::task::spawn_blocking(move || {
             let present = check.present_files()?;
-            let mut records = Self::records(&check.recorded_name(), &present);
-            if check.alias.is_none() && check.port != 22 {
-                records.extend(Self::records(&check.host.to_lowercase(), &present));
-            }
+            let portless = (check.alias.is_none() && check.port != 22)
+                .then(|| Self::records(&check.host.to_lowercase(), &present));
+            let records: Vec<_> = Self::records(&check.recorded_name(), &present)
+                .into_iter()
+                .chain(portless.into_iter().flatten())
+                .collect();
             Ok::<_, SshBackendError>(records)
         })
         .await
@@ -462,6 +467,8 @@ impl client::Handler for ServerHandler {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use super::super::testing::{TestFile, config, private_key, public_key};
     use super::*;
     use crate::services::commands;
@@ -571,7 +578,6 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_and_unparseable_revocations_have_concrete_categories() {
-        use std::error::Error;
         let malformed = TestFile::new("@revoked target.example.com\n");
         let mut check = HostKeyCheck {
             alias: None,

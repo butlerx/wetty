@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Request, State, rejection::JsonRejection};
-use axum::middleware::{self, Next};
+use axum::extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection};
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use http::header::CACHE_CONTROL;
-use http::{HeaderValue, StatusCode};
+use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{BasePath, backend::BackendKind};
+use crate::middleware::no_store;
 use crate::services::auth::Authorized;
 use crate::services::rex::{RexError, RexService, WorkspaceAction};
 use crate::state::AppState;
@@ -29,7 +29,7 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
         )
         .layer(DefaultBodyLimit::max(8 * 1024))
         // Also covers auth/path/body extractor errors, not only handler responses.
-        .layer(middleware::from_fn(no_store))
+        .layer(from_fn(no_store))
 }
 
 #[derive(Serialize)]
@@ -184,21 +184,16 @@ async fn destroy(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn no_store(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use axum::body::Body;
+    use http::Request;
+    use http::header::CACHE_CONTROL;
     use http_body_util::BodyExt;
     use serde_json::json;
     use tower::ServiceExt;
+
+    use super::*;
 
     #[test]
     fn workspace_errors_implement_std_error_and_derive_safe_messages() {
@@ -217,7 +212,7 @@ mod tests {
         let app = Router::new()
             .route("/denied", get(|| async { Error::Rex(RexError::NotFound) }))
             .route("/auth", get(|| async { StatusCode::UNAUTHORIZED }))
-            .layer(middleware::from_fn(no_store));
+            .layer(from_fn(no_store));
         for path in ["/denied", "/auth"] {
             let response = app
                 .clone()
@@ -256,7 +251,7 @@ mod tests {
         let app = Router::new()
             .route("/", axum::routing::post(decode))
             .layer(DefaultBodyLimit::max(8 * 1024))
-            .layer(middleware::from_fn(no_store));
+            .layer(from_fn(no_store));
         let response = app
             .oneshot(
                 Request::builder()

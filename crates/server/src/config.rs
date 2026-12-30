@@ -16,6 +16,10 @@ pub use server::{
 };
 pub use ssh::{Secret, SshConfig};
 
+use crate::models::OriginError;
+use crate::services::backends::BackendError;
+use auth::AuthConfigError;
+
 /// A configuration the server can't start with.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -24,9 +28,9 @@ pub enum ConfigError {
     )]
     NoAllowedOrigins,
     #[error("Invalid allowed origin")]
-    InvalidOrigin(#[from] crate::models::OriginError),
+    InvalidOrigin(#[from] OriginError),
     #[error("Invalid frame ancestor {0}")]
-    InvalidFrameAncestor(crate::models::OriginError),
+    InvalidFrameAncestor(OriginError),
     #[error(
         "SSL is not supported when listening on a Unix socket: use a TCP port, or terminate TLS in a proxy"
     )]
@@ -36,9 +40,9 @@ pub enum ConfigError {
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
     #[error("{0}")]
-    Backend(#[from] crate::services::backends::BackendError),
+    Backend(#[from] BackendError),
     #[error("{0}")]
-    Authentication(#[from] crate::config::auth::AuthConfigError),
+    Authentication(#[from] AuthConfigError),
     #[error("{0:?} is not a terminal backend: use auto, pty, ssh or rex")]
     InvalidBackend(String),
     #[error("Rex account {0} is mapped more than once; give each account exactly one socket")]

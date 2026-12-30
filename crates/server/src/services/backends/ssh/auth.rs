@@ -1,14 +1,18 @@
 //! Signing in to the SSH server on the live connection, asking the visitor for
 //! whatever it needs, in the way the OpenSSH client does.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
+#[cfg(unix)]
+use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_key::public::KeyData;
 use russh::keys::{self, Certificate, HashAlg, PrivateKeyWithHashAlg, agent::client::AgentClient};
 use russh::{MethodKind, MethodSet};
+use strum::EnumString;
 use tokio::time::timeout;
 
 use super::host_keys::ServerHandler;
@@ -25,23 +29,16 @@ const MAX_PASSPHRASES: usize = 3;
 /// Bounds a server that keeps asking for one more thing.
 const MAX_STEPS: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnumString)]
+#[strum(serialize_all = "kebab-case")]
 pub(super) enum Method {
+    #[strum(serialize = "publickey")]
     PublicKey,
     KeyboardInteractive,
     Password,
 }
 
 impl Method {
-    fn parse(name: &str) -> Option<Self> {
-        match name {
-            "publickey" => Some(Self::PublicKey),
-            "keyboard-interactive" => Some(Self::KeyboardInteractive),
-            "password" => Some(Self::Password),
-            _ => None,
-        }
-    }
-
     const fn kind(self) -> MethodKind {
         match self {
             Self::PublicKey => MethodKind::PublicKey,
@@ -60,17 +57,22 @@ pub(super) fn methods(auth: &str) -> Result<Vec<Method>, BackendError> {
             Method::Password,
         ]);
     }
-    let mut methods = Vec::new();
-    for name in auth.split(',').map(str::trim) {
-        match Method::parse(name) {
-            Some(method) if !methods.contains(&method) => methods.push(method),
-            Some(_) => {}
-            None => tracing::warn!(
-                method = name,
-                "ignoring an unsupported SSH authentication method"
-            ),
-        }
-    }
+    let mut seen = HashSet::new();
+    let methods: Vec<Method> = auth
+        .split(',')
+        .map(str::trim)
+        .filter_map(|name| {
+            name.parse()
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        method = name,
+                        "ignoring an unsupported SSH authentication method"
+                    );
+                })
+                .ok()
+        })
+        .filter(|method| seen.insert(*method))
+        .collect();
     if methods.is_empty() {
         return Err(SshBackendError::UnsupportedAuthenticationMethod {
             method: auth.to_owned(),
@@ -656,8 +658,6 @@ async fn authenticate_agent(
     user: &str,
     offer: &AgentOffer<'_>,
 ) -> Result<AgentResult, BackendError> {
-    use keys::agent::AgentIdentity;
-
     let mut result = AgentResult::default();
     let connection = match offer.agent {
         config::Agent::Disabled => return Ok(result),

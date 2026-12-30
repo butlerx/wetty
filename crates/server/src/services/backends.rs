@@ -1,11 +1,12 @@
 //! Common terminal I/O. Only the PTY implementation owns a local child process.
 
+pub mod ssh;
+
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::models::{Dimensions, SessionEnd};
+use crate::services::rex::{RexError, RexSetupError};
 use crate::services::terminals::{self, EnvSplit, InputDropped, SpawnError};
-
-pub mod ssh;
 
 /// Talks to the visitor while a terminal is being opened.
 pub trait Prompter: Send {
@@ -200,9 +201,9 @@ pub enum BackendError {
     #[error("{0}")]
     Pty(#[from] SpawnError),
     #[error("{0}")]
-    Rex(#[from] crate::services::rex::RexError),
+    Rex(#[from] RexError),
     #[error("{0}")]
-    RexSetup(#[from] crate::services::rex::RexSetupError),
+    RexSetup(#[from] RexSetupError),
     #[error("Select an authenticated Rex session and terminal block before opening a terminal.")]
     RexSelection,
 }
@@ -215,49 +216,37 @@ impl From<SessionEnd> for BackendError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::error::Error;
+    use std::io;
+
+    use super::*;
 
     #[test]
     fn backend_wrappers_retain_concrete_error_sources() {
         let pty: BackendError =
-            SpawnError::OpenPty(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
-                .into();
+            SpawnError::OpenPty(io::Error::from(io::ErrorKind::PermissionDenied).into()).into();
         assert!(matches!(&pty, BackendError::Pty(SpawnError::OpenPty(_))));
         let spawn = pty.source().expect("PTY source");
         assert!(spawn.is::<SpawnError>());
-        assert!(
-            spawn
-                .source()
-                .expect("vendor source")
-                .is::<std::io::Error>()
-        );
+        assert!(spawn.source().expect("vendor source").is::<io::Error>());
 
-        let rex: BackendError = crate::services::rex::RexError::Storage.into();
-        assert!(matches!(
-            rex,
-            BackendError::Rex(crate::services::rex::RexError::Storage)
-        ));
+        let rex: BackendError = RexError::Storage.into();
+        assert!(matches!(rex, BackendError::Rex(RexError::Storage)));
         assert!(
             rex.source()
                 .expect("generic runtime Rex source")
-                .is::<crate::services::rex::RexError>()
+                .is::<RexError>()
         );
 
-        let setup: BackendError = crate::services::rex::RexSetupError::OwnershipInitialization {
+        let setup: BackendError = RexSetupError::OwnershipInitialization {
             account: "alice".into(),
             path: "/private/ownership.alice".into(),
-            source: crate::services::rex::RexError::Storage,
+            source: RexError::Storage,
         }
         .into();
         let cause = setup.source().expect("setup source");
-        assert!(cause.is::<crate::services::rex::RexSetupError>());
-        assert!(
-            cause
-                .source()
-                .expect("ownership source")
-                .is::<crate::services::rex::RexError>()
-        );
+        assert!(cause.is::<RexSetupError>());
+        assert!(cause.source().expect("ownership source").is::<RexError>());
     }
 
     #[tokio::test]

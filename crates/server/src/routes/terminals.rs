@@ -12,6 +12,7 @@
 pub mod events;
 pub mod websocket;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use crate::config::{AuthMode, BasePath};
 use crate::models::ClientEvent;
 use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
+use crate::services::auth::AuthError;
 use crate::services::commands::Connection;
 use crate::services::sessions::{Client, Gone, Incoming};
 use crate::shutdown::Shutdown;
@@ -190,7 +192,7 @@ fn page(query: Option<&str>) -> Option<String> {
 pub struct Browser(Connection);
 
 impl FromRequestParts<Arc<AppState>> for Browser {
-    type Rejection = crate::services::auth::AuthError;
+    type Rejection = AuthError;
 
     fn from_request_parts(
         parts: &mut Parts,
@@ -213,7 +215,7 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                 .map(|query| {
                     url::form_urlencoded::parse(query.as_bytes())
                         .into_owned()
-                        .collect::<std::collections::HashMap<_, _>>()
+                        .collect::<HashMap<_, _>>()
                 })
                 .unwrap_or_default();
             let connection = Connection {

@@ -17,11 +17,19 @@ pub mod shutdown;
 pub mod state;
 pub mod telemetry;
 
-use std::net::SocketAddr;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+#[cfg(unix)]
+use std::path::Path;
+use std::time::Duration;
 
+use axum_server::tls_rustls::RustlsConfig;
+use config::auth::AuthConfigError;
 use config::{
-    AuthConfig, AuthMode, Backend, BackendKind, CommandConfig, Listen, ProxyPeers, RexConfig,
-    ServerConfig,
+    AuthConfig, AuthMode, Backend, BackendKind, CommandConfig, ConfigError, Listen, ProxyPeers,
+    RexConfig, ServerConfig,
 };
 use error::Error;
 use routes::Listener;
@@ -152,9 +160,7 @@ fn check_auth(
     backend: BackendKind,
     auth: &AuthConfig,
     commands: &CommandConfig,
-) -> Result<(), config::auth::AuthConfigError> {
-    use config::auth::AuthConfigError;
-
+) -> Result<(), AuthConfigError> {
     if backend == BackendKind::Rex
         && (auth.mode != AuthMode::Proxy || auth.proxy_peers != ProxyPeers::UnixSocket)
     {
@@ -170,9 +176,7 @@ fn check_auth(
     {
         return Err(AuthConfigError::SharedCommand(commands.command.clone()));
     }
-    if auth.session_timeout.is_zero()
-        || auth.session_timeout > std::time::Duration::from_secs(86400)
-    {
+    if auth.session_timeout.is_zero() || auth.session_timeout > Duration::from_secs(86400) {
         return Err(AuthConfigError::InvalidSessionTimeout);
     }
     if backend == BackendKind::Ssh && auth.mode == AuthMode::Disabled {
@@ -192,11 +196,7 @@ fn check_auth(
 
 /// Over TCP a proxy is known only by its address, so there must be one, and it
 /// can't be one that every local user shares.
-fn check_trusted_proxies(
-    proxies: &[std::net::IpAddr],
-) -> Result<(), config::auth::AuthConfigError> {
-    use config::auth::AuthConfigError;
-
+fn check_trusted_proxies(proxies: &[IpAddr]) -> Result<(), AuthConfigError> {
     if proxies.is_empty() {
         return Err(AuthConfigError::MissingTrustedProxies);
     }
@@ -225,10 +225,10 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
         (Listen::Tcp { host, port }, Some(tls)) => {
             // Installed once per process; a second call finds it already there.
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+            let config = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
                 .await
                 .map_err(Error::Tls)?;
-            let listener = std::net::TcpListener::bind((host.as_str(), *port))
+            let listener = TcpListener::bind((host.as_str(), *port))
                 .and_then(|listener| {
                     refuse_shadowed_loopback(listener.local_addr()?)?;
                     listener.set_nonblocking(true).map(|()| listener)
@@ -252,12 +252,12 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
         #[cfg(not(unix))]
         (Listen::Unix(path), None) => Err(Error::Bind {
             address: path.display().to_string(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
+            source: io::Error::new(
+                io::ErrorKind::Unsupported,
                 "Unix sockets need a Unix system",
             ),
         }),
-        (Listen::Unix(_), Some(_)) => Err(config::ConfigError::TlsOnUnixSocket.into()),
+        (Listen::Unix(_), Some(_)) => Err(ConfigError::TlsOnUnixSocket.into()),
     }
 }
 
@@ -269,9 +269,7 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
 /// gets every `localhost` connection while `WeTTY` reports that it started.
 /// Linux refuses that bind itself. A loopback socket that binds beside our
 /// own wildcard one shows the port is ours; one that can't, that it isn't.
-fn refuse_shadowed_loopback(bound: std::net::SocketAddr) -> std::io::Result<()> {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-
+fn refuse_shadowed_loopback(bound: SocketAddr) -> io::Result<()> {
     if !cfg!(any(
         target_os = "macos",
         target_os = "ios",
@@ -297,7 +295,7 @@ fn refuse_shadowed_loopback(bound: std::net::SocketAddr) -> std::io::Result<()> 
     )?;
     probe.set_reuse_address(true)?;
     probe.bind(&loopback.into()).map_err(|error| {
-        std::io::Error::new(
+        io::Error::new(
             error.kind(),
             format!(
                 "another process is listening on {loopback} and would get every localhost connection"
@@ -308,8 +306,7 @@ fn refuse_shadowed_loopback(bound: std::net::SocketAddr) -> std::io::Result<()> 
 
 /// Removes a socket file left by a previous run. Anything else at the path is left alone.
 #[cfg(unix)]
-fn remove_stale_socket(path: &std::path::Path) {
-    use std::os::unix::fs::FileTypeExt;
+fn remove_stale_socket(path: &Path) {
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
         let _ = std::fs::remove_file(path);
     }

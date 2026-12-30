@@ -4,6 +4,7 @@ use axum::body::Body;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
+use wetty_server::config::AuthMode;
 use wetty_server::middleware::{OriginGuard, SecurityHeaders};
 use wetty_server::routes::terminals::Terminals;
 use wetty_server::routes::{self, pages::Page};
@@ -22,7 +23,7 @@ fn app(base: &str) -> axum::Router {
             &server.title,
             server.transport,
             server.assets,
-            wetty_server::config::AuthMode::Disabled,
+            AuthMode::Disabled,
         ),
         OriginGuard::new(server.origins.clone(), &server.base),
         SecurityHeaders::new(&server.framing, false),
