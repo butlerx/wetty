@@ -4,8 +4,8 @@ mod accounts;
 #[path = "rex/ownership.rs"]
 mod ownership;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use rex::api::events::{ServerEvent, SessionEvent};
@@ -39,6 +39,10 @@ pub enum RexError {
         "The workspace action could not complete. A native client may control the pane; release it and refresh before retrying."
     )]
     Conflict,
+    #[error(
+        "This pane is already open in another browser tab or window. Close it there, then reconnect."
+    )]
+    PaneOpen,
     #[error(
         "Cannot connect to or verify Rex. Ask the administrator to check the per-user socket mapping, Rex server, and server logs."
     )]
@@ -361,6 +365,39 @@ struct Inner {
     // This mutex covers the complete read/check/RPC/update/fsync transaction.
     ownership: Mutex<Ownership>,
     client: Mutex<Option<Client>>,
+    open_panes: OpenPanes,
+}
+
+/// The panes browsers have open, by block ID. All of an account's browser tabs
+/// share one Rex client, which may hold a single connection to each pane.
+#[derive(Clone, Debug, Default)]
+struct OpenPanes(Arc<StdMutex<BTreeSet<String>>>);
+
+impl OpenPanes {
+    /// Claims a pane until the returned guard is dropped.
+    fn claim(&self, block_id: &str) -> Result<OpenPane, RexError> {
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.insert(block_id.to_owned())
+            .then(|| OpenPane {
+                panes: self.clone(),
+                block_id: block_id.to_owned(),
+            })
+            .ok_or(RexError::PaneOpen)
+    }
+}
+
+/// Keeps a pane claimed while a browser has it open.
+#[derive(Debug)]
+struct OpenPane {
+    panes: OpenPanes,
+    block_id: String,
+}
+
+impl Drop for OpenPane {
+    fn drop(&mut self) {
+        let mut open = self.panes.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.remove(&self.block_id);
+    }
 }
 
 impl std::fmt::Debug for RexService {
@@ -488,6 +525,7 @@ impl SingleAccountService {
                 account,
                 ownership: Mutex::new(ownership),
                 client: Mutex::new(None),
+                open_panes: OpenPanes::default(),
             }),
         })
     }
@@ -824,6 +862,7 @@ impl SingleAccountService {
             return Err(RexError::Invalid);
         }
         require_native_owner(target, &attached.client_id)?;
+        let open = self.inner.open_panes.claim(block_id)?;
         let claimed = timed(client.call(session::OwnBlock {
             session_id: id.to_owned(),
             block_ids: vec![Some(block_id.to_owned())],
@@ -848,6 +887,7 @@ impl SingleAccountService {
             host,
             block,
             access: Access::Stale,
+            _open: open,
         };
         tokio::spawn(run_terminal(pane, events, stream, io));
         Ok(spawned)
@@ -874,6 +914,7 @@ struct Pane {
     host: String,
     block: BlockRef,
     access: Access,
+    _open: OpenPane,
 }
 
 impl Pane {
@@ -1398,6 +1439,19 @@ mod tests {
         assert!(RexService::new(config).await.is_err());
         assert!(mock.requests().is_empty());
         assert!(mock.hellos().is_empty());
+    }
+
+    #[test]
+    fn a_pane_is_open_in_one_browser_tab_at_a_time() {
+        let panes = OpenPanes::default();
+        let first = panes.claim("block:one").expect("free");
+        assert_eq!(
+            panes.claim("block:one").expect_err("taken"),
+            RexError::PaneOpen
+        );
+        assert!(panes.claim("block:two").is_ok());
+        drop(first);
+        assert!(panes.claim("block:one").is_ok());
     }
 
     #[tokio::test]
@@ -2066,6 +2120,7 @@ mod tests {
             host: store.server_id().expect("bound host").to_owned(),
             block: BlockRef::new("session:alice", "block:one"),
             access: Access::Stale,
+            _open: OpenPanes::default().claim("block:one").expect("free"),
         }
     }
 

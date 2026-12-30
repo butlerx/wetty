@@ -216,6 +216,7 @@ boundary. Do not put a network URL in `userSockets` or assume that mounting a ho
 - **Rex setup failure:** correct the account/socket mapping and start the account's Rex server. Startup diagnostics
   identify the failed validation.
 - **Ownership storage unavailable:** check directory/file permissions, server binding, and single-writer lock.
+- **Pane already open:** a pane opens in one browser tab at a time. Close it in the other tab, then use Reconnect.
 - **Workspace conflict:** release the pane from the native client, refresh, and retry.
 
 Credential failures and unavailable/unauthorized workspace IDs intentionally remain indistinguishable. Detailed setup

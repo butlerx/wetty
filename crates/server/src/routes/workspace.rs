@@ -68,6 +68,11 @@ impl IntoResponse for Error {
                 "workspace-conflict",
                 "The workspace action could not complete. A native client may control the pane; release it and refresh before retrying.",
             ),
+            Self::Rex(RexError::PaneOpen) => (
+                StatusCode::CONFLICT,
+                "workspace-pane-open",
+                "This pane is already open in another browser tab or window. Close it there, then reconnect.",
+            ),
             Self::Rex(RexError::Storage) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "workspace-storage-unavailable",
