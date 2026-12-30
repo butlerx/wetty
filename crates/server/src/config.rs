@@ -14,7 +14,7 @@ pub use backend::{BackendKind, RexConfig};
 pub use server::{
     AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
 };
-pub use ssh::{Secret, SshConfig};
+pub use ssh::{Secret, SshConfig, SshConfigOverrides};
 
 /// A configuration the server can't start with.
 #[derive(Debug, thiserror::Error)]

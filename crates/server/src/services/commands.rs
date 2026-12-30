@@ -168,6 +168,7 @@ mod tests {
                 pass: None,
                 key: None,
                 config: None,
+                config_overrides: crate::config::SshConfigOverrides::default(),
             },
             command: "login".into(),
             force_ssh: false,

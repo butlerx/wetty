@@ -87,7 +87,7 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('ssh-config', {
-    description: 'legacy OpenSSH configuration file (-F); rejected by the in-process SSH backend',
+    description: 'OpenSSH config file: host aliases, users, ports, identities and known-host settings',
     type: 'string',
   })
   .option('force-ssh', {

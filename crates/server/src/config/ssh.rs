@@ -2,6 +2,14 @@
 
 use std::fmt;
 
+/// Which `WeTTY` options were explicitly provided, rather than supplied as defaults.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SshConfigOverrides {
+    pub port: bool,
+    pub auth: bool,
+    pub known_hosts: bool,
+}
+
 /// SSH connection options.
 #[derive(Debug, Clone)]
 pub struct SshConfig {
@@ -21,6 +29,7 @@ pub struct SshConfig {
     pub key: Option<String>,
     /// An alternative `ssh_config` (`ssh -F`).
     pub config: Option<String>,
+    pub config_overrides: SshConfigOverrides,
 }
 
 /// A value that must not reach logs. `Debug` prints `[redacted]`.

@@ -1,17 +1,14 @@
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-
 import { isDev } from './environment.js';
 import type { Authentication, SSH, Server } from './types.js';
 
 export const sshDefault: SSH = {
   user: process.env.SSHUSER ?? '',
   host: process.env.SSHHOST ?? 'localhost',
-  auth: process.env.SSHAUTH ?? 'password',
+  auth: process.env.SSHAUTH,
   pass: process.env.SSHPASS ?? undefined,
   key: process.env.SSHKEY ?? undefined,
-  port: parseInt(process.env.SSHPORT ?? '22', 10),
-  knownHosts: process.env.KNOWNHOSTS ?? join(homedir(), '.ssh', 'known_hosts'),
+  port: process.env.SSHPORT === undefined ? undefined : parseInt(process.env.SSHPORT, 10),
+  knownHosts: process.env.KNOWNHOSTS,
   allowRemoteHosts: false,
   allowRemoteCommand: false,
   config: process.env.SSHCONFIG ?? undefined,

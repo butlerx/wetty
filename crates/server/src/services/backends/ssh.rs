@@ -17,6 +17,8 @@ use super::{BackendError, RemoteInput, RemoteIo, Spawned};
 use crate::config::CommandConfig;
 use crate::services::commands;
 
+mod config;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,10 +53,36 @@ pub enum SshBackendError {
     UnsupportedAuthenticationMethod { method: String },
     #[error("duplicate SSH authentication method {method:?}")]
     DuplicateAuthenticationMethod { method: String },
+    #[error("Cannot read SSH config {path:?}: {source}")]
+    ConfigRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Cannot parse SSH config {path:?}: {source}")]
+    ConfigParse {
+        path: PathBuf,
+        #[source]
+        source: Box<ssh2_config::SshParserError>,
+    },
     #[error(
-        "SSH config files (-F), including {path:?}, are not supported by the in-process backend"
+        "SSH config directive {directive:?} in {path:?} is not supported by the in-process backend"
     )]
-    ConfigFileUnsupported { path: PathBuf },
+    UnsupportedConfigDirective { path: PathBuf, directive: String },
+    #[error("SSH config policy {directive}={value:?} is not supported")]
+    UnsupportedConfigPolicy { directive: String, value: String },
+    #[error("Unsupported SSH config path token {token:?} in {value:?}")]
+    UnsupportedConfigPathToken { value: String, token: Option<char> },
+    #[error("Environment-variable expansion in SSH config value {value:?} is not supported")]
+    UnsupportedConfigEnvVar { value: String },
+    #[error("SSH config/include tree {path:?} exceeds the bounded file, depth, or byte limit")]
+    ConfigLimit { path: PathBuf },
+    #[error("SSH {kind} {path:?} exceeds the {limit}-byte limit")]
+    FileTooLarge {
+        kind: &'static str,
+        path: PathBuf,
+        limit: u64,
+    },
     #[error("SSH known_hosts must pin the remote host key; /dev/null ({path:?}) is not supported")]
     UnsafeKnownHosts { path: PathBuf },
     #[error("SSH file paths must not be empty")]
@@ -134,6 +162,26 @@ pub enum SshBackendError {
         #[source]
         source: keys::Error,
     },
+    #[error(
+        "Cannot unlock SSH private key {path:?}; encrypted keys require a matching available SSH agent identity: {source}"
+    )]
+    PrivateKeyUnlock {
+        path: PathBuf,
+        #[source]
+        source: Box<keys::Error>,
+    },
+    #[error("Cannot load SSH public key {path:?}: {source}")]
+    PublicKeyLoad {
+        path: PathBuf,
+        #[source]
+        source: Box<keys::ssh_key::Error>,
+    },
+    #[error("Cannot {operation} using the configured SSH agent: {source}")]
+    AgentOperation {
+        operation: &'static str,
+        #[source]
+        source: Box<keys::Error>,
+    },
     #[error("SSH agent authentication is only supported on Unix")]
     AgentUnsupported,
     #[error("Cannot connect to SSH destination {host}:{port}: {source}")]
@@ -208,29 +256,30 @@ fn methods(auth: &str) -> Result<Vec<Method>, BackendError> {
 /// # Errors
 /// Returns [`BackendError::Ssh`] for unsupported options or unsafe host-key configuration.
 pub fn validate(config: &CommandConfig) -> Result<(), BackendError> {
-    if let Some(path) = &config.ssh.config {
-        return Err(SshBackendError::ConfigFileUnsupported {
-            path: PathBuf::from(path),
-        }
-        .into());
-    }
-    methods(&config.ssh.auth)?;
-    let known_hosts = configured_path(&config.ssh.known_hosts)?;
-    if known_hosts == Path::new("/dev/null")
-        || known_hosts
-            .canonicalize()
-            .is_ok_and(|path| path == Path::new("/dev/null"))
-    {
-        return Err(SshBackendError::UnsafeKnownHosts { path: known_hosts }.into());
-    }
+    config::resolve(config, &commands::Connection::default())?;
     Ok(())
+}
+
+/// Resolve an explicitly selected account or the matched SSH config's `User`
+/// before prompting. The file is re-read for each connection, without globals.
+///
+/// # Errors
+/// Returns typed SSH config, policy, or destination errors.
+pub fn configured_user(
+    config: &CommandConfig,
+    connection: &commands::Connection,
+) -> Result<Option<String>, BackendError> {
+    Ok(config::resolve(config, connection)?.user)
 }
 
 fn configured_path(value: &str) -> Result<PathBuf, BackendError> {
     if value.is_empty() {
         return Err(SshBackendError::EmptyPath.into());
     }
-    if let Some(relative) = value.strip_prefix("~/") {
+    if let Some(relative) = value
+        .strip_prefix("~/")
+        .or_else(|| (value == "~").then_some(""))
+    {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .ok_or_else(|| SshBackendError::MissingHome {
@@ -249,59 +298,35 @@ struct Destination {
 }
 
 impl Destination {
+    #[cfg(test)]
     fn new(
         config: &CommandConfig,
         connection: &commands::Connection,
         user: &str,
     ) -> Result<Self, BackendError> {
+        let resolved = config::resolve(config, connection)?;
+        Self::resolved(config, connection, user, &resolved)
+    }
+
+    fn resolved(
+        config: &CommandConfig,
+        connection: &commands::Connection,
+        user: &str,
+        resolved: &config::Resolved,
+    ) -> Result<Self, BackendError> {
+        // The caller has already selected/authorized this account. Never
+        // replace it with a different file or URL user during authentication.
+        config::check_user(&resolved.host, user)?;
         let overrides = commands::url_overrides(
             connection.referer.as_deref(),
             config.ssh.allow_remote_hosts,
             config.ssh.allow_remote_command,
         );
-        let destination = overrides.get("host").unwrap_or(&config.ssh.host);
-        let (user, host) = destination.rsplit_once('@').unwrap_or((user, destination));
-        let host = if host.starts_with('[') || host.ends_with(']') {
-            host.strip_prefix('[')
-                .and_then(|host| host.strip_suffix(']'))
-                .filter(|host| host.parse::<std::net::Ipv6Addr>().is_ok())
-                .ok_or_else(|| SshBackendError::InvalidBracketedHost {
-                    host: host.to_owned(),
-                })?
-        } else {
-            host
-        };
-        if host.is_empty()
-            || user.is_empty()
-            || host
-                .chars()
-                .any(|character| character.is_whitespace() || character.is_control())
-            || host.contains(['/', '\\', '[', ']', '?', '#'])
-            || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
-            || user.chars().any(char::is_control)
-        {
-            return Err(SshBackendError::InvalidDestination {
-                host: host.to_owned(),
-                user: user.to_owned(),
-            }
-            .into());
-        }
-        let port = overrides.get("port").map_or(Ok(config.ssh.port), |value| {
-            value
-                .parse::<u16>()
-                .map_err(|source| SshBackendError::InvalidPort {
-                    value: value.clone(),
-                    source,
-                })
-        })?;
-        if port == 0 {
-            return Err(SshBackendError::ZeroPort.into());
-        }
         let command = overrides.get("command").unwrap_or(&config.command);
         let command = commands::remote_command(command, overrides.get("path").map(String::as_str));
         Ok(Self {
-            host: host.to_owned(),
-            port,
+            host: resolved.host.clone(),
+            port: resolved.port,
             user: user.to_owned(),
             command,
         })
@@ -311,7 +336,7 @@ impl Destination {
 struct HostKeyCheck {
     host: String,
     port: u16,
-    known_hosts: PathBuf,
+    known_hosts: Vec<PathBuf>,
 }
 
 impl HostKeyCheck {
@@ -327,72 +352,85 @@ impl HostKeyCheck {
         };
         let host = self.host.clone();
         let port = self.port;
-        let path = self.known_hosts.clone();
+        let paths = self.known_hosts.clone();
         let key = key.clone();
         tokio::task::spawn_blocking(move || {
-            if !path
-                .metadata()
-                .map_err(|source| SshBackendError::FileInspect {
-                    path: path.clone(),
-                    source,
-                })?
-                .is_file()
-            {
-                return Err(SshBackendError::NotRegularFile {
-                    kind: "known_hosts",
-                    path,
-                }
-                .into());
-            }
-            let contents =
-                std::fs::read_to_string(&path).map_err(|source| SshBackendError::FileRead {
-                    path: path.clone(),
-                    source,
-                })?;
-            // russh's basic pin checker skips OpenSSH marker records. Enforce
-            // revocation ourselves before accepting an ordinary matching pin.
-            for (index, line) in contents.lines().enumerate() {
-                let mut fields = line.split_whitespace();
-                if fields.next() != Some("@revoked") {
-                    continue;
-                }
-                let malformed = || SshBackendError::MalformedRevokedRecord {
-                    path: path.clone(),
-                    line: index + 1,
+            let mut present = Vec::new();
+            for path in &paths {
+                let contents = match config::read_file(path, "known_hosts") {
+                    Ok(contents) => contents,
+                    Err(SshBackendError::FileInspect { source, .. })
+                        if paths.len() > 1 && source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
                 };
-                let _hosts = fields.next().ok_or_else(malformed)?;
-                let kind = fields.next().ok_or_else(malformed)?;
-                let encoded = fields.next().ok_or_else(malformed)?;
-                let revoked = keys::PublicKey::from_openssh(&format!("{kind} {encoded}")).map_err(
-                    |source| SshBackendError::RevokedKeyParse {
+                // All files are scanned BEFORE accepting any pin. A revoked
+                // key in a later file must not be bypassed by an earlier match.
+                for (index, line) in contents.lines().enumerate() {
+                    let mut fields = line.split_whitespace();
+                    if fields.next() != Some("@revoked") {
+                        continue;
+                    }
+                    let malformed = || SshBackendError::MalformedRevokedRecord {
                         path: path.clone(),
                         line: index + 1,
-                        source,
-                    },
-                )?;
-                if revoked.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256) {
-                    return Err(SshBackendError::HostKeyRevoked { host, port, path }.into());
+                    };
+                    let _hosts = fields.next().ok_or_else(malformed)?;
+                    let kind = fields.next().ok_or_else(malformed)?;
+                    let encoded = fields.next().ok_or_else(malformed)?;
+                    let revoked = keys::PublicKey::from_openssh(&format!("{kind} {encoded}"))
+                        .map_err(|source| SshBackendError::RevokedKeyParse {
+                            path: path.clone(),
+                            line: index + 1,
+                            source,
+                        })?;
+                    if revoked.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256) {
+                        return Err(SshBackendError::HostKeyRevoked {
+                            host,
+                            port,
+                            path: path.clone(),
+                        }
+                        .into());
+                    }
+                }
+                present.push(path);
+            }
+            let mut matched = false;
+            for path in present {
+                match keys::check_known_hosts_path(&host, port, &key, path) {
+                    Ok(true) => matched = true,
+                    Ok(false) => {}
+                    Err(source @ keys::Error::KeyChanged { .. }) => {
+                        return Err(SshBackendError::HostKeyChanged {
+                            host,
+                            port,
+                            path: path.clone(),
+                            source: Box::new(source),
+                        }
+                        .into());
+                    }
+                    Err(source) => {
+                        return Err(SshBackendError::KnownHostsCheck {
+                            host,
+                            port,
+                            path: path.clone(),
+                            source: Box::new(source),
+                        }
+                        .into());
+                    }
                 }
             }
-            match keys::check_known_hosts_path(&host, port, &key, &path) {
-                Ok(true) => Ok(true),
-                Ok(false) => Err(SshBackendError::HostKeyUnknown { host, port, path }.into()),
-                Err(source @ keys::Error::KeyChanged { .. }) => {
-                    Err(SshBackendError::HostKeyChanged {
-                        host,
-                        port,
-                        path,
-                        source: Box::new(source),
-                    }
-                    .into())
-                }
-                Err(source) => Err(SshBackendError::KnownHostsCheck {
+            if matched {
+                Ok(true)
+            } else {
+                Err(SshBackendError::HostKeyUnknown {
                     host,
                     port,
-                    path,
-                    source: Box::new(source),
+                    path: paths.first().cloned().unwrap_or_default(),
                 }
-                .into()),
+                .into())
             }
         })
         .await
@@ -442,7 +480,7 @@ struct Connected {
 
 async fn connect(
     destination: &Destination,
-    known_hosts: PathBuf,
+    known_hosts: Vec<PathBuf>,
 ) -> Result<Connected, BackendError> {
     let stream = TcpStream::connect((destination.host.as_str(), destination.port))
         .await
@@ -498,6 +536,7 @@ async fn connect(
 async fn authenticate(
     ssh: &mut Handle<HostKeyCheck>,
     config: &CommandConfig,
+    resolved: &config::Resolved,
     user: &str,
     password: Option<String>,
 ) -> Result<(), BackendError> {
@@ -508,7 +547,7 @@ async fn authenticate(
             .as_ref()
             .map(|pass| pass.expose().to_owned())
     });
-    for method in methods(&config.ssh.auth)? {
+    for method in methods(&resolved.auth)? {
         let success = match method {
             Method::Password => {
                 if let Some(password) = password.as_ref() {
@@ -519,7 +558,7 @@ async fn authenticate(
                     false
                 }
             }
-            Method::PublicKey => authenticate_key(ssh, config, user).await?,
+            Method::PublicKey => authenticate_key(ssh, resolved, user).await?,
         };
         if success {
             return Ok(());
@@ -528,45 +567,131 @@ async fn authenticate(
     Err(BackendError::Authentication)
 }
 
+struct LoadedIdentity {
+    private: Option<keys::PrivateKey>,
+    public: Option<keys::PublicKey>,
+    unlock: Option<keys::Error>,
+}
+
+fn load_identity(path: &Path, required: bool) -> Result<LoadedIdentity, SshBackendError> {
+    let mut identity = LoadedIdentity {
+        private: None,
+        public: None,
+        unlock: None,
+    };
+    match config::read_file(path, "private key") {
+        Ok(contents) => match keys::decode_secret_key(&contents, None) {
+            Ok(private) => {
+                identity.public = Some(private.public_key().clone());
+                identity.private = Some(private);
+            }
+            Err(source @ keys::Error::KeyIsEncrypted) => identity.unlock = Some(source),
+            Err(source) => {
+                // OpenSSH also permits public-only IdentityFile entries for
+                // selecting an agent identity with IdentitiesOnly.
+                match keys::PublicKey::from_openssh(&contents) {
+                    Ok(public) => identity.public = Some(public),
+                    Err(_) => {
+                        return Err(SshBackendError::PrivateKeyLoad {
+                            path: path.to_owned(),
+                            source,
+                        });
+                    }
+                }
+            }
+        },
+        Err(SshBackendError::FileInspect { source, .. })
+            if !required && source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if identity.public.is_none() {
+        let mut public_path = path.as_os_str().to_owned();
+        public_path.push(".pub");
+        let public_path = PathBuf::from(public_path);
+        match config::read_file(&public_path, "public key") {
+            Ok(contents) => {
+                identity.public =
+                    Some(keys::PublicKey::from_openssh(&contents).map_err(|source| {
+                        SshBackendError::PublicKeyLoad {
+                            path: public_path,
+                            source: Box::new(source),
+                        }
+                    })?);
+            }
+            Err(SshBackendError::FileInspect { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(identity)
+}
+
 async fn authenticate_key(
     ssh: &mut Handle<HostKeyCheck>,
-    config: &CommandConfig,
+    resolved: &config::Resolved,
     user: &str,
 ) -> Result<bool, BackendError> {
     let hash = ssh
         .best_supported_rsa_hash()
         .await?
         .unwrap_or(Some(HashAlg::Sha512));
-    if let Some(path) = &config.ssh.key {
-        let path = configured_path(path)?;
-        let key = tokio::task::spawn_blocking(move || {
-            if !path
-                .metadata()
-                .map_err(|source| SshBackendError::FileInspect {
-                    path: path.clone(),
-                    source,
-                })?
-                .is_file()
-            {
-                return Err(SshBackendError::NotRegularFile {
-                    kind: "private key",
-                    path,
-                });
-            }
-            keys::load_secret_key(&path, None)
-                .map_err(|source| SshBackendError::PrivateKeyLoad { path, source })
-        })
-        .await
-        .map_err(SshBackendError::Join)??;
-        if ssh
-            .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-            .await?
-            .success()
+    let mut unlock = None;
+    for (index, path) in resolved.identities.iter().enumerate() {
+        let path_owned = path.clone();
+        let required = index == 0 && resolved.explicit_key;
+        let identity = tokio::task::spawn_blocking(move || load_identity(&path_owned, required))
+            .await
+            .map_err(SshBackendError::Join)??;
+        if let Some(private) = identity.private
+            && ssh
+                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(private), hash))
+                .await?
+                .success()
         {
             return Ok(true);
         }
+        let mut agent_matched = false;
+        if let Some(public) = identity.public {
+            let outcome =
+                authenticate_agent(ssh, user, hash, &resolved.agent, Some(&public)).await?;
+            if outcome.authenticated {
+                return Ok(true);
+            }
+            agent_matched = outcome.matched;
+        }
+        if let Some(source) = identity.unlock
+            && !agent_matched
+            && unlock.is_none()
+        {
+            unlock = Some(SshBackendError::PrivateKeyUnlock {
+                path: path.clone(),
+                source: Box::new(source),
+            });
+        }
     }
-    authenticate_agent(ssh, user, hash).await
+    if !resolved.identities_only
+        && authenticate_agent(ssh, user, hash, &resolved.agent, None)
+            .await?
+            .authenticated
+    {
+        return Ok(true);
+    }
+    if let Some(error) = unlock {
+        return Err(error.into());
+    }
+    Ok(false)
+}
+
+#[derive(Default)]
+struct AgentOutcome {
+    authenticated: bool,
+    matched: bool,
+}
+
+fn agent_identity_matches(key: &keys::PublicKey, selected: Option<&keys::PublicKey>) -> bool {
+    selected.is_none_or(|selected| {
+        selected.fingerprint(HashAlg::Sha256) == key.fingerprint(HashAlg::Sha256)
+    })
 }
 
 #[cfg(unix)]
@@ -574,43 +699,73 @@ async fn authenticate_agent(
     ssh: &mut Handle<HostKeyCheck>,
     user: &str,
     hash: Option<HashAlg>,
-) -> Result<bool, BackendError> {
+    configured: &config::Agent,
+    selected: Option<&keys::PublicKey>,
+) -> Result<AgentOutcome, BackendError> {
     use keys::agent::{AgentIdentity, client::AgentClient};
 
-    if std::env::var_os("SSH_AUTH_SOCK").is_none() {
-        return Ok(false);
-    }
-    let mut agent = match AgentClient::connect_env().await {
+    let connection = match configured {
+        config::Agent::Disabled => return Ok(AgentOutcome::default()),
+        config::Agent::Environment if std::env::var_os("SSH_AUTH_SOCK").is_none() => {
+            return Ok(AgentOutcome::default());
+        }
+        config::Agent::Environment => AgentClient::connect_env().await,
+        config::Agent::Socket(path) => AgentClient::connect_uds(path).await,
+    };
+    let mut agent = match connection {
         Ok(agent) => agent,
+        Err(source) if matches!(configured, config::Agent::Socket(_)) => {
+            return Err(SshBackendError::AgentOperation {
+                operation: "connect",
+                source: Box::new(source),
+            }
+            .into());
+        }
         Err(error) => {
             tracing::debug!(%error, "SSH agent unavailable; continuing allowed authentication methods");
-            return Ok(false);
+            return Ok(AgentOutcome::default());
         }
     };
     let identities = match agent.request_identities().await {
         Ok(identities) => identities,
+        Err(source) if matches!(configured, config::Agent::Socket(_)) => {
+            return Err(SshBackendError::AgentOperation {
+                operation: "request identities",
+                source: Box::new(source),
+            }
+            .into());
+        }
         Err(error) => {
             tracing::debug!(%error, "SSH agent identities unavailable");
-            return Ok(false);
+            return Ok(AgentOutcome::default());
         }
     };
+    let mut outcome = AgentOutcome::default();
     for identity in identities {
         // Do not strip a certificate and pretend to authenticate with it.
         if let AgentIdentity::PublicKey { key, .. } = identity {
+            if !agent_identity_matches(&key, selected) {
+                continue;
+            }
             let hash = key.algorithm().is_rsa().then_some(hash).flatten();
             match ssh
                 .authenticate_publickey_with(user, key, hash, &mut agent)
                 .await
             {
-                Ok(result) if result.success() => return Ok(true),
-                Ok(_) => {}
+                Ok(result) => {
+                    outcome.matched = true;
+                    if result.success() {
+                        outcome.authenticated = true;
+                        return Ok(outcome);
+                    }
+                }
                 Err(error) => {
                     tracing::debug!(%error, "SSH agent signing failed; continuing allowed authentication methods");
                 }
             }
         }
     }
-    Ok(false)
+    Ok(outcome)
 }
 
 #[cfg(not(unix))]
@@ -618,11 +773,16 @@ async fn authenticate_agent(
     _ssh: &mut Handle<HostKeyCheck>,
     _user: &str,
     _hash: Option<HashAlg>,
-) -> Result<bool, BackendError> {
-    if std::env::var_os("SSH_AUTH_SOCK").is_some() {
+    configured: &config::Agent,
+    _selected: Option<&keys::PublicKey>,
+) -> Result<AgentOutcome, BackendError> {
+    if matches!(configured, config::Agent::Socket(_))
+        || (matches!(configured, config::Agent::Environment)
+            && std::env::var_os("SSH_AUTH_SOCK").is_some())
+    {
         return Err(SshBackendError::AgentUnsupported.into());
     }
-    Ok(false)
+    Ok(AgentOutcome::default())
 }
 
 /// Connect, authenticate and wait for both PTY and shell/exec acceptance before
@@ -637,11 +797,11 @@ pub async fn spawn(
     user: &str,
     password: Option<String>,
 ) -> Result<Spawned, BackendError> {
-    validate(config)?;
-    let destination = Destination::new(config, connection, user)?;
+    let resolved = config::resolve_for_user(config, connection, Some(user))?;
+    let destination = Destination::resolved(config, connection, user, &resolved)?;
     let mut ssh = timeout(
         CONNECT_TIMEOUT,
-        connect(&destination, configured_path(&config.ssh.known_hosts)?),
+        connect(&destination, resolved.known_hosts.clone()),
     )
     .await
     .map_err(|source| SshBackendError::Timeout {
@@ -650,7 +810,13 @@ pub async fn spawn(
     })??;
     let authentication = timeout(
         AUTH_TIMEOUT,
-        authenticate(&mut ssh.handle, config, &destination.user, password),
+        authenticate(
+            &mut ssh.handle,
+            config,
+            &resolved,
+            &destination.user,
+            password,
+        ),
     )
     .await
     .map_err(|source| {
@@ -939,6 +1105,7 @@ mod tests {
                 pass: None,
                 key: None,
                 config: None,
+                config_overrides: crate::config::SshConfigOverrides::default(),
             },
             command: "login".into(),
             force_ssh: true,
@@ -1085,14 +1252,21 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_config_files_instead_of_ignoring_them() {
-        for path in ["/etc/ssh/config", ""] {
-            let mut config = config();
-            config.ssh.config = Some(path.into());
-            assert!(
-                matches!(validate(&config), Err(BackendError::Ssh(SshBackendError::ConfigFileUnsupported { path: actual })) if actual == Path::new(path))
-            );
-        }
+    fn validation_reports_missing_config_files_instead_of_ignoring_them() {
+        let file = TestFile::new("");
+        let path = file.0.clone();
+        drop(file);
+        let mut config = config();
+        config.ssh.config = Some(path.to_string_lossy().into_owned());
+        assert!(
+            matches!(validate(&config), Err(BackendError::Ssh(SshBackendError::ConfigRead { path: actual, source }))
+            if actual == path && source.kind() == std::io::ErrorKind::NotFound)
+        );
+        config.ssh.config = Some(String::new());
+        assert!(matches!(
+            validate(&config),
+            Err(BackendError::Ssh(SshBackendError::EmptyPath))
+        ));
     }
 
     #[test]
@@ -1164,7 +1338,13 @@ mod tests {
         ]);
         let destination = Destination::new(&config, &connection, "alice").expect("URL target");
         assert_eq!(destination.host, "::1");
-        assert_eq!(destination.user, "bob");
+        assert_eq!(
+            configured_user(&config, &connection)
+                .expect("URL account")
+                .as_deref(),
+            Some("bob")
+        );
+        assert_eq!(destination.user, "alice");
         assert_eq!(destination.port, 2022);
         assert_eq!(
             destination.command.as_deref(),
@@ -1278,7 +1458,7 @@ mod tests {
         let mut check = HostKeyCheck {
             host: "target.example.com".into(),
             port: 2022,
-            known_hosts: file.0.clone(),
+            known_hosts: vec![file.0.clone()],
         };
         let presented = PublicKeyOrCertificate::from(key);
         assert!(check.check(&presented).await.expect("pinned key"));
@@ -1302,7 +1482,7 @@ mod tests {
         let mut check = HostKeyCheck {
             host: "target.example.com".into(),
             port: 22,
-            known_hosts: unknown.0.clone(),
+            known_hosts: vec![unknown.0.clone()],
         };
         assert!(matches!(
             check
@@ -1314,7 +1494,7 @@ mod tests {
             "target.example.com {}\n",
             public_key(3).to_openssh().expect("public key")
         ));
-        check.known_hosts = pinned.0.clone();
+        check.known_hosts = vec![pinned.0.clone()];
         assert!(matches!(
             check.check(&PublicKeyOrCertificate::from(key)).await,
             Err(BackendError::Ssh(SshBackendError::HostKeyChanged { source, .. }))
@@ -1332,7 +1512,7 @@ mod tests {
         let check = HostKeyCheck {
             host: "target.example.com".into(),
             port: 22,
-            known_hosts: file.0.clone(),
+            known_hosts: vec![file.0.clone()],
         };
         assert!(matches!(
             check.check(&PublicKeyOrCertificate::from(key)).await,
@@ -1346,7 +1526,7 @@ mod tests {
         let check = HostKeyCheck {
             host: "target.example.com".into(),
             port: 22,
-            known_hosts: file.0.clone(),
+            known_hosts: vec![file.0.clone()],
         };
         drop(file);
         assert!(matches!(
@@ -1364,7 +1544,7 @@ mod tests {
         let mut check = HostKeyCheck {
             host: "target.example.com".into(),
             port: 22,
-            known_hosts: malformed.0.clone(),
+            known_hosts: vec![malformed.0.clone()],
         };
         let key = PublicKeyOrCertificate::from(public_key(8));
         assert!(matches!(
@@ -1375,7 +1555,7 @@ mod tests {
             }))
         ));
         let invalid = TestFile::new("@revoked target.example.com ssh-ed25519 not-a-key\n");
-        check.known_hosts = invalid.0.clone();
+        check.known_hosts = vec![invalid.0.clone()];
         let error = check.check(&key).await.expect_err("invalid revoked key");
         assert!(matches!(
             &error,
@@ -1389,6 +1569,87 @@ mod tests {
                 .expect("key parse source")
                 .is::<keys::ssh_key::Error>()
         );
+    }
+
+    #[tokio::test]
+    async fn multiple_known_hosts_never_bypass_revocation_or_changed_keys() {
+        let key = public_key(11);
+        let encoded = key.to_openssh().expect("public key");
+        let good = TestFile::new(&format!("target.example.com {encoded}\n"));
+        let revoked = TestFile::new(&format!("@revoked target.example.com {encoded}\n"));
+        let mut check = HostKeyCheck {
+            host: "target.example.com".into(),
+            port: 22,
+            known_hosts: vec![good.0.clone(), revoked.0.clone()],
+        };
+        let presented = PublicKeyOrCertificate::from(key);
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
+        ));
+        let changed = TestFile::new(&format!(
+            "target.example.com {}\n",
+            public_key(12).to_openssh().expect("other public key")
+        ));
+        check.known_hosts = vec![good.0.clone(), changed.0.clone()];
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyChanged { .. }))
+        ));
+        let empty = TestFile::new("");
+        check.known_hosts = vec![empty.0.clone(), good.0.clone()];
+        assert!(check.check(&presented).await.expect("second-file pin"));
+        let missing = empty.0.clone();
+        drop(empty);
+        check.known_hosts = vec![missing, good.0.clone()];
+        assert!(
+            check
+                .check(&presented)
+                .await
+                .expect("missing optional pin file")
+        );
+    }
+
+    #[tokio::test]
+    async fn config_alias_checks_the_effective_hostname_and_port() {
+        let key = public_key(13);
+        let pin = TestFile::new(&format!(
+            "[real.example.com]:2022 {}\n",
+            key.to_openssh().expect("public key")
+        ));
+        let file = TestFile::new(&format!(
+            "Host alias\n HostName real.example.com\n Port 2022\n User deploy\n UserKnownHostsFile {}\n",
+            pin.0.display()
+        ));
+        let mut config = config();
+        config.ssh.host = "alias".into();
+        config.ssh.config = Some(file.0.to_string_lossy().into_owned());
+        let resolved = super::config::resolve(&config, &commands::Connection::default())
+            .expect("alias config");
+        let check = HostKeyCheck {
+            host: resolved.host,
+            port: resolved.port,
+            known_hosts: resolved.known_hosts,
+        };
+        assert!(
+            check
+                .check(&PublicKeyOrCertificate::from(key))
+                .await
+                .expect("effective identity pin")
+        );
+    }
+
+    #[test]
+    fn configured_public_only_identity_selects_matching_agent_keys() {
+        let selected = public_key(14);
+        let file = TestFile::new(&selected.to_openssh().expect("public key"));
+        let loaded = load_identity(&file.0, true).expect("public-only identity");
+        assert!(loaded.private.is_none());
+        assert!(loaded.unlock.is_none());
+        let public = loaded.public.expect("selected public key");
+        assert!(agent_identity_matches(&selected, Some(&public)));
+        assert!(!agent_identity_matches(&public_key(15), Some(&public)));
+        assert!(agent_identity_matches(&public_key(15), None));
     }
 
     #[test]

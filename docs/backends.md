@@ -118,9 +118,23 @@ Supported methods are `password` and `publickey`, including configured keys and 
 Configure a known-hosts file containing independently verified host keys. The default is the service account's
 `~/.ssh/known_hosts`. Unknown, changed, revoked, and bypassed (`/dev/null`) host keys are rejected.
 
-OpenSSH `-F` configuration files, keyboard-interactive authentication, host certificates, and the full OpenSSH
-configuration/known-host pattern language are not supported. Unsupported options fail explicitly. Encrypted private keys
-that need interactive unlocking should be supplied through a provisioned SSH agent.
+Select an OpenSSH configuration file with `--ssh-config` or `ssh.config`. Supported settings include `Host` patterns and
+negation, `HostName`, `User`, `Port`, ordered `IdentityFile` entries, `UserKnownHostsFile`, `PreferredAuthentications`,
+`IdentityAgent`, `IdentitiesOnly`, `Include`, and supported `Match all/host/originalhost` conditions. Host aliases are
+resolved before connecting; trust checks use the effective hostname and port.
+
+Explicit WeTTY port/authentication/known-host settings and permitted URL overrides take precedence over file defaults.
+Unspecified fields use matched file values, then backend defaults. A configured `User` supplies the account before an
+interactive username prompt. An already-selected account is not replaced by a file default.
+
+Configuration commands are never executed. Unsupported proxy, forwarding, canonicalization, command, and Match criteria
+are rejected, including directives hidden by `IgnoreUnknown`; full OpenSSH compatibility is not implied. Host
+verification bypasses such as `StrictHostKeyChecking no` remain rejected. Use config files and include trees controlled
+by trusted operators, especially when WeTTY is privileged.
+
+Keyboard-interactive authentication and host certificates are not supported. Encrypted/private or public-only identities
+can use matching keys in a provisioned SSH agent; `IdentitiesOnly` excludes unrelated agent identities. The backend does
+not mutate the process-wide agent environment when using `IdentityAgent`.
 
 ## Rex
 

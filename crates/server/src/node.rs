@@ -28,9 +28,9 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct SshOptions {
     pub user: String,
     pub host: String,
-    pub auth: String,
-    pub port: u32,
-    pub known_hosts: String,
+    pub auth: Option<String>,
+    pub port: Option<u32>,
+    pub known_hosts: Option<String>,
     pub allow_remote_hosts: bool,
     pub allow_remote_command: bool,
     pub pass: Option<String>,
@@ -247,18 +247,7 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         shutdown_timeout: SHUTDOWN_TIMEOUT,
     };
     let commands = CommandConfig {
-        ssh: SshConfig {
-            user: Some(ssh.user).filter(|user| !user.is_empty()),
-            host: ssh.host,
-            auth: ssh.auth,
-            port: port(ssh.port)?,
-            known_hosts: ssh.known_hosts,
-            allow_remote_hosts: ssh.allow_remote_hosts,
-            allow_remote_command: ssh.allow_remote_command,
-            pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
-            key: ssh.key.filter(|key| !key.is_empty()),
-            config: ssh.config.filter(|config| !config.is_empty()),
-        },
+        ssh: ssh_config(ssh)?,
         command,
         force_ssh,
     };
@@ -268,6 +257,36 @@ fn start_config(options: StartOptions) -> std::result::Result<StartConfig, Confi
         backend,
         rex,
         auth,
+    })
+}
+
+fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
+    let config_overrides = crate::config::SshConfigOverrides {
+        port: ssh.port.is_some(),
+        auth: ssh.auth.is_some(),
+        known_hosts: ssh.known_hosts.is_some(),
+    };
+    let config = ssh.config.filter(|config| !config.is_empty());
+    let default_auth = if config.is_some() {
+        "publickey,password"
+    } else {
+        "password"
+    };
+    let raw_port = ssh.port.unwrap_or(22);
+    Ok(SshConfig {
+        user: Some(ssh.user).filter(|user| !user.is_empty()),
+        host: ssh.host,
+        auth: ssh.auth.unwrap_or_else(|| default_auth.to_owned()),
+        port: u16::try_from(raw_port).map_err(|_| ConfigError::InvalidPort(f64::from(raw_port)))?,
+        known_hosts: ssh
+            .known_hosts
+            .unwrap_or_else(|| "~/.ssh/known_hosts".into()),
+        allow_remote_hosts: ssh.allow_remote_hosts,
+        allow_remote_command: ssh.allow_remote_command,
+        pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
+        key: ssh.key.filter(|key| !key.is_empty()),
+        config,
+        config_overrides,
     })
 }
 

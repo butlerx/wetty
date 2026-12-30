@@ -75,6 +75,7 @@ pub fn command_config(user: Option<&str>) -> CommandConfig {
             pass: None,
             key: None,
             config: None,
+            config_overrides: wetty_server::config::SshConfigOverrides::default(),
         },
         command: "login".into(),
         force_ssh: true,

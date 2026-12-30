@@ -135,15 +135,22 @@ impl SessionService {
                     .map_err(BackendError::Pty)
             }
             BackendKind::Ssh => {
-                let user = commands::username(connection, commands.ssh.user.as_deref())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        connection
-                            .authorization
-                            .as_ref()
-                            .map(|authorization| authorization.identity().username.clone())
-                            .filter(|user| user != "anonymous")
-                    });
+                let user = match backends::ssh::configured_user(commands, connection) {
+                    Ok(user) => user,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "couldn't resolve SSH configuration");
+                        let _ = client.data(&format!("\r\n{error}\r\n"));
+                        client.logout();
+                        return SessionEnd::SpawnFailure;
+                    }
+                }
+                .or_else(|| {
+                    connection
+                        .authorization
+                        .as_ref()
+                        .map(|authorization| authorization.identity().username.clone())
+                        .filter(|user| user != "anonymous")
+                });
                 let user = match user {
                     Some(user) => user,
                     None => match login_prompt::ask(client, inbox).await {
