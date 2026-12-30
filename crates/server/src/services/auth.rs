@@ -4,14 +4,10 @@
 //! The browser must discard its token on a fresh visit. A token intentionally
 //! authorizes every pane and reconnect in that visit, without extending its TTL.
 
-#[cfg(target_os = "linux")]
-mod pam;
-
 use std::collections::HashMap;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::response::{IntoResponse, Response};
@@ -19,30 +15,22 @@ use http::header::{AUTHORIZATION, CACHE_CONTROL, SEC_WEBSOCKET_PROTOCOL};
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
 use crate::state::AppState;
 
 const MAX_SESSIONS: usize = 4096;
-const MAX_PEERS: usize = 2048;
-const ATTEMPTS_PER_PEER: usize = 10;
-const ATTEMPTS_GLOBAL: usize = 120;
-const RATE_WINDOW: Duration = Duration::from_secs(60);
-const PAM_CONCURRENCY: usize = 8;
-/// Shorter than the HTTP request timeout, so the browser gets this service's error.
-pub(crate) const PAM_TIMEOUT: Duration = Duration::from_secs(25);
+/// One user can't fill the registry: past this, their oldest visit ends.
+const MAX_SESSIONS_PER_USER: usize = 64;
 const MAX_USERNAME_BYTES: usize = 256;
-const MAX_PASSWORD_BYTES: usize = 4096;
 /// Only this header carries proxy identity, and only at login from a trusted
 /// peer or over a Unix socket. `X-Forwarded-For` is never consulted.
 pub const PROXY_IDENTITY_HEADER: &str = "remote-user";
 const WS_TOKEN_PREFIX: &str = "wetty-auth.";
 
-type Verifier = dyn Fn(&str, String, String) -> Result<Identity, AuthError> + Send + Sync;
-
-/// A canonical, verified OS/PAM or trusted-proxy identity.
+/// An identity a trusted proxy vouched for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub username: String,
@@ -127,21 +115,15 @@ impl fmt::Debug for LoginResult {
     }
 }
 
-/// No PAM diagnostics, account-existence hints or secrets reach a client.
+/// No diagnostics or secrets reach a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
     #[error("Authentication failed")]
     Unauthorized,
-    #[error("Too many authentication attempts. Wait 60 seconds before trying again.")]
-    RateLimited,
-    #[error(
-        "Authentication is unavailable. Ask the administrator to check the configured PAM policy, required modules, and server logs."
-    )]
+    #[error("Too many people are signed in. Try again later.")]
+    Full,
+    #[error("Sign-in is unavailable. Ask the administrator to check the server logs.")]
     Internal,
-    #[error(
-        "Password sign-in requires HTTPS. Use the secure WeTTY URL; for trusted TLS termination, the administrator must explicitly configure server.auth.allowInsecure."
-    )]
-    InsecureTransport,
 }
 
 impl AuthError {
@@ -149,9 +131,8 @@ impl AuthError {
     pub const fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::Full => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::InsecureTransport => StatusCode::FORBIDDEN,
         }
     }
 }
@@ -160,9 +141,8 @@ impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let code = match self {
             Self::Unauthorized => "authentication-failed",
-            Self::RateLimited => "authentication-rate-limited",
+            Self::Full => "authentication-full",
             Self::Internal => "authentication-unavailable",
-            Self::InsecureTransport => "authentication-insecure-transport",
         };
         let mut response = crate::routes::problem::problem(self.status(), code, self.to_string());
         response
@@ -173,16 +153,12 @@ impl IntoResponse for AuthError {
                 http::header::WWW_AUTHENTICATE,
                 HeaderValue::from_static("Bearer"),
             );
-        } else if self == Self::RateLimited {
-            response
-                .headers_mut()
-                .insert(http::header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
     }
 }
 
-/// Clones share the same bounded token registry, rate limits and PAM bound.
+/// Clones share the same bounded token registry.
 #[derive(Clone)]
 pub struct AuthService {
     inner: Arc<Inner>,
@@ -191,9 +167,6 @@ pub struct AuthService {
 struct Inner {
     config: AuthConfig,
     sessions: Mutex<HashMap<String, Session>>,
-    attempts: Mutex<Attempts>,
-    pam_slots: Arc<Semaphore>,
-    verifier: Arc<Verifier>,
     shutdown: watch::Sender<bool>,
 }
 
@@ -203,39 +176,9 @@ struct Session {
     revoked: watch::Sender<bool>,
 }
 
-struct Attempts {
-    peers: HashMap<Option<IpAddr>, Bucket>,
-    global: Bucket,
-}
-
-struct Bucket {
-    start: Instant,
-    count: usize,
-}
-
-impl Bucket {
-    fn new(now: Instant) -> Self {
-        Self {
-            start: now,
-            count: 0,
-        }
-    }
-
-    fn take(&mut self, now: Instant, limit: usize) -> Result<(), AuthError> {
-        if now.duration_since(self.start) >= RATE_WINDOW {
-            *self = Self::new(now);
-        }
-        if self.count >= limit {
-            return Err(AuthError::RateLimited);
-        }
-        self.count += 1;
-        Ok(())
-    }
-}
-
 impl fmt::Debug for AuthService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // In particular, never format the registry's token keys or verifier.
+        // In particular, never format the registry's token keys.
         f.debug_struct("AuthService")
             .field("config", &self.inner.config)
             .finish_non_exhaustive()
@@ -245,24 +188,10 @@ impl fmt::Debug for AuthService {
 impl AuthService {
     #[must_use]
     pub fn new(config: AuthConfig) -> Self {
-        Self::with_verifier(
-            config,
-            Arc::new(|service, username, password| verify_pam(service, &username, password)),
-        )
-    }
-
-    // Test injection is private and cannot be selected by production config.
-    fn with_verifier(config: AuthConfig, verifier: Arc<Verifier>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 config,
                 sessions: Mutex::new(HashMap::new()),
-                attempts: Mutex::new(Attempts {
-                    peers: HashMap::new(),
-                    global: Bucket::new(Instant::now()),
-                }),
-                pam_slots: Arc::new(Semaphore::new(PAM_CONCURRENCY)),
-                verifier,
                 shutdown: watch::channel(false).0,
             }),
         }
@@ -273,76 +202,23 @@ impl AuthService {
         &self.inner.config
     }
 
-    /// Verifies one fresh login and issues a bounded, absolute-duration lease.
-    /// Rate admission happens before credential validation or blocking work.
-    /// Missing peers share a sentinel bucket; no forwarding header changes it.
+    /// Starts a visit for the user a trusted proxy names, until an absolute deadline.
     ///
     /// # Errors
-    /// Generic invalid credentials, rate exhaustion, or unavailable verifier.
-    pub async fn login(
+    /// No trusted identity, sign-in disabled, a full registry, or shutdown.
+    pub fn login(
         &self,
-        username: Option<String>,
-        password: Option<String>,
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
     ) -> Result<LoginResult, AuthError> {
         self.check_running()?;
-        self.admit_login(peer)?;
-        let identity = match self.config().mode {
-            AuthMode::Disabled => Identity {
-                username: "anonymous".to_owned(),
-            },
-            AuthMode::Proxy => self.proxy_identity(headers, peer)?,
-            AuthMode::Pam => {
-                // A loopback/Unix proxy hop does not establish browser-facing TLS.
-                // Only WeTTY TLS or an explicit operator exception permits passwords.
-                // X-Forwarded-Proto and peer addresses never grant that exception.
-                let insecure_origin = headers.get(http::header::ORIGIN).is_some_and(|origin| {
-                    origin
-                        .to_str()
-                        .ok()
-                        .and_then(|origin| url::Url::parse(origin).ok())
-                        .is_none_or(|origin| origin.scheme() != "https")
-                });
-                if !self.config().allow_insecure
-                    && (!self.config().secure_transport || insecure_origin)
-                {
-                    return Err(AuthError::InsecureTransport);
-                }
-                let username = username.ok_or(AuthError::Unauthorized)?;
-                let password = password.ok_or(AuthError::Unauthorized)?;
-                if !valid_username(&username)
-                    || password.is_empty()
-                    || password.len() > MAX_PASSWORD_BYTES
-                    || password.contains('\0')
-                {
-                    return Err(AuthError::Unauthorized);
-                }
-                let permit = Arc::clone(&self.inner.pam_slots)
-                    .try_acquire_owned()
-                    .map_err(|_| AuthError::RateLimited)?;
-                let verifier = Arc::clone(&self.inner.verifier);
-                let service = self.config().pam_service.clone();
-                let task = tokio::task::spawn_blocking(move || {
-                    // The blocking task, not the cancellable request, owns the
-                    // permit. A timed-out or disconnected request cannot make
-                    // unbounded PAM tasks accumulate behind the semaphore.
-                    let _permit = permit;
-                    verifier(&service, username, password)
-                });
-                tokio::time::timeout(PAM_TIMEOUT, task)
-                    .await
-                    .map_err(|_| AuthError::Internal)?
-                    .map_err(|_| AuthError::Internal)??
-            }
-        };
-        if !valid_username(&identity.username) {
+        if self.config().mode == AuthMode::Disabled {
             return Err(AuthError::Unauthorized);
         }
-        self.issue(identity)
+        self.issue(self.proxy_identity(headers, peer)?)
     }
 
-    /// Checks only issued tokens in PAM/proxy mode. Proxy headers alone cannot
+    /// Checks only issued tokens in proxy mode. Proxy headers alone cannot
     /// authorize a terminal, even from a trusted peer. TTL is never renewed.
     ///
     /// # Errors
@@ -431,35 +307,6 @@ impl AuthService {
         }
     }
 
-    fn admit_login(&self, peer: Option<SocketAddr>) -> Result<(), AuthError> {
-        let now = Instant::now();
-        let mut attempts = self
-            .inner
-            .attempts
-            .lock()
-            .map_err(|_| AuthError::Internal)?;
-        if now.duration_since(attempts.global.start) < RATE_WINDOW
-            && attempts.global.count >= ATTEMPTS_GLOBAL
-        {
-            return Err(AuthError::RateLimited);
-        }
-        attempts
-            .peers
-            .retain(|_, bucket| now.duration_since(bucket.start) < RATE_WINDOW);
-        let key = peer.map(|peer| peer.ip());
-        if !attempts.peers.contains_key(&key) && attempts.peers.len() >= MAX_PEERS {
-            // Never evict an active bucket to let attackers reset their limit.
-            return Err(AuthError::RateLimited);
-        }
-        attempts
-            .peers
-            .entry(key)
-            .or_insert_with(|| Bucket::new(now))
-            .take(now, ATTEMPTS_PER_PEER)?;
-        // Already-rejected peers cannot spend the shared PAM admission budget.
-        attempts.global.take(now, ATTEMPTS_GLOBAL)
-    }
-
     fn proxy_identity(
         &self,
         headers: &HeaderMap,
@@ -503,8 +350,9 @@ impl AuthService {
         self.check_running()?;
         cleanup(&mut sessions, now);
         if sessions.len() >= MAX_SESSIONS {
-            return Err(AuthError::RateLimited);
+            return Err(AuthError::Full);
         }
+        end_oldest_visit(&mut sessions, &identity);
         for _ in 0..3 {
             let mut random = [0_u8; 32];
             getrandom::fill(&mut random).map_err(|_| AuthError::Internal)?;
@@ -543,6 +391,24 @@ fn cleanup(sessions: &mut HashMap<String, Session>, now: Instant) {
             true
         }
     });
+}
+
+/// Makes room for one more visit by `identity`.
+fn end_oldest_visit(sessions: &mut HashMap<String, Session>, identity: &Identity) {
+    let own = || {
+        sessions
+            .iter()
+            .filter(|(_, session)| session.identity == *identity)
+    };
+    if own().count() < MAX_SESSIONS_PER_USER {
+        return;
+    }
+    let oldest = own()
+        .min_by_key(|(_, session)| session.expires_at)
+        .map(|(token, _)| token.clone());
+    if let Some(session) = oldest.and_then(|token| sessions.remove(&token)) {
+        session.revoked.send_replace(true);
+    }
 }
 
 fn valid_username(username: &str) -> bool {
@@ -595,15 +461,6 @@ fn request_token(headers: &HeaderMap) -> Result<String, AuthError> {
     token.map(str::to_owned).ok_or(AuthError::Unauthorized)
 }
 
-#[cfg(target_os = "linux")]
-use pam::verify as verify_pam;
-
-#[cfg(not(target_os = "linux"))]
-fn verify_pam(_service: &str, _username: &str, _password: String) -> Result<Identity, AuthError> {
-    // An unsupported platform is never permission to bypass local auth.
-    Err(AuthError::Internal)
-}
-
 impl FromRequestParts<Arc<AppState>> for Authorized {
     type Rejection = AuthError;
 
@@ -624,7 +481,7 @@ pub(crate) mod testing {
     use super::*;
 
     /// A visit signed in as `username`, through a proxy on a Unix socket.
-    pub(crate) async fn signed_in(username: &str) -> Authorized {
+    pub(crate) fn signed_in(username: &str) -> Authorized {
         let service = AuthService::new(AuthConfig {
             mode: AuthMode::Proxy,
             proxy_peers: ProxyPeers::UnixSocket,
@@ -635,8 +492,7 @@ pub(crate) mod testing {
             username.parse().expect("header value"),
         )];
         let login = service
-            .login(None, None, &HeaderMap::from_iter(identity), None)
-            .await
+            .login(&HeaderMap::from_iter(identity), None)
             .expect("signed in");
         let bearer = format!("Bearer {}", login.token)
             .parse()

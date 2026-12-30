@@ -24,7 +24,6 @@ use tower_telemetry::{HttpMetricsLayer, OtelTraceLayer, PropagatingSpanDecorator
 use crate::config::ServerConfig;
 use crate::error::Error;
 use crate::middleware::{self, ProbeFilter};
-use crate::services::auth::PAM_TIMEOUT;
 use crate::shutdown::Shutdown;
 use crate::state::AppState;
 
@@ -32,9 +31,6 @@ use crate::state::AppState;
 const BODY_LIMIT: usize = 16 * 1024;
 /// Every page request finishes within this. Terminals are outside it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-// A slow PAM check must fail as itself, before the request does.
-const _: () = assert!(PAM_TIMEOUT.as_secs() < REQUEST_TIMEOUT.as_secs());
 
 /// Builds the app: pages, assets and metrics, beside the terminal routes.
 pub fn router(state: AppState, server: &ServerConfig) -> Router {

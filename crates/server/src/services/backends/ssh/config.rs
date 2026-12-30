@@ -972,7 +972,7 @@ mod tests {
                 config.ssh.allow_remote_hosts = true;
                 let mut connection = commands::Connection {
                     referer: Some("http://localhost/wetty/ssh/root".into()),
-                    authorization: Some(crate::services::auth::testing::signed_in("alice").await),
+                    authorization: Some(crate::services::auth::testing::signed_in("alice")),
                     ..Default::default()
                 };
                 let user = configured_user(&config, &connection).expect("allowed account");

@@ -81,41 +81,18 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     if backend == BackendKind::Ssh {
         services::backends::ssh::validate(&commands).map_err(config::ConfigError::Backend)?;
     }
-    if backend == BackendKind::Rex && auth.mode != AuthMode::Pam {
-        return Err(config::ConfigError::Authentication(
-            config::auth::AuthConfigError::RexRequiresPam,
-        )
-        .into());
-    }
     auth.proxy_peers = match server.listen {
         Listen::Tcp { .. } => ProxyPeers::Addresses,
         Listen::Unix(_) => ProxyPeers::UnixSocket,
     };
-    if auth.mode == AuthMode::Proxy && auth.proxy_peers == ProxyPeers::Addresses {
-        check_trusted_proxies(&auth.trusted_proxies).map_err(config::ConfigError::from)?;
-    }
-    if backend == BackendKind::Pty
-        && auth.mode != AuthMode::Disabled
-        && !auth.allow_shared_command
-        && commands.command != "login"
-    {
-        return Err(
-            config::ConfigError::from(config::auth::AuthConfigError::SharedCommand(
-                commands.command,
-            ))
-            .into(),
-        );
-    }
-    if auth.session_timeout.is_zero()
-        || auth.session_timeout > std::time::Duration::from_secs(86400)
-    {
-        return Err(config::ConfigError::Authentication(
-            config::auth::AuthConfigError::InvalidSessionTimeout,
-        )
-        .into());
-    }
-    // Local proxy transport (TCP loopback or Unix) is not browser-facing TLS.
-    auth.secure_transport = server.tls.is_some();
+    check_auth(backend, &auth, &commands).map_err(config::ConfigError::from)?;
+    let page = routes::pages::Page::new(
+        &server.base,
+        &server.title,
+        server.transport,
+        server.assets,
+        auth.mode,
+    );
     let authentication = services::auth::AuthService::new(auth);
     let rex = if backend == BackendKind::Rex {
         Some(
@@ -133,7 +110,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let (trigger, shutdown) = Shutdown::new();
     let state = state::AppState::new(
         services::sessions::SessionService::with_backend(commands, backend, rex.clone()),
-        routes::pages::Page::new(&server.base, &server.title, server.transport, server.assets),
+        page,
         middleware::OriginGuard::new(server.origins.clone(), &server.base),
         middleware::SecurityHeaders::new(&server.framing, server.tls.is_some()),
         metrics,
@@ -163,6 +140,46 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         trigger,
         task,
     })
+}
+
+/// Refuses combinations of backend and sign-in that would let visitors act as
+/// someone else, and warns about the documented one that asks for nothing.
+fn check_auth(
+    backend: BackendKind,
+    auth: &AuthConfig,
+    commands: &CommandConfig,
+) -> Result<(), config::auth::AuthConfigError> {
+    use config::auth::AuthConfigError;
+
+    if backend == BackendKind::Rex
+        && (auth.mode != AuthMode::Proxy || auth.proxy_peers != ProxyPeers::UnixSocket)
+    {
+        return Err(AuthConfigError::RexRequiresSocketProxy);
+    }
+    if auth.mode == AuthMode::Proxy && auth.proxy_peers == ProxyPeers::Addresses {
+        check_trusted_proxies(&auth.trusted_proxies)?;
+    }
+    if backend == BackendKind::Pty
+        && auth.mode != AuthMode::Disabled
+        && !auth.allow_shared_command
+        && commands.command != "login"
+    {
+        return Err(AuthConfigError::SharedCommand(commands.command.clone()));
+    }
+    if auth.session_timeout.is_zero()
+        || auth.session_timeout > std::time::Duration::from_secs(86400)
+    {
+        return Err(AuthConfigError::InvalidSessionTimeout);
+    }
+    if backend == BackendKind::Ssh
+        && auth.mode == AuthMode::Disabled
+        && (commands.ssh.key.is_some() || commands.ssh.pass.is_some())
+    {
+        tracing::warn!(
+            "WeTTY holds SSH credentials and doesn't sign visitors in: anyone who can open it gets a shell without a password; put an authenticating proxy in front and set server.auth.mode to proxy"
+        );
+    }
+    Ok(())
 }
 
 /// Over TCP a proxy is known only by its address, so there must be one, and it

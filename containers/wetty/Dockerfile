@@ -44,10 +44,8 @@ LABEL maintainer="butlerx@notthe.cloud"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
-RUN apk add -U coreutils libgcc linux-pam openssh-client sshpass && \
+RUN apk add -U coreutils libgcc openssh-client sshpass && \
     mkdir -p ~/.ssh
-# Password sign-in, the default, checks this image's own accounts.
-COPY conf/pam/wetty /etc/pam.d/wetty
 
 COPY package.json /usr/src/app/
 COPY --from=prod-deps /usr/src/app/node_modules /usr/src/app/node_modules

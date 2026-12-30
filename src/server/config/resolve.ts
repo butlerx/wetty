@@ -154,10 +154,8 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       } as Record<string, confValue>),
       auth: objectAssign<Authentication>(config.server.auth ?? {}, {
         mode: opts['auth-mode'],
-        pamService: opts['pam-service'],
         trustedProxies: opts['trusted-proxy'],
         sessionTimeout: opts['auth-session-timeout'],
-        allowInsecure: opts['allow-insecure-auth'],
         allowSharedCommand: opts['allow-shared-command'],
       } as Record<string, confValue>),
     } as Record<string, confValue>),

@@ -8,11 +8,9 @@ import { loadConfigFile, mergeCliConf } from './resolve.js';
 
 /** Account/socket mappings are operator configuration, not browser input. */
 describe('backend and authentication configuration', () => {
-  it('requires PAM by default with nested authentication and Rex settings', async () => {
+  it('leaves sign-in to the backend by default, with nested authentication and Rex settings', async () => {
     const config = await loadConfigFile();
-    expect(config.server.auth?.mode).to.equal('pam');
-    expect(config.server.auth?.pamService).to.equal('wetty');
-    expect(config.server.auth?.allowInsecure).to.equal(false);
+    expect(config.server.auth?.mode).to.equal(undefined);
     expect(config.server.auth?.allowSharedCommand).to.equal(false);
     expect(config.server.auth?.trustedProxies).to.deep.equal([]);
     expect(config.server.rex?.userSockets).to.equal(undefined);
@@ -40,26 +38,24 @@ describe('backend and authentication configuration', () => {
 
   it('overrides only specified nested fields, including an explicit false exception', async () => {
     const config = await loadConfigFile();
-    config.server.auth = { mode: 'pam', pamService: 'custom', sessionTimeout: 120, allowInsecure: true };
+    config.server.auth = { mode: 'proxy', sessionTimeout: 120, allowSharedCommand: true };
     config.server.rex = { ownershipFile: '/private/owners', userSockets: { alice: '/alice.sock' } };
     const merged = mergeCliConf(
       {
         _: [],
         $0: 'wetty',
-        'allow-insecure-auth': false,
-        'allow-shared-command': true,
+        'allow-shared-command': false,
         'rex-ownership-file': '/other/owners',
       },
       config,
     );
     expect(merged.server.auth).to.deep.equal({
       ...config.server.auth,
-      allowInsecure: false,
-      allowSharedCommand: true,
+      allowSharedCommand: false,
       trustedProxies: undefined,
     });
     expect(merged.server.rex).to.deep.equal({ ...config.server.rex, ownershipFile: '/other/owners' });
-    expect(config.server.auth.allowInsecure).to.equal(true);
+    expect(config.server.auth.allowSharedCommand).to.equal(true);
   });
 
   it('merges partial nested JSON settings with defaults without sharing mutable state', async () => {
@@ -68,12 +64,11 @@ describe('backend and authentication configuration', () => {
       const path = join(directory, 'config.json5');
       await writeFile(
         path,
-        JSON.stringify({ server: { auth: { pamService: 'custom' }, rex: { userSockets: { alice: '/alice.sock' } } } }),
+        JSON.stringify({ server: { auth: { sessionTimeout: 120 }, rex: { userSockets: { alice: '/alice.sock' } } } }),
       );
       const first = await loadConfigFile(path);
-      expect(first.server.auth?.mode).to.equal('pam');
-      expect(first.server.auth?.pamService).to.equal('custom');
-      expect(first.server.auth?.allowInsecure).to.equal(false);
+      expect(first.server.auth?.sessionTimeout).to.equal(120);
+      expect(first.server.auth?.allowSharedCommand).to.equal(false);
       first.server.auth?.trustedProxies?.push('192.0.2.1');
       if (first.server.rex?.userSockets !== undefined) first.server.rex.userSockets.alice = '/changed';
       const second = await loadConfigFile(path);

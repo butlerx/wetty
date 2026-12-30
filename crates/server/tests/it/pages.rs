@@ -17,7 +17,13 @@ fn app(base: &str) -> axum::Router {
     let server = server_config(base);
     let state = AppState::new(
         SessionService::new(command_config(None), false),
-        Page::new(&server.base, &server.title, server.transport, server.assets),
+        Page::new(
+            &server.base,
+            &server.title,
+            server.transport,
+            server.assets,
+            wetty_server::config::AuthMode::Disabled,
+        ),
         OriginGuard::new(server.origins.clone(), &server.base),
         SecurityHeaders::new(&server.framing, false),
         wetty_server::metrics::install().expect("metrics recorder"),

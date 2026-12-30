@@ -67,8 +67,7 @@ pub async fn ask<C: Client>(
     }
 }
 
-/// Remote SSH password input is separate from the browser's PAM authentication.
-/// Never echo or log it, and bound the amount retained in memory.
+/// Asks for the remote account's password. Never echo or log it, and bound the amount retained in memory.
 pub async fn ask_password<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,

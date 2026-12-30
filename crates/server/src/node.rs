@@ -49,10 +49,8 @@ pub struct RexUserSocket {
 #[napi(object)]
 pub struct AuthOptions {
     pub mode: Option<String>,
-    pub pam_service: Option<String>,
     pub trusted_proxies: Option<Vec<String>>,
     pub session_timeout: Option<f64>,
-    pub allow_insecure: Option<bool>,
     pub allow_shared_command: Option<bool>,
 }
 
@@ -320,26 +318,15 @@ fn backend_options(
     }
     let default_auth = AuthOptions::default();
     let auth_options = server.auth.as_ref().unwrap_or(&default_auth);
-    let mode = match auth_options.mode.as_deref().unwrap_or("pam") {
-        "pam" => AuthMode::Pam,
-        "proxy" => AuthMode::Proxy,
-        "disabled" => AuthMode::Disabled,
-        value => {
+    let mode = match auth_options.mode.as_deref() {
+        // Rex has no login of its own; PTY and SSH do.
+        None if backend == Some(BackendKind::Rex) => AuthMode::Proxy,
+        None | Some("disabled") => AuthMode::Disabled,
+        Some("proxy") => AuthMode::Proxy,
+        Some(value) => {
             return Err(crate::config::auth::AuthConfigError::InvalidMode(value.to_owned()).into());
         }
     };
-    let pam_service = auth_options
-        .pam_service
-        .clone()
-        .unwrap_or_else(|| "wetty".into());
-    if pam_service.is_empty()
-        || pam_service.len() > 64
-        || !pam_service
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(crate::config::auth::AuthConfigError::InvalidPamService.into());
-    }
     let timeout = auth_options.session_timeout.unwrap_or(3600.0);
     if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
         return Err(crate::config::auth::AuthConfigError::InvalidSessionTimeout.into());
@@ -362,12 +349,9 @@ fn backend_options(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let auth = AuthConfig {
         mode,
-        pam_service,
         trusted_proxies,
         session_timeout: Duration::from_secs_f64(timeout),
-        allow_insecure: auth_options.allow_insecure.unwrap_or(false),
         allow_shared_command: auth_options.allow_shared_command.unwrap_or(false),
-        secure_transport: false,
         proxy_peers: ProxyPeers::Addresses,
     };
     Ok((backend, rex, auth))

@@ -28,7 +28,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// The username PAM or a trusted proxy vouched for; `None` for anonymous visits.
+    /// The username a trusted proxy vouched for; `None` for anonymous visits.
     #[must_use]
     pub fn verified_username(&self) -> Option<&str> {
         self.authorization
@@ -259,7 +259,7 @@ mod tests {
     #[tokio::test]
     async fn a_signed_in_visitor_cannot_pick_the_user_for_the_servers_credentials() {
         let connection = Connection {
-            authorization: Some(crate::services::auth::testing::signed_in("alice").await),
+            authorization: Some(crate::services::auth::testing::signed_in("alice")),
             ..referer("https://w.example.com/ssh/root")
         };
         assert_eq!(username(&connection, None, true), Some("alice"));
@@ -271,7 +271,7 @@ mod tests {
     #[tokio::test]
     async fn an_identity_named_anonymous_is_still_a_verified_identity() {
         let connection = Connection {
-            authorization: Some(crate::services::auth::testing::signed_in("anonymous").await),
+            authorization: Some(crate::services::auth::testing::signed_in("anonymous")),
             ..referer("https://w.example.com/ssh/root")
         };
         assert_eq!(username(&connection, None, true), Some("anonymous"));

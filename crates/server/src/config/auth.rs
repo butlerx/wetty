@@ -1,28 +1,27 @@
-//! Authentication is mandatory unless the operator explicitly disables it.
+//! Whether `WeTTY` itself identifies visitors, before the terminal's own login.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The sole source of identity for a new browser visit. Errors never select
-/// another mode.
+/// Where a visitor's identity comes from. Errors never select another mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
+    /// `WeTTY` asks for nothing: the local `login` or the SSH server does.
     #[default]
-    Pam,
-    Proxy,
     Disabled,
+    /// An authenticating reverse proxy names the user in `Remote-User`.
+    Proxy,
 }
 
 impl AuthMode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Pam => "pam",
-            Self::Proxy => "proxy",
             Self::Disabled => "disabled",
+            Self::Proxy => "proxy",
         }
     }
 }
@@ -39,12 +38,8 @@ pub enum ProxyPeers {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthConfigError {
-    #[error("server.auth.mode must be pam, proxy, or disabled; unsupported mode: {0:?}")]
+    #[error("server.auth.mode must be proxy or disabled; unsupported mode: {0:?}")]
     InvalidMode(String),
-    #[error(
-        "server.auth.pamService must be a simple policy name of 1 to 64 letters, digits, underscores, or hyphens"
-    )]
-    InvalidPamService,
     #[error("server.auth.sessionTimeout must be an integer between 1 and 86400 seconds")]
     InvalidSessionTimeout,
     #[error("server.auth.trustedProxies contains an invalid peer IP address: {value:?}")]
@@ -66,23 +61,18 @@ pub enum AuthConfigError {
     )]
     SharedCommand(String),
     #[error(
-        "Untrusted-user local Rex requires PAM; IP-only proxy identity can be forged by local shell users"
+        "The Rex backend needs server.auth.mode proxy and a Unix socket (server.socket) that only the proxy can open: Rex users have accounts on this machine and could forge an identity over TCP"
     )]
-    RexRequiresPam,
+    RexRequiresSocketProxy,
 }
 
-/// Checked at startup alongside the listener/TLS configuration. In particular,
-/// `allow_insecure` is an explicit operator opt-in, not inferred from a forwarded
-/// header. Proxy identity is trusted only from an actual configured peer IP.
+/// Checked at startup alongside the listener. Proxy identity is trusted only from
+/// a configured peer address, or over a Unix socket.
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub mode: AuthMode,
-    pub pam_service: String,
     pub trusted_proxies: Vec<IpAddr>,
     pub session_timeout: Duration,
-    /// Set only from `WeTTY`'s TLS listener, never proxy peer addresses or forwarding headers.
-    pub secure_transport: bool,
-    pub allow_insecure: bool,
     /// Lets every signed-in user run a custom PTY command as `WeTTY`'s own account.
     pub allow_shared_command: bool,
     /// Set only from `WeTTY`'s listener.
@@ -92,12 +82,9 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
-            mode: AuthMode::Pam,
-            pam_service: "wetty".to_owned(),
+            mode: AuthMode::default(),
             trusted_proxies: Vec::new(),
             session_timeout: Duration::from_secs(3600),
-            secure_transport: false,
-            allow_insecure: false,
             allow_shared_command: false,
             proxy_peers: ProxyPeers::Addresses,
         }

@@ -21,10 +21,8 @@ To run WeTTY in dev mode you can run `mise run dev`.
 
 WeTTY will then be served from `http://localhost:3000` on your machine.
 
-The server uses [`conf/config.json5`](../conf/config.json5), selecting the local PTY backend with mandatory PAM browser
-authentication. Install `conf/pam/wetty` as `/etc/pam.d/wetty` as described in [backend setup](backends.md). For local
-HTTP development, explicitly set `server.auth.allowInsecure: true`; loopback connections do not establish browser-facing
-TLS.
+The server uses [`conf/config.json5`](../conf/config.json5). It opens an SSH terminal to this machine, or `login` when
+run as root; see [terminal backends](backends.md).
 
 The sample config explicitly allows `http://localhost:3000`. Update `server.allowedOrigins` if you access the
 development server through another hostname or port. Production deployments must configure their browser-facing origins

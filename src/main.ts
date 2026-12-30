@@ -42,21 +42,17 @@ const yargsInstance = yargs(hideBin(process.argv))
   })
   .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
   .option('auth-mode', {
-    choices: ['pam', 'proxy', 'disabled'] as const,
+    choices: ['proxy', 'disabled'] as const,
     type: 'string',
-    description: 'browser authentication source (default: pam; disabling is explicit)',
+    description:
+      'who signs visitors in before the terminal opens: an authenticating proxy, or nobody (the default for PTY and SSH, which have their own login)',
   })
-  .option('pam-service', { type: 'string', description: 'PAM service policy (default: wetty)' })
   .option('trusted-proxy', {
     type: 'string',
     array: true,
     description: 'actual proxy peer IP permitted to assert identity',
   })
   .option('auth-session-timeout', { type: 'number', description: 'absolute visit authentication lifetime in seconds' })
-  .option('allow-insecure-auth', {
-    type: 'boolean',
-    description: 'explicitly permit PAM credentials without TLS beyond loopback',
-  })
   .option('allow-shared-command', {
     type: 'boolean',
     description: "let every signed-in user run a custom PTY --command as WeTTY's own account",
@@ -82,12 +78,12 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('ssh-pass', {
-    description: 'remote SSH password; browser authentication is still required',
+    description: 'ssh password (WeTTY signs in with it, so visitors are not asked for one)',
     type: 'string',
   })
   .option('ssh-key', {
     demand: false,
-    description: 'remote SSH private key; browser authentication is still required',
+    description: 'path to an optional client private key (connection will be password-less and insecure!)',
     type: 'string',
   })
   .option('ssh-config', {

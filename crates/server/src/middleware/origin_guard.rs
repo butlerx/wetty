@@ -31,13 +31,7 @@ impl OriginGuard {
         let paths = terminals::PATHS
             .iter()
             .copied()
-            .chain([
-                "/auth",
-                "/auth/login",
-                "/auth/logout",
-                "/backend",
-                "/workspace",
-            ])
+            .chain(["/auth/login", "/auth/logout", "/backend", "/workspace"])
             .map(|path| base.join(path))
             .collect();
         Self {
@@ -101,7 +95,6 @@ mod tests {
             "/wetty/events",
             "/wetty/input",
             "/wetty/control/",
-            "/wetty/auth",
             "/wetty/auth/login",
             "/wetty/auth/logout",
             "/wetty/backend",

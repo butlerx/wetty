@@ -147,6 +147,47 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
   };
 }
 
+/** Opens a PTY or SSH terminal; `token` is the visit's, when WeTTY signs visitors in. */
+function openTerminal(token?: string): void {
+  if (terminalElement !== null) terminalElement.hidden = false;
+  document.body.setAttribute('data-authenticated', 'true');
+  const socket = connect(base, mode, browserEnvironment(), { token });
+  const controller = createSessionController({
+    socket,
+    windowTarget: window,
+    beforeUnloadHandler,
+    createTerminal: () => terminal(socket, notifier),
+    createFileDownloader: () => new FileDownloader(),
+    createFlowControl: () => new FlowControlClient(),
+    enableMobileKeyboard: mobileKeyboard,
+    showConnected: () => {
+      if (overlay !== null) overlay.style.display = 'none';
+    },
+    showDisconnected: (reason) => {
+      socket.close?.();
+      if (token !== undefined && reason === AUTH_REQUIRED) auth.expire();
+      else disconnect(reason);
+    },
+    setTerminalReference: (term) => {
+      window.wetty_term = term;
+    },
+    clearTerminalReference: (term) => {
+      if (window.wetty_term === term) window.wetty_term = undefined;
+    },
+  });
+  // Failed handshakes precede creation of a browser session; still handle auth.
+  const failed = (reason?: string): void => {
+    if (token !== undefined && reason === AUTH_REQUIRED) auth.expire();
+    else disconnect(reason);
+  };
+  socket.on('disconnect', failed);
+  disposeUI = () => {
+    controller.dispose();
+    socket.close?.();
+    terminalElement?.replaceChildren();
+  };
+}
+
 async function openVisit(): Promise<void> {
   const response = await auth.request('/backend');
   if (!response.ok) throw await responseError(response, 'Backend unavailable');
@@ -185,43 +226,8 @@ async function openVisit(): Promise<void> {
     return;
   }
   if (terminalElement === null) throw new Error('Terminal container missing');
-  terminalElement.hidden = false;
   host.append(terminalElement);
-  const socket = connect(base, mode, browserEnvironment(), { token: auth.token });
-  const controller = createSessionController({
-    socket,
-    windowTarget: window,
-    beforeUnloadHandler,
-    createTerminal: () => terminal(socket, notifier),
-    createFileDownloader: () => new FileDownloader(),
-    createFlowControl: () => new FlowControlClient(),
-    enableMobileKeyboard: mobileKeyboard,
-    showConnected: () => {
-      if (overlay !== null) overlay.style.display = 'none';
-    },
-    showDisconnected: (reason) => {
-      socket.close?.();
-      if (reason === AUTH_REQUIRED) auth.expire();
-      else disconnect(reason);
-    },
-    setTerminalReference: (term) => {
-      window.wetty_term = term;
-    },
-    clearTerminalReference: (term) => {
-      if (window.wetty_term === term) window.wetty_term = undefined;
-    },
-  });
-  // Failed handshakes precede creation of a browser session; still handle auth.
-  const failed = (reason?: string): void => {
-    if (reason === AUTH_REQUIRED) auth.expire();
-    else disconnect(reason);
-  };
-  socket.on('disconnect', failed);
-  disposeUI = () => {
-    controller.dispose();
-    socket.close?.();
-    terminalElement?.replaceChildren();
-  };
+  openTerminal(auth.token);
 }
 
 function showLogin(autoConnect: boolean): void {
@@ -229,16 +235,21 @@ function showLogin(autoConnect: boolean): void {
   if (root !== null && !unloading) disposeUI = mountAuth(root, auth, openVisit, autoConnect);
 }
 
-window.addEventListener('pagehide', () => {
-  unloading = true;
-  clearUI();
-  auth.clear();
-});
-// A BFCache restore is a new visit too; it never reuses an old credential.
-window.addEventListener('pageshow', (event) => {
-  if (event.persisted) {
-    unloading = false;
-    showLogin(true);
-  }
-});
-showLogin(true);
+// Without sign-in the terminal opens straight away: its own login asks who the visitor is.
+if (document.body.dataset.auth === 'proxy') {
+  window.addEventListener('pagehide', () => {
+    unloading = true;
+    clearUI();
+    auth.clear();
+  });
+  // A BFCache restore is a new visit too; it never reuses an old credential.
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      unloading = false;
+      showLogin(true);
+    }
+  });
+  showLogin(true);
+} else {
+  openTerminal();
+}

@@ -9,7 +9,7 @@ use axum::response::Html;
 use axum::routing::get;
 use bytes::Bytes;
 
-use crate::config::{AssetMode, BasePath, Transport};
+use crate::config::{AssetMode, AuthMode, BasePath, Transport};
 use crate::state::AppState;
 
 /// `templates/index.html`, checked against these fields at compile time. Askama HTML-escapes
@@ -20,6 +20,8 @@ struct IndexTemplate<'a> {
     base: &'a str,
     title: &'a str,
     transport: &'static str,
+    /// Whether the client signs in before it opens a terminal.
+    auth: &'static str,
     scripts: &'static [&'static str],
 }
 
@@ -34,7 +36,13 @@ impl Page {
     ///
     /// Never in practice: the template only formats strings, which can't fail.
     #[must_use]
-    pub fn new(base: &BasePath, title: &str, transport: Transport, assets: AssetMode) -> Self {
+    pub fn new(
+        base: &BasePath,
+        title: &str,
+        transport: Transport,
+        assets: AssetMode,
+        auth: AuthMode,
+    ) -> Self {
         let scripts: &[&str] = match assets {
             AssetMode::Production => &["wetty.js"],
             AssetMode::Development => &["dev.js", "wetty.js"],
@@ -43,6 +51,7 @@ impl Page {
             base: base.as_str(),
             title,
             transport: transport.as_str(),
+            auth: auth.as_str(),
             scripts,
         };
         #[expect(
@@ -81,6 +90,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains(r#"href="/wetty/client/wetty.css""#));
         assert!(html(&page).contains(r#"src="/wetty/client/wetty.js""#));
@@ -94,6 +104,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains(r#"href="/client/favicon.svg""#));
     }
@@ -105,6 +116,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(!html(&page).contains(r#"/a"b/"#));
     }
@@ -116,6 +128,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Development,
+            AuthMode::Disabled,
         );
         let html = html(&page);
         let dev = html.find("dev.js").expect("dev.js");
@@ -129,6 +142,7 @@ mod tests {
             "<script>alert(1)</script>",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains("<title>&#60;script&#62;alert(1)&#60;/script&#62;</title>"));
     }
@@ -140,7 +154,8 @@ mod tests {
             "WeTTY",
             Transport::EventStream,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
-        assert!(html(&page).contains(r#"<body data-transport="sse">"#));
+        assert!(html(&page).contains(r#"<body data-transport="sse" data-auth="disabled">"#));
     }
 }

@@ -11,12 +11,11 @@ Authentication and Rex settings use nested objects:
 ```json
 {
   "server": {
+    "socket": "/run/wetty/wetty.sock",
     "backend": "rex",
     "auth": {
-      "mode": "pam",
-      "pamService": "wetty",
-      "sessionTimeout": 3600,
-      "allowInsecure": false
+      "mode": "proxy",
+      "sessionTimeout": 3600
     },
     "rex": {
       "userSockets": {
@@ -35,9 +34,7 @@ CLI flags and environment variables map to these nested fields:
 | -------------------------------- | ------------------------------ | ---------------------------------- |
 | `server.backend`                 | `--backend`                    | `BACKEND`                          |
 | `server.auth.mode`               | `--auth-mode`                  | `AUTHMODE`                         |
-| `server.auth.pamService`         | `--pam-service`                | `PAMSERVICE`                       |
 | `server.auth.sessionTimeout`     | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
-| `server.auth.allowInsecure`      | `--allow-insecure-auth`        | `ALLOWINSECUREAUTH`                |
 | `server.auth.allowSharedCommand` | `--allow-shared-command`       | `ALLOWSHAREDCOMMAND`               |
 | `server.auth.trustedProxies`     | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
 | `server.rex.ownershipFile`       | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
@@ -48,47 +45,17 @@ CLI flags and environment variables map to these nested fields:
 Authentication to WeTTY and authentication to a backend are separate boundaries. A configured SSH key or an accessible
 Rex socket does not authenticate the browser user.
 
-PAM is the default WeTTY authentication provider. Each new page visit or reload requires fresh login. The resulting
-visit credential remains in browser memory, not cookies, URLs, or browser storage. Pane connections and transient
-reconnects may reuse it until its absolute timeout (default 3600 seconds; supported range 1–86400).
+By default WeTTY signs nobody in and opens the terminal straight away. The backend asks who the visitor is: the system's
+`login` for a local PTY, or the SSH server.
 
-Logout and expiry revoke the visit and disconnect its terminals. Local PTY and SSH sessions end; Rex programs continue
-running and can be reattached after authentication.
-
-### Secure credential transport
-
-Password submission requires TLS at WeTTY or an explicit `server.auth.allowInsecure` exception. A loopback or Unix proxy
-hop does not prove that the browser used HTTPS. Forwarded scheme headers never grant this exception automatically.
-
-If a trusted reverse proxy terminates browser-facing TLS, explicitly enable the exception for its private connection to
-WeTTY. Never enable it for an untrusted plain-HTTP browser endpoint. Local HTTP development also requires explicit
-opt-in.
-
-### PAM and containers
-
-When using local PAM authentication on Linux, install its account policy:
-
-```sh
-sudo install -m 0644 conf/pam/wetty /etc/pam.d/wetty
-```
-
-WeTTY needs permission to authenticate through PAM and perform account checks. `server.auth.pamService` selects the
-policy; the supplied policy uses local Unix accounts and rejects empty passwords.
-
-PAM checks the accounts on the machine running WeTTY. In a container, that normally means the container's account
-database, not the host's or the remote SSH/Rex server's. Do not mount the host's shadow database into the container to
-make it act as remote authentication.
-
-PAM does not switch WeTTY's UID/GID. The default local PTY command, `login`, performs its own account login. A custom
-PTY program runs with the service account's permissions, whoever signed in, so WeTTY refuses to start with one unless
-`server.auth.allowSharedCommand` is set. Set it only if every user who can sign in may act as that account.
-
-PAM is supported on Linux. Other platforms fail closed when this provider is selected.
+Without sign-in, a configured `ssh.key`, `ssh.pass` or SSH agent gives everyone who can open WeTTY that account's shell,
+and a custom `--command` run as a PTY gives them the service account. WeTTY warns about a configured key or password at
+startup. Put an authenticating proxy in front of such a deployment.
 
 ### Authenticating proxy
 
-For trusted PTY/SSH deployments, set `server.auth.mode` to `proxy` and list actual proxy peer IPs in
-`server.auth.trustedProxies`. WeTTY accepts `Remote-User` only from those peers and does not trust `X-Forwarded-For`.
+Set `server.auth.mode` to `proxy` and list actual proxy peer IPs in `server.auth.trustedProxies`. WeTTY accepts
+`Remote-User` only from those peers and does not trust `X-Forwarded-For`.
 
 For a proxy on the same machine, listen on a Unix socket with `--socket` instead; `trustedProxies` is then not needed.
 Anyone who can open the socket can claim any identity, so give only the proxy's account write access to it. Loopback
@@ -98,13 +65,18 @@ The proxy must authenticate users, strip client-supplied identity headers, set c
 browser connection with TLS. Proxy cookies may transit same-origin requests, but WeTTY issues no persistent login
 cookie.
 
-IP-only proxy authentication is not suitable for untrusted users with shell access on the proxy's host: they can
-originate requests from the same address. Local account-isolated Rex therefore requires PAM and rejects this proxy mode.
+Each page visit signs in through the proxy again. The resulting visit credential stays in browser memory, not in
+cookies, URLs, or browser storage. Pane connections and transient reconnects may reuse it until its absolute timeout
+(default 3600 seconds; supported range 1–86400). A user has at most 64 visits at once; another ends the oldest.
 
-### Explicit anonymous access
+Logout and expiry revoke the visit and disconnect its terminals. Local PTY and SSH sessions end; Rex programs continue
+running and can be reattached after signing in.
 
-`server.auth.mode: "disabled"` permits anonymous PTY/SSH access. Enable it only in a deliberately trusted environment.
-Rex rejects anonymous access because it cannot assign a verified user to an execution account.
+A custom PTY program runs with the service account's permissions, whoever signed in, so in this mode WeTTY refuses to
+start with one unless `server.auth.allowSharedCommand` is set. Set it only if every user may act as that account.
+
+Rex always requires this mode, over a Unix socket: its users have accounts on the machine, so over TCP they could claim
+to be each other.
 
 ## PTY
 
@@ -116,12 +88,11 @@ terminates the process; local PTY sessions do not persist across visits.
 The SSH backend uses `russh` directly, requests a remote PTY, and starts a shell or the configured remote command. It
 does not launch `ssh`/`sshpass` or allocate a local PTY.
 
-Remote SSH authentication is separate from the WeTTY login provider. An SSH password prompt may follow browser login.
-When WeTTY holds SSH credentials itself (`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` in the
-OpenSSH configuration), a signed-in visitor connects as `ssh.user`, then the configuration's `User`, or as the username
-they signed in with when both are unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming
-another user is refused. Without server-held credentials `/ssh/<user>` still selects the user, because the SSH server
-asks for that user's password.
+Remote SSH authentication is separate from signing in to WeTTY through a proxy. When WeTTY holds SSH credentials itself
+(`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` in the OpenSSH configuration), a signed-in
+visitor connects as `ssh.user`, then the configuration's `User`, or as the username they signed in with when both are
+unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming another user is refused. Without
+server-held credentials `/ssh/<user>` still selects the user, because the SSH server asks for that user's password.
 
 Supported methods are `password` and `publickey`, including configured keys and Unix SSH agents. The legacy
 `ssh.auth: "none"` means no preference restriction among supported methods, not anonymous SSH login.
@@ -210,17 +181,14 @@ inherit old ownership.
 ### Network and jump-box deployments
 
 The implemented Rex backend accepts local Unix sockets only. Remote native Rex HTTP/WebSocket connections require an
-authenticated browser identity and a protected per-account endpoint. Container-local PAM and anonymous Rex listeners do
-not provide that boundary. Do not put a network URL in `userSockets` or assume that mounting a host socket authenticates
-host accounts.
+authenticated browser identity and a protected per-account endpoint. Anonymous Rex listeners do not provide that
+boundary. Do not put a network URL in `userSockets` or assume that mounting a host socket authenticates host accounts.
 
 ## Troubleshooting
 
-- **Too many sign-in attempts:** wait the displayed retry interval.
-- **Password sign-in requires HTTPS:** use the secure URL, or have the operator explicitly configure a trusted
-  TLS-termination exception.
-- **Authentication unavailable:** check the PAM policy, modules, and service permissions. Logs include the service/error
-  code, never the password.
+- **No trusted identity was provided:** open WeTTY through the proxy, and check that it sends exactly one `Remote-User`
+  header and is a trusted peer.
+- **Sign-in is unavailable:** check the server logs.
 - **Rex setup failure:** correct the account/socket mapping and start the account's Rex server. Startup diagnostics
   identify the failed validation.
 - **Ownership storage unavailable:** check directory/file permissions, server binding, and single-writer lock.
@@ -231,6 +199,4 @@ diagnostics are operator-facing; runtime errors do not expose other users' accou
 
 ## Build requirements
 
-Use Rust 1.89 or newer. Builds need no PAM headers or libraries, including cross-compiled ones: WeTTY loads
-`libpam.so.0` at the first password sign-in. PAM sign-in needs that library, the configured policy, and its modules on
-the machine running WeTTY; without them WeTTY starts, but refuses passwords and logs why.
+Use Rust 1.89 or newer.

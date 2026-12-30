@@ -26,12 +26,11 @@ export interface SSLBuffer {
 }
 
 export interface Authentication {
-  mode?: 'pam' | 'proxy' | 'disabled';
-  pamService?: string;
+  /** Unset means `proxy` for Rex, and `disabled` otherwise. */
+  mode?: 'proxy' | 'disabled';
   trustedProxies?: string[];
   /** Absolute browser-visit lifetime, in seconds. */
   sessionTimeout?: number;
-  allowInsecure?: boolean;
   /** Let every signed-in user run a custom PTY command as WeTTY's own account. */
   allowSharedCommand?: boolean;
 }

@@ -23,10 +23,8 @@ export interface NativeSshOptions {
 
 export interface NativeAuthOptions {
   mode?: string;
-  pamService?: string;
   trustedProxies?: string[];
   sessionTimeout?: number;
-  allowInsecure?: boolean;
   allowSharedCommand?: boolean;
 }
 

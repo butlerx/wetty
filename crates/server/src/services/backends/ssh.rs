@@ -1317,22 +1317,17 @@ mod tests {
         let mut config = config();
         config.ssh.allow_remote_hosts = true;
         config.ssh.key = Some("/keys/wetty".into());
-        let signed_in = |host| {
-            let connection = referer(&[("host", host)]);
-            async move {
-                commands::Connection {
-                    authorization: Some(crate::services::auth::testing::signed_in("alice").await),
-                    ..connection
-                }
-            }
+        let signed_in = |host| commands::Connection {
+            authorization: Some(crate::services::auth::testing::signed_in("alice")),
+            ..referer(&[("host", host)])
         };
-        let connection = signed_in("root@other.example.com").await;
+        let connection = signed_in("root@other.example.com");
         assert!(matches!(
             Destination::new(&config, &connection, "alice"),
             Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
         ));
         for host in ["alice@other.example.com", "other.example.com"] {
-            let connection = signed_in(host).await;
+            let connection = signed_in(host);
             let destination = Destination::new(&config, &connection, "alice").expect("own account");
             assert_eq!(destination.user, "alice");
             assert_eq!(destination.host, "other.example.com");
