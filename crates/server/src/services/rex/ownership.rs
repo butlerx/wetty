@@ -5,138 +5,33 @@
 //! shell UID. Each record is mode 0600. `server_id` is Rex's stable `host_id`,
 //! not its process-specific `instance_id`. Unassigned sessions are never adopted.
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Read, Write};
+mod assignments;
+mod error;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+mod permissions;
+mod store;
 
-use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::collections::BTreeMap;
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::{self, OpenOptions};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
-use super::RexError;
-use crate::error::describe;
-use crate::random::random_hex;
+use self::assignments::Assignments;
+#[cfg(unix)]
+use self::error::failed;
+#[cfg(unix)]
+use self::permissions::{folder, private_directory, private_file, reject_symlinks};
+use self::store::atomic_save;
+#[cfg(unix)]
+use self::store::read_store;
+use super::error::RexError;
 
-const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Assignments {
-    pub version: u32,
-    pub socket: PathBuf,
-    pub server_id: Option<String>,
-    #[serde(deserialize_with = "unique_assignments")]
-    pub sessions: BTreeMap<String, String>,
-    #[serde(deserialize_with = "unique_assignments")]
-    pub active: BTreeMap<String, String>,
-}
-
-fn unique_assignments<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
-    struct Unique;
-    impl<'de> Visitor<'de> for Unique {
-        type Value = BTreeMap<String, String>;
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an assignment map without duplicate keys")
-        }
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut assignments = BTreeMap::new();
-            while let Some((key, value)) = map.next_entry::<String, String>()? {
-                if assignments.insert(key, value).is_some() {
-                    return Err(M::Error::custom("duplicate assignment"));
-                }
-            }
-            Ok(assignments)
-        }
-    }
-    deserializer.deserialize_map(Unique)
-}
-
-/// What is wrong with an ownership file. For the operator: browsers only ever
-/// see [`RexError::Storage`].
-#[derive(Debug, thiserror::Error)]
-pub enum StorageError {
-    #[error("{path:?} is not an absolute file name")]
-    InvalidPath { path: PathBuf },
-    #[error("cannot {action} {path:?}")]
-    Io {
-        action: &'static str,
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error(
-        "{path:?} is not a safe folder: it and those above it must be real folders, owned by root or WeTTY's account, that no other account can write to"
-    )]
-    UnsafeFolder { path: PathBuf },
-    #[error("{path:?} must belong to WeTTY's account and have mode 0700")]
-    FolderPermissions { path: PathBuf },
-    #[error(
-        "{path:?} must be a regular file with mode 0600 and no hard links, owned like its folder"
-    )]
-    FilePermissions { path: PathBuf },
-    #[error("cannot lock {path:?}: another WeTTY may be using it")]
-    Locked {
-        path: PathBuf,
-        #[source]
-        source: TryLockError,
-    },
-    #[error("{path:?} is larger than {MAX_STORE_BYTES} bytes")]
-    TooLarge { path: PathBuf },
-    #[error("{path:?} is not a valid ownership file")]
-    Malformed {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("{path:?} has version {version}, which this WeTTY can't read")]
-    Version { path: PathBuf, version: u32 },
-    #[error("{path:?} was made for the Rex socket {recorded:?}, not the one configured")]
-    OtherSocket { path: PathBuf, recorded: PathBuf },
-    #[error("{path:?} has invalid or contradictory session records")]
-    Inconsistent { path: PathBuf },
-    #[error("{path:?} gives a session to an account other than {account:?}")]
-    OtherAccount { path: PathBuf, account: String },
-    #[error("the Rex server did not say which host it is")]
-    MissingHost,
-    #[error("{path:?} was made for another Rex host than the one now at its socket")]
-    OtherHost { path: PathBuf },
-    #[error("the Rex server returned a session that is invalid or already assigned")]
-    InvalidAssignment,
-    #[error("{path:?} is no longer used because writing it failed earlier: restart WeTTY")]
-    Failed { path: PathBuf },
-    #[error("cannot get random bytes for a temporary file name")]
-    Random(#[source] getrandom::Error),
-    #[error("ownership files need a Unix system")]
-    UnsupportedPlatform,
-}
-
-impl From<StorageError> for RexError {
-    /// Logs the details, which the browser must not see.
-    fn from(error: StorageError) -> Self {
-        tracing::error!(error = describe(&error), "Rex ownership storage failed");
-        Self::Storage
-    }
-}
-
-fn failed(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> StorageError {
-    move |source| StorageError::Io {
-        action,
-        path: path.to_owned(),
-        source,
-    }
-}
-
-/// The folder a file is in.
-fn folder(path: &Path) -> Result<&Path, StorageError> {
-    path.parent().ok_or_else(|| StorageError::InvalidPath {
-        path: path.to_owned(),
-    })
-}
+pub(super) use self::assignments::valid_id;
+pub use self::error::StorageError;
 
 #[derive(Debug)]
 pub(super) struct Ownership {
@@ -343,150 +238,12 @@ impl Ownership {
     }
 }
 
-/// Whether `text` can be a session, block, host or account ID.
-pub(super) fn valid_id(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
-}
-
-#[cfg(unix)]
-fn reject_symlinks(path: &Path) -> Result<(), StorageError> {
-    for ancestor in path.ancestors() {
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta)
-                if meta.is_dir()
-                && !meta.file_type().is_symlink()
-                && (meta.uid() == 0 || meta.uid() == users::get_effective_uid())
-                // Sticky /tmp is safe: shell users cannot rename service-owned entries.
-                && (meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            _ => {
-                return Err(StorageError::UnsafeFolder {
-                    path: ancestor.to_owned(),
-                });
-            }
-        }
-    }
-    // Also reject '..' and noncanonical aliases of existing directories.
-    if path
-        .components()
-        .any(|part| matches!(part, Component::ParentDir))
-    {
-        return Err(StorageError::UnsafeFolder {
-            path: path.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn private_directory(path: &Path) -> Result<(), StorageError> {
-    reject_symlinks(path)?;
-    let meta = fs::symlink_metadata(path).map_err(failed("inspect", path))?;
-    if !meta.is_dir() || meta.mode() & 0o777 != 0o700 || meta.uid() != users::get_effective_uid() {
-        return Err(StorageError::FolderPermissions {
-            path: path.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn private_file(file: &File, path: &Path) -> Result<(), StorageError> {
-    let meta = file.metadata().map_err(failed("inspect", path))?;
-    let parent = folder(path)?;
-    let dir = fs::metadata(parent).map_err(failed("inspect", parent))?;
-    if !meta.is_file()
-        || meta.mode() & 0o777 != 0o600
-        || meta.nlink() != 1
-        || meta.uid() != dir.uid()
-    {
-        return Err(StorageError::FilePermissions {
-            path: path.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn malformed(path: &Path) -> impl FnOnce(serde_json::Error) -> StorageError {
-    move |source| StorageError::Malformed {
-        path: path.to_owned(),
-        source,
-    }
-}
-
-#[cfg(unix)]
-fn read_store(path: &Path) -> Result<Option<Assignments>, StorageError> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(failed("open", path)(error)),
-    };
-    private_file(&file, path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_STORE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed("read", path))?;
-    if bytes.len() as u64 > MAX_STORE_BYTES {
-        return Err(StorageError::TooLarge {
-            path: path.to_owned(),
-        });
-    }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(malformed(path))
-}
-
-#[cfg(unix)]
-fn atomic_save(path: &Path, next: &Assignments) -> Result<(), StorageError> {
-    let parent = folder(path)?;
-    private_directory(parent)?;
-    // Do not replace a symlink, hard link, or a file that changed permissions.
-    if fs::symlink_metadata(path).is_ok() {
-        read_store(path)?;
-    }
-    let bytes = serde_json::to_vec(next).map_err(malformed(path))?;
-    if bytes.len() as u64 > MAX_STORE_BYTES {
-        return Err(StorageError::TooLarge {
-            path: path.to_owned(),
-        });
-    }
-    let random = random_hex::<16>().map_err(StorageError::Random)?;
-    let temp = parent.join(format!(".rex-owners-{random}.tmp"));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temp)
-            .map_err(failed("create", &temp))?;
-        file.write_all(&bytes).map_err(failed("write", &temp))?;
-        file.sync_all().map_err(failed("save", &temp))?;
-        fs::rename(&temp, path).map_err(failed("replace", path))?;
-        File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(failed("save", parent))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-#[cfg(not(unix))]
-fn atomic_save(_path: &Path, _next: &Assignments) -> Result<(), StorageError> {
-    Err(StorageError::UnsupportedPlatform)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use super::*;
+    use crate::error::describe;
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -557,9 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_assignments_hardlinks_and_symlinked_directories_are_refused() {
-        let json = r#"{"version":1,"socket":"/rex.sock","server_id":null,"sessions":{"session:one":"alice","session:one":"bob"},"active":{}}"#;
-        assert!(serde_json::from_str::<Assignments>(json).is_err());
+    fn hardlinks_and_symlinked_directories_are_refused() {
         let dir = TestDir::new();
         drop(dir.load().expect("initial store"));
         fs::hard_link(dir.file(), dir.0.join("alias.json")).expect("hard link");
