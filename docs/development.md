@@ -39,9 +39,8 @@ Building needs a Rust toolchain as well as Node: the HTTP and terminal server is
 `mise run build:js`, then `mise run //crates/cli:build`, builds the standalone `wetty` program, which needs no Node to
 run, and prints where it is.
 
-The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package,
-`crates/server` is the Rust server and `crates/cli` the standalone program, each with its own tasks. `mise tasks --all`
-lists them.
+The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and each
+crate under `crates/` is a project with its own tasks. `mise tasks --all` lists them.
 
 ### Rex backend
 
@@ -80,10 +79,10 @@ To change to the other user, sign out and in again.
   time and HTML-escaped).
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
 
-Run every project's tests with `mise run '//...:test'`, or one project's with `mise run test` (TypeScript) or
-`mise run //crates/server:test` (Rust, with cargo nextest). `mise run lint` runs ESLint and clippy, and
-`mise run format` runs Prettier, tombi and `cargo fmt`. `mise run check` runs every check, including the dependency
-audit and the GitHub Actions lint. CI runs these same tasks.
+Run every project's tests with `mise run '//...:test'`, or one project's with `mise run test` (TypeScript) or, with
+cargo nextest, `mise run //crates/server:test`, `//crates/command:test` or `//crates/cli:test`. `mise run lint` runs
+ESLint and clippy, and `mise run format` runs Prettier, tombi and `cargo fmt`. `mise run check` runs every check,
+including the dependency audit and the GitHub Actions lint. CI runs these same tasks.
 
 ## Git Hooks
 

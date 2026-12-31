@@ -1,19 +1,20 @@
 monorepo_root = true
 
 [monorepo]
-config_roots = ["crates/server", "crates/cli", "crates/node"]
+config_roots = ["crates/server", "crates/command", "crates/cli", "crates/node"]
 lockfile     = true
 
 [tools]
-node           = "lts"
-pnpm           = "9.4.0"
-rust           = { version = "stable", profile = "default", components = "rust-analyzer" }
-prek           = "latest"
-tombi          = "1.11.2"
-zizmor         = "latest"
-shellcheck     = "latest"
-watchexec      = "latest"
-cargo-binstall = "latest"
+node                  = "lts"
+pnpm                  = "9.4.0"
+rust                  = { version = "stable", profile = "default", components = "rust-analyzer" }
+prek                  = "latest"
+tombi                 = "1.11.2"
+zizmor                = "latest"
+shellcheck            = "latest"
+watchexec             = "latest"
+cargo-binstall        = "latest"
+"cargo:cargo-nextest" = "latest"
 
 [settings]
 experimental   = true

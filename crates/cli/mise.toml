@@ -1,3 +1,8 @@
 # The standalone `wetty` program, as a mise monorepo project: run its tasks as
-# //crates/cli:<task>. //crates/server's test, lint and format cover the whole
-# Cargo workspace, this crate included.
+# //crates/cli:<task>. //crates/server's lint and format cover this crate.
+
+[tasks.test]
+quiet       = true
+description = "Run the standalone program's tests"
+usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
+run         = "mise run //:nextest wetty ${usage_args:-}"

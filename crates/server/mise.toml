@@ -1,22 +1,15 @@
 # The Rust server, as a mise monorepo project: run its tasks as //crates/server:<task>.
-# It inherits the root's tools, including Rust.
+# It inherits the root's tools, including Rust. Its lint and format tasks cover
+# the whole Cargo workspace; each crate tests itself.
 
 [tools]
-"cargo:cargo-audit"   = "latest"
-"cargo:cargo-nextest" = "latest"
+"cargo:cargo-audit" = "latest"
 
 [tasks.test]
 quiet       = true
-description = "Run the Rust tests"
+description = "Run the server's tests"
 usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
-# macOS's own TMPDIR is behind a symlink, which the server refuses for private
-# files, and too long for the path of a Unix socket.
-run         = '''
-TMPDIR="$(mktemp -d "$(cd /tmp && pwd -P)/wetty.XXXXXX")" || exit
-export TMPDIR
-trap 'rm -rf "$TMPDIR"' EXIT
-cargo nextest run --workspace ${usage_args:-}
-'''
+run         = "mise run //:nextest wetty-server ${usage_args:-}"
 
 [tasks.lint]
 quiet       = true

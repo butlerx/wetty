@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Run one crate's Rust tests with cargo nextest"
+#MISE hide=true
+#MISE quiet=true
+#USAGE arg "<package>" help="The Cargo package, such as wetty-server"
+#USAGE arg "[args]" var=#true help="Additional arguments passed to cargo nextest"
+set -euo pipefail
+
+# macOS's own TMPDIR is behind a symlink, which the server refuses for private
+# files, and too long for the path of a Unix socket.
+TMPDIR="$(mktemp -d "$(cd /tmp && pwd -P)/wetty.XXXXXX")"
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+
+package=$1
+shift
+cargo nextest run --package "$package" "$@"
