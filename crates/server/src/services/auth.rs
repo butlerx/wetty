@@ -175,11 +175,12 @@ impl AuthService {
         // Serializes issuance with shutdown's registry drain.
         self.check_running()?;
         cleanup(&mut sessions, now);
+        let token = new_token()?;
+        // First, so that a user at their own limit can sign in to a full registry.
+        end_oldest_visit(&mut sessions, &identity);
         if sessions.len() >= MAX_SESSIONS {
             return Err(AuthError::Full);
         }
-        end_oldest_visit(&mut sessions, &identity);
-        let token = new_token()?;
         sessions.insert(
             token.clone(),
             Session {
@@ -355,7 +356,9 @@ mod tests {
                 sessions.insert(
                     format!("{index:064x}"),
                     Session {
-                        identity: identity.clone(),
+                        identity: Identity {
+                            username: format!("user{index}"),
+                        },
                         expires_at: Instant::now() + Duration::from_secs(10),
                         revoked: watch::channel(false).0,
                     },
