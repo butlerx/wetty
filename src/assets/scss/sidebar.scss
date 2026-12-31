@@ -26,6 +26,11 @@
   }
 }
 
+/* Where Preact draws, so that its own children are the sidebar's. */
+.sidebar-mount {
+  display: contents;
+}
+
 .sidebar-bar {
   align-items: center;
   display: flex;

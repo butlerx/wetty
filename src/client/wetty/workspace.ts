@@ -1,9 +1,11 @@
 /** Puts a Rex workspace on the page: its state in the sidebar, the stage and the toast. */
+import { effect } from '@preact/signals';
+
 import { createWorkspaceApi } from '../api/workspace';
 import { createWorkspace, type Workspace } from '../state/workspace';
+import { mountSidebar } from '../ui/Sidebar';
 import { button, element, notice } from './dom';
 import { createPaneRegistry, type PaneFactory } from './workspace/registry';
-import { createSidebar } from './workspace/sidebar';
 import { createStage } from './workspace/stage';
 import { createToast } from './workspace/toast';
 import type { VisitAuth } from './auth';
@@ -24,21 +26,22 @@ export function mountWorkspace(
   createPane: PaneFactory,
   { account = 'Sessions', sidebar: aside }: WorkspaceOptions,
 ): { dispose(): void } {
-  // The stage and sidebar ask things of it, and it draws on them.
+  // The stage asks things of it, and it draws on the stage.
   let workspace: Workspace;
   const registry = createPaneRegistry(createPane);
   const toast = createToast();
   const loading = element('p', 'workspace-loading', 'Loading…');
-  const newSession = (): void => {
+  const createButton = button('', 'New session', () => {
     workspace.newSession();
-  };
-  const createButton = button('', 'New session', newSession);
+  });
   const noSession = notice('div', createButton);
   noSession.show('No session', 'Start a session to open a terminal.');
-  const newTab = (): void => {
-    workspace.act({ type: 'new_window' });
-  };
-  const noTabs = notice('div', button('', 'New tab', newTab));
+  const noTabs = notice(
+    'div',
+    button('', 'New tab', () => {
+      workspace.act({ type: 'new_window' });
+    }),
+  );
   noTabs.show('No tabs', 'Every tab in this session is closed. Open one to start a shell.');
 
   const stage = createStage({
@@ -53,40 +56,7 @@ export function mountWorkspace(
     tabTitle: (win, index) => workspace.tabTitle(win, index),
     noTabs: noTabs.element,
   });
-  const sidebar = createSidebar(
-    {
-      selectSession: (id) => {
-        workspace.selectSession(id);
-      },
-      newSession,
-      renameSession: (id, label) => {
-        workspace.act({ type: 'set_label', label }, id);
-      },
-      deleteSession: (id) => {
-        workspace.deleteSession(id);
-      },
-      newTab,
-      selectTab: (sessionId, id) => {
-        workspace.selectTab(sessionId, id);
-      },
-      renameTab: (sessionId, id, label) => {
-        workspace.act({ type: 'set_window_label', window_id: id, label }, sessionId);
-      },
-      closeTab: (sessionId, id) => {
-        workspace.act({ type: 'close_window', window_id: id }, sessionId);
-      },
-      moveTab: (sessionId, id, before) => {
-        workspace.act({ type: 'move_window', window_id: id, before_window_id: before }, sessionId);
-      },
-    },
-    account,
-    aside,
-  );
   workspace = createWorkspace(createWorkspaceApi(auth), {
-    updateTree(tree): void {
-      sidebar.update(tree);
-      createButton.disabled = tree.creating;
-    },
     show(view): void {
       stage.render(view);
     },
@@ -104,6 +74,10 @@ export function mountWorkspace(
       registry.find(blockId)?.focus?.();
     },
   });
+  const stopCreating = effect(() => {
+    createButton.disabled = workspace.tree.value.creating;
+  });
+  const unmountSidebar = mountSidebar(aside, workspace, account);
   const main = element('div', 'workspace');
   main.append(stage.element, toast.element);
   root.replaceChildren(main);
@@ -117,7 +91,8 @@ export function mountWorkspace(
       workspace.dispose();
       toast.clear();
       registry.dispose();
-      sidebar.dispose();
+      stopCreating();
+      unmountSidebar();
       main.remove();
     },
   };

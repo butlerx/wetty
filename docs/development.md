@@ -61,7 +61,8 @@ To change to the other user, sign out and in again.
 - `src/client/` contains browser-only implementation, including the typed configuration editor.
   - `api/` holds the requests to the server, and `state/` what the page knows and how it changes. Neither touches the
     DOM; ESLint enforces it.
-  - `wetty/` draws the page and runs the terminals.
+  - `ui/` holds [Preact](https://preactjs.com/) components, which read the signals in `state/` and call its actions.
+  - `wetty/` runs the terminals and draws the rest of the page.
 - `src/server/` contains Node-only configuration, logging, and the addon loader.
 - `src/protocol/` holds the wire protocol the client speaks (`messages.ts`). `src/protocol/fixtures/messages.json` is
   the contract: the TypeScript tests check it against those types, and the Rust tests parse it with

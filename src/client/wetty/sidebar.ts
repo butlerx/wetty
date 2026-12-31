@@ -1,7 +1,5 @@
 import { describe, element, iconButton } from './dom';
 
-const NARROW = 700;
-const COLLAPSED_KEY = 'wetty:sidebar-collapsed';
 const WIDTH_KEY = 'wetty:sidebar-width';
 /** Pixels. The styles have the same default. */
 const WIDTH = { min: 200, usual: 320, max: 600 };
@@ -11,9 +9,9 @@ export function closeSettings(): void {
   document.getElementById('options')?.classList.remove('opened');
 }
 
-const settingsOpen = (): boolean => document.getElementById('options')?.classList.contains('opened') ?? false;
+export const settingsOpen = (): boolean => document.getElementById('options')?.classList.contains('opened') ?? false;
 
-function recall(key: string): string | null {
+export function recall(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
   } catch {
@@ -21,7 +19,7 @@ function recall(key: string): string | null {
   }
 }
 
-function remember(key: string, value: string): void {
+export function remember(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
   } catch {
@@ -30,7 +28,7 @@ function remember(key: string, value: string): void {
 }
 
 /** Calls `show` now, and whenever the settings open or close. Returns how to stop. */
-function onSettings(show: () => void): () => void {
+export function onSettings(show: () => void): () => void {
   const settings = document.getElementById('options');
   const observer = new window.MutationObserver(show);
   if (settings !== null) observer.observe(settings, { attributeFilter: ['class'] });
@@ -113,51 +111,6 @@ export function createSettingsBar(sidebar: HTMLElement): { dispose(): void } {
     dispose(): void {
       stop();
       bar.remove();
-    },
-  };
-}
-
-export interface Collapse {
-  toggle: HTMLButtonElement;
-  /** Something in the sidebar was chosen: on a small screen, uncovers the terminal. */
-  chosen(): void;
-  /** Leaves the sidebar as it was found: only its icons. */
-  dispose(): void;
-}
-
-/**
- * Lets the visitor hide a sidebar that has more in it than WeTTY's own controls. The styles also
- * open a hidden one while it shows the settings.
- */
-export function createCollapse(sidebar: HTMLElement, changed: () => void): Collapse {
-  const narrow = (): boolean => window.innerWidth < NARROW;
-  let collapsed = narrow() || recall(COLLAPSED_KEY) === 'true';
-
-  const toggle = iconButton('sidebar', 'Hide sidebar', () => {
-    collapsed = !collapsed || settingsOpen();
-    closeSettings();
-    show();
-    changed();
-    remember(COLLAPSED_KEY, String(collapsed));
-  });
-
-  function show(): void {
-    sidebar.classList.toggle('collapsed', collapsed);
-    describeToggle(toggle, !collapsed || settingsOpen());
-  }
-
-  const stop = onSettings(show);
-  return {
-    toggle,
-    chosen(): void {
-      if (!narrow()) return;
-      collapsed = true;
-      show();
-      changed();
-    },
-    dispose(): void {
-      stop();
-      sidebar.classList.add('collapsed');
     },
   };
 }

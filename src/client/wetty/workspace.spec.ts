@@ -64,7 +64,9 @@ describe('Rex workspace', () => {
   let clock: sinon.SinonFakeTimers;
 
   beforeEach(async () => {
-    dom = new JSDOM('<aside id="sidebar"></aside><main id="app"></main>', { url: 'https://wetty.test/wetty' });
+    dom = new JSDOM('<div id="options"></div><aside id="sidebar"></aside><main id="app"></main>', {
+      url: 'https://wetty.test/wetty',
+    });
     global.window = dom.window as unknown as Window & typeof globalThis;
     global.document = dom.window.document;
     root = document.getElementById('app')!;
@@ -421,6 +423,7 @@ describe('Rex workspace', () => {
   it('renames in place, and Escape leaves the name alone', async () => {
     const rename = async (text: string, key: string): Promise<void> => {
       control('Rename tab').click();
+      await flush();
       const input = sidebar.querySelector<HTMLInputElement>('.tree-input')!;
       expect(document.activeElement).to.equal(input);
       input.value = text;
@@ -466,6 +469,7 @@ describe('Rex workspace', () => {
     // Clearing a name somebody gave makes it automatic again.
     const second = tabs()[1].closest('.tree-row')!;
     control('Rename tab', second).click();
+    await flush();
     const input = sidebar.querySelector<HTMLInputElement>('.tree-input')!;
     expect(input.value).to.equal('Window 2');
     input.value = '';
@@ -474,12 +478,98 @@ describe('Rex workspace', () => {
     expect(posts()).to.deep.equal([{ type: 'set_window_label', window_id: 'w2', label: '' }]);
   });
 
-  it('still shows every tab, by name on hover, while the sidebar is collapsed', () => {
+  it('still shows every tab, by name on hover, while the sidebar is collapsed', async () => {
     expect(tabs().map((tab) => tab.dataset.tip)).to.deep.equal([undefined, undefined]);
     control('Hide sidebar').click();
+    await flush();
     expect(tabs().map((tab) => tab.dataset.tip)).to.deep.equal(['Work: Window 1 Terminal', 'Work: Window 2 Terminal']);
     control('Show sidebar').click();
+    await flush();
     expect(tabs()[0].dataset.tip).to.equal(undefined);
+  });
+
+  it('keeps what is being typed when the tree is drawn again', async () => {
+    control('Rename tab').click();
+    await flush();
+    const input = sidebar.querySelector<HTMLInputElement>('.tree-input')!;
+    input.value = 'Half a na';
+    current = structuredClone(current);
+    current.revision += 1;
+    current.windows![0].label = 'Renamed elsewhere';
+    await refresh();
+    expect(tabs()[0].querySelector('.tree-name')?.textContent).to.equal('Renamed elsewhere');
+    expect(sidebar.querySelector('.tree-input')).to.equal(input);
+    expect(input.value).to.equal('Half a na');
+    expect(document.activeElement).to.equal(input);
+    input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush();
+    expect(document.activeElement).to.equal(tabs()[0]);
+  });
+
+  it('moves a tab with Alt and the arrow keys, which keeps the focus', async () => {
+    const [first, second] = tabs();
+    const nudge = async (tab: HTMLElement, key: string, before?: string): Promise<void> => {
+      tab.focus();
+      tab.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true }));
+      current = structuredClone(current);
+      current.windows!.reverse();
+      await flush();
+      expect(posts().slice(-1)[0]).to.deep.equal({
+        type: 'move_window',
+        window_id: tab.dataset.windowId,
+        ...(before === undefined ? {} : { before_window_id: before }),
+      });
+      expect(document.activeElement).to.equal(tab);
+    };
+    await nudge(first, 'ArrowDown');
+    await nudge(first, 'ArrowUp', 'w2');
+    await nudge(second, 'ArrowUp', 'w1');
+    expect(tabs()).to.deep.equal([second, first]);
+  });
+
+  it('moves a tab where it is dropped, without opening it', async () => {
+    const [first, second] = tabs();
+    first.getBoundingClientRect = () => ({ top: 0, height: 20 }) as DOMRect;
+    second.getBoundingClientRect = () => ({ top: 20, height: 20 }) as DOMRect;
+    const pointer = async (type: string, clientY: number): Promise<void> => {
+      second.dispatchEvent(new dom.window.MouseEvent(type, { clientY, button: 0, bubbles: true }));
+      await flush();
+    };
+    await pointer('pointerdown', 30);
+    await pointer('pointermove', 28);
+    expect(sidebar.querySelector('.dragging')).to.equal(null);
+    await pointer('pointermove', 5);
+    expect(sidebar.querySelector('.dragging')).to.equal(second.closest('.tree-tab'));
+    expect(sidebar.querySelector('.drop-before')).to.equal(first.closest('.tree-tab'));
+    second.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true }));
+    second.click();
+    await flush();
+    expect(posts()).to.deep.equal([{ type: 'move_window', window_id: 'w2', before_window_id: 'w1' }]);
+    expect(sidebar.querySelector('.dragging, .drop-before')).to.equal(null);
+  });
+
+  it('folds a session, and unfolds it for a new tab', async () => {
+    const list = sidebar.querySelector<HTMLElement>('.tree-tabs')!;
+    control('Collapse session').click();
+    await flush();
+    expect(list.hidden).to.equal(true);
+    expect(control('Expand session').getAttribute('aria-expanded')).to.equal('false');
+    control('New tab').click();
+    await flush();
+    expect(list.hidden).to.equal(false);
+  });
+
+  it('counts as open while a collapsed sidebar shows the settings, which its button closes', async () => {
+    const settings = document.getElementById('options')!;
+    control('Hide sidebar').click();
+    await flush();
+    settings.classList.add('opened');
+    await flush();
+    control('Hide sidebar').click();
+    await flush();
+    expect(settings.classList.contains('opened')).to.equal(false);
+    expect(sidebar.classList.contains('collapsed')).to.equal(true);
+    expect(control('Show sidebar').getAttribute('aria-expanded')).to.equal('false');
   });
 
   it('has one New tab button', () => {
