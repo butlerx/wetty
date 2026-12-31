@@ -2,24 +2,23 @@ import { expect } from 'chai';
 import { JSDOM } from 'jsdom';
 import 'mocha';
 
+import { panel } from '../state/page';
+import { settingsTarget } from '../state/settings';
 import { createSettingsBar, installResize } from './sidebar';
 
 describe('sidebar', () => {
   let dom: JSDOM;
   let sidebar: HTMLElement;
-  let settings: HTMLElement;
 
   beforeEach(() => {
-    dom = new JSDOM('<aside id="sidebar"><div id="options"></div><button id="options-toggle"></button></aside>', {
+    dom = new JSDOM('<aside id="sidebar"></aside>', {
       url: 'https://wetty.test/',
     });
     global.window = dom.window as unknown as Window & typeof globalThis;
     global.document = dom.window.document;
-    [sidebar, settings] = ['sidebar', 'options'].map((id) => {
-      const node = document.getElementById(id);
-      if (node === null) throw new Error(`Missing ${id}`);
-      return node;
-    });
+    const node = document.getElementById('sidebar');
+    if (node === null) throw new Error('Missing sidebar');
+    sidebar = node;
   });
 
   afterEach(() => {
@@ -48,17 +47,17 @@ describe('sidebar', () => {
     expect(width()).to.equal('320px');
   });
 
-  it('opens the settings from its top when it has nothing else', async () => {
-    document.getElementById('options-toggle')?.addEventListener('click', () => settings.classList.toggle('opened'));
+  it('opens the settings from its top when it has nothing else', () => {
+    settingsTarget.value = { apply: () => true };
     const bar = createSettingsBar(sidebar);
     const toggle = sidebar.querySelector<HTMLElement>('.sidebar-bar button');
     expect(toggle?.getAttribute('aria-label')).to.equal('Show sidebar');
     toggle?.click();
-    // The label follows the settings however they were opened.
-    await Promise.resolve();
-    expect(settings.classList.contains('opened')).to.equal(true);
+    expect(panel.value).to.equal('settings');
     expect(toggle?.getAttribute('aria-label')).to.equal('Hide sidebar');
     bar.dispose();
+    panel.value = undefined;
+    settingsTarget.value = undefined;
     expect(sidebar.querySelector('.sidebar-bar')).to.equal(null);
   });
 });

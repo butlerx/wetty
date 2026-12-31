@@ -83,16 +83,11 @@
 
   &.opened {
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
   }
 
-  &:has(.editor.error) {
+  &:has(.refused) {
     border-color: var(--danger);
-  }
-
-  .editor {
-    border: 0;
-    height: 100%;
-    width: 100%;
   }
 }
 

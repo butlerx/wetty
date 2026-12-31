@@ -1,8 +1,9 @@
 @use '@xterm/xterm/css/xterm.css';
 @use 'toastify-js/src/toastify.css';
-@use '../xterm_config/tokens.css';
+@use './tokens';
 @use './controls';
 @use './notice';
+@use './settings';
 @use './sidebar';
 @use './terminal';
 @use './workspace';

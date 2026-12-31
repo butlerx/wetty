@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import 'mocha';
 import * as sinon from 'sinon';
 
+import { panel } from '../state/page';
 import { VisitAuth } from '../wetty/auth';
 import { createPaneRegistry, type PaneFactory, type WorkspacePane } from '../wetty/workspace/registry';
 import { mountWorkspace } from './Workspace';
@@ -62,7 +63,7 @@ describe('Rex workspace', () => {
   let clock: sinon.SinonFakeTimers;
 
   beforeEach(async () => {
-    dom = new JSDOM('<div id="options"></div><aside id="sidebar"></aside><main id="app"></main>', {
+    dom = new JSDOM('<aside id="sidebar"></aside><main id="app"></main>', {
       url: 'https://wetty.test/wetty',
     });
     global.window = dom.window as unknown as Window & typeof globalThis;
@@ -691,14 +692,13 @@ describe('Rex workspace', () => {
   });
 
   it('counts as open while a collapsed sidebar shows the settings, which its button closes', async () => {
-    const settings = document.getElementById('options')!;
     control('Hide sidebar').click();
     await flush();
-    settings.classList.add('opened');
+    panel.value = 'settings';
     await flush();
     control('Hide sidebar').click();
     await flush();
-    expect(settings.classList.contains('opened')).to.equal(false);
+    expect(panel.value).to.equal(undefined);
     expect(sidebar.classList.contains('collapsed')).to.equal(true);
     expect(control('Show sidebar').getAttribute('aria-expanded')).to.equal('false');
   });

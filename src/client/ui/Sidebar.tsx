@@ -1,7 +1,7 @@
 import { render, type JSX, type TargetedKeyboardEvent } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 
-import { closeSettings } from '../wetty/sidebar';
+import { closeSettings } from '../state/page';
 import { Icon, IconButton } from './IconButton';
 import { TreeRow } from './TreeRow';
 import { useCollapse } from './useCollapse';

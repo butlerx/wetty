@@ -1,0 +1,136 @@
+.settings {
+  box-sizing: border-box;
+  /* Its own width decides, not the window's: the visitor sets the sidebar's. */
+  container-type: inline-size;
+  font-size: 13.6px;
+  overflow: hidden auto;
+  padding: 4px 12px 12px;
+  user-select: text;
+
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0.8em 0 0.4em;
+  }
+
+  h2 {
+    border-bottom: 1px solid var(--line);
+    color: var(--text-dim);
+    font-size: 13.6px;
+    font-weight: 600;
+    margin: 1.2em 0 0.6em;
+    padding-bottom: 0.4em;
+  }
+}
+
+.setting {
+  align-items: center;
+  display: grid;
+  gap: 0.8em;
+  grid-template-columns: 1fr auto;
+  padding: 0.4em 0;
+
+  p {
+    margin: 0;
+  }
+
+  span {
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+
+  input:is([type='number'], [type='text']),
+  select {
+    background-color: var(--hover);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    color: var(--text);
+    font-size: 12.8px;
+    max-width: 180px;
+    min-width: 100px;
+    outline: none;
+    padding: 0.35em 0.5em;
+    transition: border-color 0.2s ease;
+
+    &:focus {
+      border-color: var(--accent);
+    }
+  }
+
+  /* A switch. */
+  input[type='checkbox'] {
+    appearance: none;
+    background: rgb(255 255 255 / 15%);
+    border: 0;
+    border-radius: 10px;
+    cursor: pointer;
+    height: 20px;
+    justify-self: end;
+    position: relative;
+    transition: background 0.2s ease;
+    width: 36px;
+
+    &::after {
+      background: #aaa;
+      border-radius: 50%;
+      content: '';
+      height: 16px;
+      left: 2px;
+      position: absolute;
+      top: 2px;
+      transition:
+        transform 0.2s ease,
+        background 0.2s ease;
+      width: 16px;
+    }
+
+    &:checked {
+      background: var(--accent);
+    }
+
+    &:checked::after {
+      background: white;
+      transform: translateX(16px);
+    }
+  }
+
+  input[type='color'] {
+    background: transparent;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    cursor: pointer;
+    height: 24px;
+    justify-self: end;
+    overflow: hidden;
+    padding: 0;
+    width: 36px;
+
+    &::-webkit-color-swatch-wrapper {
+      padding: 2px;
+    }
+
+    &::-webkit-color-swatch {
+      border: 0;
+      border-radius: 4px;
+    }
+  }
+}
+
+/* No room beside a text field for what it does. */
+@container (width < 296px) {
+  .setting:is(.number, .text) {
+    gap: 0.4em;
+    grid-template-columns: 1fr;
+
+    input {
+      box-sizing: border-box;
+      max-width: none;
+      width: 100%;
+    }
+  }
+
+  .setting select {
+    max-width: 110px;
+    min-width: 0;
+  }
+}

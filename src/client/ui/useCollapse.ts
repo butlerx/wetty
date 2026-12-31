@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks';
 
-import { closeSettings, onSettings, recall, remember, settingsOpen } from '../wetty/sidebar';
+import { closeSettings, panel } from '../state/page';
+import { recall, remember } from '../wetty/sidebar';
 
 const NARROW = 700;
 const COLLAPSED_KEY = 'wetty:sidebar-collapsed';
@@ -19,15 +20,8 @@ export interface Collapse {
 /** Lets the visitor hide a sidebar that has more in it than WeTTY's own controls. */
 export function useCollapse(sidebar: HTMLElement): Collapse {
   const [collapsed, setCollapsed] = useState(() => narrow() || recall(COLLAPSED_KEY) === 'true');
-  const [settings, setSettings] = useState(settingsOpen);
+  const settings = panel.value === 'settings';
 
-  useLayoutEffect(
-    () =>
-      onSettings(() => {
-        setSettings(settingsOpen());
-      }),
-    [],
-  );
   useLayoutEffect(() => {
     sidebar.classList.toggle('collapsed', collapsed);
   }, [sidebar, collapsed]);
@@ -43,7 +37,7 @@ export function useCollapse(sidebar: HTMLElement): Collapse {
     collapsed,
     open: !collapsed || settings,
     toggle: () => {
-      const next = !collapsed || settingsOpen();
+      const next = !collapsed || settings;
       closeSettings();
       setCollapsed(next);
       remember(COLLAPSED_KEY, String(next));
