@@ -1,6 +1,6 @@
 //! The local files the settings name: finding them, and reading them safely.
 
-use std::fs::OpenOptions;
+use std::fs::{Metadata, OpenOptions};
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -40,6 +40,14 @@ pub(super) fn discards(value: &str) -> Result<bool, BackendError> {
 /// Read only regular, bounded files. The opened descriptor is checked too, so a
 /// replaced path cannot make our own reads block on a FIFO.
 pub(super) fn read_file(path: &Path, kind: &'static str) -> Result<String, SshBackendError> {
+    read_with_metadata(path, kind).map(|(contents, _)| contents)
+}
+
+/// As [`read_file`], with the metadata of the very file that was read.
+pub(super) fn read_with_metadata(
+    path: &Path,
+    kind: &'static str,
+) -> Result<(String, Metadata), SshBackendError> {
     let metadata = path
         .metadata()
         .map_err(|source| SshBackendError::FileInspect {
@@ -69,14 +77,13 @@ pub(super) fn read_file(path: &Path, kind: &'static str) -> Result<String, SshBa
             path: path.to_owned(),
             source,
         })?;
-    if !file
+    let metadata = file
         .metadata()
         .map_err(|source| SshBackendError::FileInspect {
             path: path.to_owned(),
             source,
-        })?
-        .is_file()
-    {
+        })?;
+    if !metadata.is_file() {
         return Err(SshBackendError::NotRegularFile {
             kind,
             path: path.to_owned(),
@@ -96,7 +103,7 @@ pub(super) fn read_file(path: &Path, kind: &'static str) -> Result<String, SshBa
             limit: MAX_FILE_BYTES,
         });
     }
-    Ok(contents)
+    Ok((contents, metadata))
 }
 
 #[cfg(test)]
