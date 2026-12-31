@@ -1,7 +1,7 @@
 //! The local files the settings name: finding them, and reading them safely.
 
 use std::fs::{Metadata, OpenOptions};
-use std::io::Read;
+use std::io::{self, ErrorKind, Read};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,22 @@ pub(super) fn read_with_metadata(
     path: &Path,
     kind: &'static str,
 ) -> Result<(String, Metadata), SshBackendError> {
+    let (contents, metadata) = read_bytes(path, kind)?;
+    let contents = String::from_utf8(contents).map_err(|error| SshBackendError::FileRead {
+        path: path.to_owned(),
+        // Without the bytes, which may be a private key's.
+        source: io::Error::new(ErrorKind::InvalidData, error.utf8_error()),
+    })?;
+    Ok((contents, metadata))
+}
+
+/// As [`read_file`], for a file whose lines stand alone: bytes that aren't
+/// UTF-8 are replaced, so they spoil only the word they are in.
+pub(super) fn read_lossy(path: &Path, kind: &'static str) -> Result<String, SshBackendError> {
+    read_bytes(path, kind).map(|(contents, _)| String::from_utf8_lossy(&contents).into_owned())
+}
+
+fn read_bytes(path: &Path, kind: &'static str) -> Result<(Vec<u8>, Metadata), SshBackendError> {
     let metadata = path
         .metadata()
         .map_err(|source| SshBackendError::FileInspect {
@@ -89,9 +105,9 @@ pub(super) fn read_with_metadata(
             path: path.to_owned(),
         });
     }
-    let mut contents = String::new();
+    let mut contents = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut contents)
+        .read_to_end(&mut contents)
         .map_err(|source| SshBackendError::FileRead {
             path: path.to_owned(),
             source,
