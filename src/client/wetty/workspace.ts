@@ -129,6 +129,9 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** `label`, unless it is missing or blank. */
+const labelOr = (label: string | undefined, fallback: string): string => (label?.trim() ? label : fallback);
+
 function button(text: string, action: () => void): HTMLButtonElement {
   const node = element('button', 'workspace-button', text);
   node.type = 'button';
@@ -238,7 +241,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     const list = await json<SessionList>('/workspace');
     if (isDisposed() || stamp !== generation) return;
     const options = list.sessions.map((session) => {
-      const option = element('option', '', session.label?.trim() ? session.label : session.session_id);
+      const option = element('option', '', labelOr(session.label, session.session_id));
       option.value = session.session_id;
       return option;
     });
@@ -273,23 +276,21 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     status.textContent = '';
   }
 
-  async function action(value: Action): Promise<void> {
-    const id = selected;
-    if (id === undefined || mutating || isDisposed()) return;
-    const stamp = generation;
+  const post = async (path: string, body: object): Promise<SessionView> =>
+    json<SessionView>(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  /** Runs one change at a time, with the controls disabled until it is over. */
+  async function mutate(change: () => Promise<void>, progress?: string): Promise<void> {
+    if (mutating || isDisposed()) return;
     mutating = true;
-    status.textContent = 'Updating workspace…';
+    if (progress !== undefined) status.textContent = progress;
     updateActions();
     try {
-      const next = await json<SessionView>(sessionPath(id), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(value),
-      });
-      if (isDisposed() || stamp !== generation) return;
-      reconcile(next);
-      status.textContent = '';
-      if (value.type === 'set_label') await updateList();
+      await change();
     } catch (error) {
       report(error);
     } finally {
@@ -299,20 +300,21 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
   }
 
   function perform(value: Action): void {
-    void action(value);
+    const id = selected;
+    if (id === undefined) return;
+    const stamp = generation;
+    void mutate(async () => {
+      const next = await post(sessionPath(id), value);
+      if (isDisposed() || stamp !== generation) return;
+      reconcile(next);
+      status.textContent = '';
+      if (value.type === 'set_label') await updateList();
+    }, 'Updating workspace…');
   }
 
   async function newSession(): Promise<void> {
-    if (mutating) return;
-    mutating = true;
-    updateActions();
-    status.textContent = 'Creating session…';
-    try {
-      const next = await json<SessionView>('/workspace', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
+    await mutate(async () => {
+      const next = await post('/workspace', {});
       if (isDisposed()) return;
       generation += 1;
       selected = next.session_id;
@@ -320,20 +322,13 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
       reconcile(next);
       await updateList();
       status.textContent = '';
-    } catch (error) {
-      report(error);
-    } finally {
-      mutating = false;
-      if (!isDisposed()) updateActions();
-    }
+    }, 'Creating session…');
   }
 
   async function deleteSession(): Promise<void> {
     const id = selected;
     if (id === undefined || mutating || !window.confirm('Delete this session and close all its remote panes?')) return;
-    mutating = true;
-    updateActions();
-    try {
+    await mutate(async () => {
       const response = await auth.request(sessionPath(id), { method: 'DELETE' });
       if (response.status !== 204) {
         throw await responseError(response, 'Cannot delete the session. Refresh and try again.');
@@ -341,12 +336,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
       if (isDisposed()) return;
       choose(undefined);
       await updateList();
-    } catch (error) {
-      report(error);
-    } finally {
-      mutating = false;
-      if (!isDisposed()) updateActions();
-    }
+    });
   }
 
   function renameSession(): void {
@@ -432,9 +422,9 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     if (node === undefined) {
       node = element('section', 'workspace-pane');
       node.dataset.blockId = id;
-      node.setAttribute('aria-label', block.label?.trim() ? block.label : 'Terminal pane');
+      node.setAttribute('aria-label', labelOr(block.label, 'Terminal pane'));
       const heading = element('div', 'workspace-pane-toolbar');
-      const label = element('span', 'workspace-pane-label', block.label?.trim() ? block.label : 'Terminal');
+      const label = element('span', 'workspace-pane-label', labelOr(block.label, 'Terminal'));
       const terminalContainer = element('div', 'workspace-terminal');
       heading.append(
         label,
@@ -461,7 +451,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
       registry.get(id, selected ?? '', terminalContainer);
     }
     const label = node.querySelector('.workspace-pane-label');
-    if (label !== null) label.textContent = block.label?.trim() ? block.label : 'Terminal';
+    if (label !== null) label.textContent = labelOr(block.label, 'Terminal');
     node.classList.toggle('focused', win.focused_block_id === id);
     return node;
   }
@@ -600,7 +590,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
       const active = next.active_window_id === win.window_id;
       panel.hidden = !active;
       panel.setAttribute('aria-labelledby', tab.id);
-      tab.textContent = win.label?.trim() ? win.label : `Tab ${String(index + 1)}`;
+      tab.textContent = labelOr(win.label, `Tab ${String(index + 1)}`);
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
       const layerNodes: HTMLElement[] = [];

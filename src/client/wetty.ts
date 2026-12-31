@@ -116,7 +116,6 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
         term = undefined;
       },
     });
-    connection.on('disconnect', lost);
   }
 
   begin();
@@ -180,12 +179,6 @@ function openTerminal(token?: string): void {
       if (window.wetty_term === term) window.wetty_term = undefined;
     },
   });
-  // Failed handshakes precede creation of a browser session; still handle auth.
-  const failed = (reason?: string): void => {
-    if (token !== undefined && reason === AUTH_REQUIRED) auth.expire();
-    else disconnect(reason);
-  };
-  socket.on('disconnect', failed);
   disposeUI = () => {
     controller.dispose();
     socket.close?.();
