@@ -228,7 +228,7 @@ mod tests {
         fn login(&self) -> Result<(), Gone> {
             Ok(())
         }
-        fn logout(&self) {}
+        fn logout(&self, _reason: Option<&str>) {}
     }
 
     async fn type_keys(keys: &[&str]) -> (Result<String, SessionEnd>, String) {

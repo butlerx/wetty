@@ -51,8 +51,8 @@ pub trait Client: Send + Sync + 'static {
     /// # Errors
     /// [`Gone`] once the browser has disconnected.
     fn login(&self) -> Result<(), Gone>;
-    /// The session is over.
-    fn logout(&self);
+    /// The session is over, for `reason` unless its program ended.
+    fn logout(&self, reason: Option<&str>);
 }
 
 /// Runs sessions. Cheap to clone.
@@ -112,7 +112,7 @@ impl SessionService {
         let _connection = ConnectionGuard::new();
         let end = tokio::select! {
             biased;
-            () = connection.expired() => { client.logout(); SessionEnd::LoginRejected }
+            () = connection.expired() => { client.logout(None); SessionEnd::LoginRejected }
             end = self.serve(&client, &connection, &mut inbox) => end,
         };
         tracing::info!(reason = end.label(), "session ended");
@@ -143,8 +143,7 @@ impl SessionService {
                             error = describe(&error),
                             "couldn't resolve SSH configuration"
                         );
-                        let _ = client.data(&format!("\r\n{error}\r\n"));
-                        client.logout();
+                        fail(client, "\r\n", &error);
                         return SessionEnd::SpawnFailure;
                     }
                 };
@@ -194,7 +193,7 @@ impl SessionService {
         let spawned = match result {
             Ok(spawned) => spawned,
             Err(BackendError::Abandoned(end)) => {
-                client.logout();
+                client.logout(None);
                 return end;
             }
             Err(error) => {
@@ -204,11 +203,7 @@ impl SessionService {
                     BackendKind::Ssh => "",
                     _ => "\r\n",
                 };
-                let _ = client.data(&format!(
-                    "{gap}{}\r\n",
-                    error.to_string().replace('\n', "\r\n")
-                ));
-                client.logout();
+                fail(client, gap, &error);
                 return SessionEnd::SpawnFailure;
             }
         };
@@ -219,6 +214,14 @@ impl SessionService {
         early.replay(&spawned.terminal);
         relay(client, spawned, inbox).await
     }
+}
+
+/// Ends a session that couldn't start. The error goes in the terminal, and with the end of the
+/// session too: the browser takes the terminal away.
+fn fail<C: Client>(client: &C, gap: &str, error: &BackendError) {
+    let error = error.to_string();
+    let _ = client.data(&format!("{gap}{}\r\n", error.replace('\n', "\r\n")));
+    client.logout(Some(&error));
 }
 
 /// Moves output to the browser and events to the terminal until one side ends.
@@ -263,7 +266,7 @@ async fn relay<C: Client>(
                 })
                 .await;
                 if client.data(&buffer.take()).is_ok() {
-                    client.logout();
+                    client.logout(None);
                 }
                 tracing::info!(exit_code = code.unwrap_or(1), pid = terminal.pid(), "process exited");
                 return SessionEnd::PtyExit;
@@ -314,7 +317,7 @@ mod tests {
         fn login(&self) -> Result<(), Gone> {
             Ok(())
         }
-        fn logout(&self) {
+        fn logout(&self, _reason: Option<&str>) {
             *self.logged_out.lock().expect("lock") = true;
         }
     }

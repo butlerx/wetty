@@ -136,7 +136,7 @@ fn frame(outgoing: Outgoing) -> Message {
     match outgoing {
         Outgoing::Data(text) => Message::Binary(Bytes::from(text)),
         Outgoing::Login => Message::Text(ServerControl::Login.json().into()),
-        Outgoing::Logout => Message::Text(ServerControl::Logout.json().into()),
+        Outgoing::Logout(reason) => Message::Text(ServerControl::Logout { reason }.json().into()),
     }
 }
 

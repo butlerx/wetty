@@ -152,13 +152,13 @@ fn sse(
 /// browser drops the event, so control events carry their JSON.
 fn event(outgoing: Outgoing) -> Event {
     let control =
-        |control: ServerControl| Event::default().event(control.name()).data(control.json());
+        |control: &ServerControl| Event::default().event(control.name()).data(control.json());
     match outgoing {
         Outgoing::Data(text) => Event::default()
             .event("data")
             .data(serde_json::Value::String(text).to_string()),
-        Outgoing::Login => control(ServerControl::Login),
-        Outgoing::Logout => control(ServerControl::Logout),
+        Outgoing::Login => control(&ServerControl::Login),
+        Outgoing::Logout(reason) => control(&ServerControl::Logout { reason }),
     }
 }
 

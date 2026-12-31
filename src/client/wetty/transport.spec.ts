@@ -132,7 +132,7 @@ function record(transport: Transport) {
   transport.on('connect', () => seen.push(['connect']));
   transport.on('data', (data) => seen.push(['data', data]));
   transport.on('login', () => seen.push(['login']));
-  transport.on('logout', () => seen.push(['logout']));
+  transport.on('logout', (reason) => seen.push(['logout', reason]));
   transport.on('disconnect', (reason) => seen.push(['disconnect', reason]));
   return seen;
 }
@@ -207,13 +207,13 @@ describe('terminal transport', () => {
       source().event('data', '"hello\\r\\n"');
       source().event('data', 'not json');
       source().event('login', '{"type":"login"}');
-      source().event('logout', '{"type":"logout"}');
+      source().event('logout', '{"type":"logout","reason":"ssh: refused"}');
       source().fire('error');
       expect(seen).to.deep.equal([
         ['connect'],
         ['data', 'hello\r\n'],
         ['login'],
-        ['logout'],
+        ['logout', 'ssh: refused'],
         ['disconnect', 'Connection lost'],
       ]);
       expect(source().closed).to.equal(true);

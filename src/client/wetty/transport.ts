@@ -288,7 +288,8 @@ function openEventStream(
         // Malformed output is not terminal data.
       }
     } else if (serverControlTypes.includes(type as ServerControl['type'])) {
-      handlers.control({ type: type as ServerControl['type'] });
+      const control = parseServerControl(text);
+      if (control !== undefined) handlers.control(control);
     }
   }
 
@@ -440,7 +441,8 @@ export function connect(
       transport.dispatch('data', data);
     },
     control: (control) => {
-      transport.dispatch(control.type);
+      if (control.type === 'logout') transport.dispatch('logout', control.reason);
+      else transport.dispatch('login');
     },
     close: (reason, opened) => {
       if (reason !== AUTH_REQUIRED && !opened && fallBack !== undefined) fallBack();

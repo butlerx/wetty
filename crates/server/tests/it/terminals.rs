@@ -37,7 +37,7 @@ fn address(running: &Running) -> SocketAddr {
 enum Seen {
     Data(String),
     Login,
-    Logout,
+    Logout(Option<String>),
 }
 
 /// The next thing the browser sees.
@@ -46,6 +46,24 @@ async fn next_seen(next: &mut (impl Stream<Item = Seen> + Unpin)) -> Seen {
         .await
         .expect("an event in time")
         .expect("still open")
+}
+
+/// Collects the terminal output of a session that can't reach its SSH server,
+/// checking that the end of the session says why too.
+async fn output_until_refused(next: &mut (impl Stream<Item = Seen> + Unpin)) -> String {
+    let mut output = String::new();
+    loop {
+        match next_seen(next).await {
+            Seen::Data(text) => output.push_str(&text),
+            Seen::Logout(reason) => {
+                let reason = reason.expect("a reason");
+                assert!(reason.starts_with("ssh: connect to host "), "{reason}");
+                assert!(output.contains(&reason), "{output}");
+                return output;
+            }
+            Seen::Login => {}
+        }
+    }
 }
 
 /// Collects terminal output until `until` arrives, returning the output.
@@ -64,7 +82,7 @@ fn control(json: &str) -> Seen {
     let value: serde_json::Value = serde_json::from_str(json).expect("control json");
     match value["type"].as_str() {
         Some("login") => Seen::Login,
-        Some("logout") => Seen::Logout,
+        Some("logout") => Seen::Logout(value["reason"].as_str().map(Into::into)),
         other => panic!("unknown control message {other:?}"),
     }
 }
@@ -149,7 +167,7 @@ mod websocket {
 
         let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
         assert_eq!(echoed, "bob\r\n");
-        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        let output = output_until_refused(&mut seen(&mut socket)).await;
         assert!(
             output.starts_with("ssh: connect to host 127.0.0.1 port 1: "),
             "{output}"
@@ -168,7 +186,7 @@ mod websocket {
             .await
             .expect("allowed origin connects");
         assert_eq!(next_seen(&mut seen(&mut socket)).await, Seen::Login);
-        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        let output = output_until_refused(&mut seen(&mut socket)).await;
         assert!(!output.contains("Enter your username"), "{output}");
         assert!(
             output.to_lowercase().contains("connection refused"),
@@ -217,7 +235,7 @@ mod websocket {
         .await;
         send(&mut socket, Message::binary(b"eve\r".to_vec())).await;
 
-        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        let output = output_until_refused(&mut seen(&mut socket)).await;
         assert!(output.contains("Enter your username"), "{output}");
         assert!(output.contains("eve"), "{output}");
         assert!(
@@ -399,7 +417,7 @@ mod events {
         );
         assert_eq!(post(address, "/input", &opened.token, "bob\r").await, 204);
 
-        let output = output_until(&mut opened.events, &Seen::Logout).await;
+        let output = output_until_refused(&mut opened.events).await;
         assert!(output.contains("bob"), "{output}");
         assert!(
             output.to_lowercase().contains("connection refused"),

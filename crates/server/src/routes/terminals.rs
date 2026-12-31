@@ -102,7 +102,8 @@ impl Terminals {
 pub enum Outgoing {
     Data(String),
     Login,
-    Logout,
+    /// The session is over, and why unless its program ended.
+    Logout(Option<String>),
 }
 
 /// The [`Client`] both transports hand a session: it queues what the session
@@ -125,8 +126,8 @@ impl Client for Outbox {
         self.0.send(Outgoing::Login).map_err(|_| Gone)
     }
 
-    fn logout(&self) {
-        let _ = self.0.send(Outgoing::Logout);
+    fn logout(&self, reason: Option<&str>) {
+        let _ = self.0.send(Outgoing::Logout(reason.map(Into::into)));
     }
 }
 
