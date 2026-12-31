@@ -63,7 +63,6 @@ async function buildClient(watching) {
     entryPoints: {
       wetty: 'src/client/wetty.ts',
       dev: 'src/client/dev.ts',
-      'xterm_config/functionality': 'src/client/config-editor/index.ts',
     },
     outdir: 'build/client',
     bundle: true,
@@ -80,7 +79,6 @@ async function buildClient(watching) {
       }),
       copy({
         assets: [
-          { from: './src/assets/xterm_config/*', to: 'xterm_config' },
           { from: './src/assets/favicon.svg', to: 'favicon.svg' },
           { from: './src/assets/favicon-alert.svg', to: 'favicon-alert.svg' },
           { from: './src/assets/manifest.json', to: 'manifest.json' },

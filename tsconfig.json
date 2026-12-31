@@ -1,5 +1,7 @@
 {
   "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
     "module": "es2022",
     "target": "es2022",
     "moduleResolution": "bundler",

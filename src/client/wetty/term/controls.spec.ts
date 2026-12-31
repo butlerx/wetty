@@ -1,94 +1,94 @@
 import { expect } from 'chai';
-import 'mocha';
 import { JSDOM } from 'jsdom';
+import 'mocha';
 import * as sinon from 'sinon';
 
-import { createTerminalControls, type TerminalControls } from './controls';
+import { terminalInUse } from '../../state/page';
+import { ctrlArmed, listenForCtrl, pressKey, resetControls, toggleCtrl } from './controls';
 
-interface FakeTerminal {
-  focus: sinon.SinonSpy;
-  input: sinon.SinonSpy;
-}
+const createTerminal = () => ({ focus: sinon.spy(), input: sinon.spy() });
 
 describe('terminal controls lifecycle', () => {
-  let controls: TerminalControls;
+  let clock: sinon.SinonFakeTimers;
   let dom: JSDOM;
-  let windowTarget: Window;
+  let stop: () => void;
+  let terminal: ReturnType<typeof createTerminal>;
 
   beforeEach(() => {
-    dom = new JSDOM(`
-      <button id="onscreen-ctrl"></button>
-      <div id="functions"><div class="onscreen-buttons"></div></div>
-      <div id="options" class="opened"></div>
-    `);
-    windowTarget = dom.window as unknown as Window;
-    controls = createTerminalControls(windowTarget, dom.window.document);
-    controls.install();
+    clock = sinon.useFakeTimers();
+    dom = new JSDOM('<div id="options"><input /></div>');
+    global.window = dom.window as unknown as Window & typeof globalThis;
+    global.document = dom.window.document;
+    terminal = createTerminal();
+    terminalInUse.value = terminal;
+    stop = listenForCtrl();
   });
 
   afterEach(() => {
-    controls.reset();
+    stop();
+    terminalInUse.value = undefined;
+    clock.restore();
     dom.window.close();
-    sinon.restore();
+    Reflect.deleteProperty(globalThis, 'window');
+    Reflect.deleteProperty(globalThis, 'document');
   });
 
-  it('installs global control sequences and panel toggling once', () => {
-    const terminal: FakeTerminal = {
-      focus: sinon.spy(),
-      input: sinon.spy(),
-    };
-    windowTarget.wetty_term = terminal;
-    controls.install();
+  function release(key: string, target: Node = document): void {
+    target.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key, bubbles: true }));
+  }
 
-    windowTarget.toggleCTRL?.();
-    windowTarget.pressESC?.();
-    windowTarget.pressUP?.();
-    windowTarget.pressDOWN?.();
-    windowTarget.pressTAB?.();
-    windowTarget.pressLEFT?.();
-    windowTarget.pressRIGHT?.();
-
-    expect(terminal.input.args).to.deep.equal([
-      ['\x1B', false],
-      ['\x1B[A', false],
-      ['\x1B[B', false],
-      ['\x09', false],
-      ['\x1B[D', false],
-      ['\x1B[C', false],
-    ]);
-    expect(dom.window.document.querySelector('#onscreen-ctrl')?.classList.contains('active')).to.equal(false);
-
-    windowTarget.toggleFunctions?.();
-    expect(dom.window.document.querySelector('.onscreen-buttons')?.classList.contains('active')).to.equal(true);
-    expect(dom.window.document.querySelector('#options')?.classList.contains('opened')).to.equal(false);
-    windowTarget.toggleFunctions?.();
-    expect(dom.window.document.querySelector('.onscreen-buttons')?.classList.contains('active')).to.equal(false);
-  });
-
-  it('clears latched CTRL state and delayed input during disposal', () => {
-    const clock = sinon.useFakeTimers();
-    const terminal: FakeTerminal = {
-      focus: sinon.spy(),
-      input: sinon.spy(),
-    };
-    windowTarget.wetty_term = terminal;
-
-    windowTarget.toggleCTRL?.();
-    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'a' }));
-    expect(terminal.input.calledOnceWith('\x01', false)).to.equal(true);
-
-    controls.reset();
+  it('turns one key into its control character, and takes back the key itself', () => {
+    toggleCtrl();
+    expect(terminal.focus.calledOnce).to.equal(true);
+    release('a');
+    release('b');
     clock.tick(100);
+    expect(terminal.input.args).to.deep.equal([
+      ['\x01', false],
+      ['\x7F', true],
+    ]);
+  });
 
-    expect(terminal.input.calledOnce).to.equal(true);
-    expect(dom.window.document.querySelector('#onscreen-ctrl')?.classList.contains('active')).to.equal(false);
+  it('is let go by any other key, on screen or not', () => {
+    toggleCtrl();
+    release('Shift');
+    expect(ctrlArmed.value).to.equal(false);
+    toggleCtrl();
+    pressKey('\x1B');
+    expect(ctrlArmed.value).to.equal(false);
+    expect(terminal.input.args).to.deep.equal([['\x1B', false]]);
+  });
 
-    const replacement: FakeTerminal = {
-      focus: sinon.spy(),
-      input: sinon.spy(),
-    };
-    windowTarget.wetty_term = replacement;
-    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'b' }));
+  it('leaves a latched Ctrl alone while the visitor types in the settings', () => {
+    toggleCtrl();
+    const field = document.querySelector('input');
+    if (field === null) throw new Error('Missing field');
+    release('a', field);
+    expect(terminal.input.called).to.equal(false);
+    expect(ctrlArmed.value).to.equal(true);
+  });
+
+  it('clears latched Ctrl state and delayed input during disposal', () => {
+    toggleCtrl();
+    release('a');
+    toggleCtrl();
+    resetControls();
+    clock.tick(100);
+    expect(terminal.input.args).to.deep.equal([['\x01', false]]);
+
+    const replacement = createTerminal();
+    terminalInUse.value = replacement;
+    release('b');
     expect(replacement.input.called).to.equal(false);
+  });
+
+  it('takes nothing back from a terminal that replaced the one it typed in', () => {
+    toggleCtrl();
+    release('a');
+    const replacement = createTerminal();
+    terminalInUse.value = replacement;
+    clock.tick(100);
+    expect(replacement.input.called).to.equal(false);
+    expect(terminal.input.calledOnce).to.equal(true);
   });
 });

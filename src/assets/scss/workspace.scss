@@ -219,22 +219,19 @@
   position: relative;
 }
 
-.workspace-content,
-.workspace-window,
-.workspace-split {
+.workspace-content {
   display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
-}
-
-.workspace-window {
-  flex-direction: column;
   position: relative;
 }
 
-.workspace-split[data-direction='vertical'] {
-  flex-direction: column;
+/* Each is given its place by its own styles. */
+.workspace-pane,
+.workspace-divider,
+.workspace-note {
+  position: absolute;
 }
 
 .workspace-pane {
@@ -243,19 +240,24 @@
   border-radius: var(--radius);
   box-sizing: border-box;
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 0;
-  min-width: 0;
   overflow: hidden;
-  position: relative;
 
   &.focused {
     border-color: var(--line-strong);
   }
 
-  .workspace-window:not(.single, .has-zoom) &:not(.focused) .workspace-terminal {
+  &.dimmed .workspace-terminal {
     opacity: 0.65;
+  }
+
+  /* It keeps its place, and size, behind the zoomed pane. */
+  &.behind {
+    visibility: hidden;
+  }
+
+  &.zoomed {
+    z-index: 1;
   }
 }
 
@@ -296,11 +298,6 @@
   &:focus-within {
     opacity: 1;
   }
-
-  /* One pane already fills the tab. */
-  .single & > :nth-child(3) {
-    display: none;
-  }
 }
 
 .workspace-terminal {
@@ -315,8 +312,6 @@
 .workspace-divider {
   background: none;
   border-radius: 4px;
-  flex: 0 0 8px;
-  position: relative;
   touch-action: none;
 
   &::after {
@@ -339,11 +334,11 @@
     outline: 0;
   }
 
-  .workspace-split[data-direction='horizontal'] > & {
+  &[data-direction='horizontal'] {
     cursor: col-resize;
   }
 
-  .workspace-split[data-direction='vertical'] > & {
+  &[data-direction='vertical'] {
     cursor: row-resize;
 
     &::after {
@@ -356,18 +351,9 @@
   }
 }
 
-/* The rest keep their places, and sizes, behind the zoomed pane. */
-.workspace-window.has-zoom {
-  .workspace-pane:not(.zoomed),
-  .workspace-divider,
-  .workspace-placeholder {
-    visibility: hidden;
-  }
-
-  .workspace-pane.zoomed {
-    inset: 0;
-    position: absolute;
-  }
+.workspace-note {
+  display: flex;
+  overflow: auto;
 }
 
 .workspace-placeholder,
@@ -376,7 +362,7 @@
   line-height: 1.5;
   margin: auto;
   max-width: 340px;
-  padding: 16px;
+  padding: 8px 16px;
 }
 
 .toast {

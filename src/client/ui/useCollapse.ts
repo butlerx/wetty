@@ -1,0 +1,49 @@
+import { useLayoutEffect, useState } from 'preact/hooks';
+
+import { closeSettings, panel } from '../state/page';
+import { recall, remember } from './storage';
+
+const NARROW = 700;
+const COLLAPSED_KEY = 'wetty:sidebar-collapsed';
+
+const narrow = (): boolean => window.innerWidth < NARROW;
+
+export interface Collapse {
+  collapsed: boolean;
+  /** Whether more than its icons shows: the settings open a collapsed sidebar too. */
+  open: boolean;
+  toggle: () => void;
+  /** Something in the sidebar was chosen: on a small screen, uncovers the terminal. */
+  chosen: () => void;
+}
+
+/** Lets the visitor hide a sidebar that has more in it than WeTTY's own controls. */
+export function useCollapse(sidebar: HTMLElement): Collapse {
+  const [collapsed, setCollapsed] = useState(() => narrow() || recall(COLLAPSED_KEY) === 'true');
+  const settings = panel.value === 'settings';
+
+  useLayoutEffect(() => {
+    sidebar.classList.toggle('collapsed', collapsed);
+  }, [sidebar, collapsed]);
+  // Leaves the sidebar as it was found: only its icons.
+  useLayoutEffect(
+    () => () => {
+      sidebar.classList.add('collapsed');
+    },
+    [sidebar],
+  );
+
+  return {
+    collapsed,
+    open: !collapsed || settings,
+    toggle: () => {
+      const next = !collapsed || settings;
+      closeSettings();
+      setCollapsed(next);
+      remember(COLLAPSED_KEY, String(next));
+    },
+    chosen: () => {
+      if (narrow()) setCollapsed(true);
+    },
+  };
+}

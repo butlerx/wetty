@@ -1,8 +1,8 @@
 @use '@xterm/xterm/css/xterm.css';
-@use 'toastify-js/src/toastify.css';
-@use '../xterm_config/tokens.css';
+@use './tokens';
 @use './controls';
 @use './notice';
+@use './settings';
 @use './sidebar';
 @use './terminal';
 @use './workspace';
@@ -31,12 +31,30 @@ body {
   outline-offset: -1px;
 }
 
-.toastify {
+.downloads {
+  align-items: flex-end;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: fixed;
+  right: 16px;
+  z-index: 150;
+}
+
+.download {
   background: var(--raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-small);
-  box-shadow: none;
-  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: min(480px, 100vw - 64px);
+  overflow-wrap: anywhere;
+  padding: 10px 14px;
+
+  a {
+    color: var(--accent);
+  }
 }
 
 .xterm .xterm-viewport {

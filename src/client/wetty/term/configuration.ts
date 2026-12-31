@@ -1,88 +1,33 @@
-import { decodeEditorMessage } from '../../config-editor/messages';
-import { editor } from '../disconnect/elements';
+import { settingsTarget, type SettingsTarget } from '../../state/settings';
 import { copySelected, copyShortcut } from './configuration/clipboard';
-import { onInput } from './configuration/editor';
-import { setOptions } from './configuration/settings';
+import { applySettings, setOptions } from './configuration/settings';
 import { loadOptions } from './load';
 import type { Term } from './index';
 
+/** Whether something happened in the settings, which are no part of the terminal. */
+export const inSettings = (event: Event): boolean =>
+  (event.target as Partial<Element> | null)?.closest?.('#options') != null;
+
+/** Makes `term` the one that takes new settings, and copies what is selected in it. Returns how to stop. */
 export function configureTerm(term: Term): () => void {
-  const options = loadOptions();
   try {
-    setOptions(term, options);
+    setOptions(term, loadOptions());
   } catch {
     /* Do nothing */
   }
 
-  const foundToggle = document.getElementById('options-toggle');
-  const foundOptions = document.getElementById('options');
-  if (editor == null || foundToggle == null || foundOptions == null) {
-    throw new Error("Couldn't initialize configuration menu");
+  const target: SettingsTarget = { apply: (options) => applySettings(term, options) };
+
+  function copyOnMouseUp(event: MouseEvent): void {
+    if (!inSettings(event) && term.hasSelection()) copySelected(term.getSelection());
   }
 
-  const editorElem = editor;
-  const toggle: Element = foundToggle;
-  const optionsElem: HTMLElement = foundOptions;
-  const applicationOrigin = window.location.origin;
-  let active = true;
-
-  function sendOptionsToEditor(): void {
-    if (!active) return;
-    editorElem.contentWindow?.postMessage({ type: 'wetty:load', config: loadOptions() }, applicationOrigin);
-  }
-
-  function editorOnLoad(): void {
-    sendOptionsToEditor();
-  }
-
-  function editorOnMessage(event: MessageEvent<unknown>): void {
-    if (!active || event.origin !== applicationOrigin || event.source !== editorElem.contentWindow) {
-      return;
-    }
-    const message = decodeEditorMessage(event.data);
-    if (message?.type === 'wetty:save') {
-      onInput(term, message.config);
-    } else if (message?.type === 'wetty:close') {
-      optionsElem.classList.toggle('opened');
-    }
-  }
-
-  function toggleOnClick(event: Event): void {
-    if (!active) return;
-    sendOptionsToEditor();
-    optionsElem.classList.toggle('opened');
-    if (optionsElem.classList.contains('opened')) {
-      document.querySelector('div#functions > div.onscreen-buttons')?.classList.remove('active');
-    }
-    event.preventDefault();
-  }
-
-  function copyOnMouseUp(): void {
-    if (active && term.hasSelection()) copySelected(term.getSelection());
-  }
-
-  if (
-    (
-      editorElem.contentDocument ??
-      editorElem.contentWindow?.document ?? {
-        readyState: '',
-      }
-    ).readyState === 'complete'
-  ) {
-    editorOnLoad();
-  }
+  settingsTarget.value = target;
   term.attachCustomKeyEventHandler(copyShortcut);
-  editorElem.addEventListener('load', editorOnLoad);
-  window.addEventListener('message', editorOnMessage);
-  toggle.addEventListener('click', toggleOnClick);
   document.addEventListener('mouseup', copyOnMouseUp, false);
 
   return function disposeConfiguration(): void {
-    if (!active) return;
-    active = false;
-    editorElem.removeEventListener('load', editorOnLoad);
-    window.removeEventListener('message', editorOnMessage);
-    toggle.removeEventListener('click', toggleOnClick);
+    if (settingsTarget.value === target) settingsTarget.value = undefined;
     document.removeEventListener('mouseup', copyOnMouseUp, false);
   };
 }

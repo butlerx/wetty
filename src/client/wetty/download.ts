@@ -1,5 +1,6 @@
 import { fileTypeFromBuffer } from 'file-type';
-import Toastify from 'toastify-js';
+
+import { offerDownload } from '../state/downloads';
 
 const DEFAULT_FILE_BEGIN = '\u001b[5i';
 const DEFAULT_FILE_END = '\u001b[4i';
@@ -63,24 +64,7 @@ async function detectAndDownload(
     type: mimeType,
   });
 
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.target = '_blank';
-  link.download = fileName;
-  link.textContent = fileName;
-
-  const wrapper = document.createElement('span');
-  wrapper.textContent = 'Download ready: ';
-  wrapper.appendChild(link);
-
-  Toastify({
-    node: wrapper,
-    duration: 10000,
-    gravity: 'bottom',
-    position: 'right',
-    style: { background: '#fff' },
-    stopOnFocus: true,
-  }).showToast();
+  offerDownload(fileName, URL.createObjectURL(blob));
 }
 
 export class FileDownloader {

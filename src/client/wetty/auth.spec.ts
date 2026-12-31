@@ -4,7 +4,8 @@ import { JSDOM } from 'jsdom';
 import 'mocha';
 import * as sinon from 'sinon';
 
-import { AuthenticationRequired, mountAuth, VisitAuth } from './auth';
+import { mountSignIn } from '../ui/SignIn';
+import { AuthenticationRequired, VisitAuth } from './auth';
 
 const flush = async (): Promise<void> =>
   new Promise((resolve) => {
@@ -63,7 +64,7 @@ describe('visit authentication', () => {
     const storageGet = sinon.spy(dom.window.Storage.prototype, 'getItem');
     const storageSet = sinon.spy(dom.window.Storage.prototype, 'setItem');
     dom.window.document.cookie = 'old=unrelated';
-    dispose = mountAuth(root, auth, async () => {
+    dispose = mountSignIn(root, auth, async () => {
       await auth.request('/backend');
     });
     expect(root.querySelector('input')).to.equal(null);
@@ -98,7 +99,7 @@ describe('visit authentication', () => {
         }),
       ),
     );
-    dispose = mountAuth(root, full, () => Promise.reject(new Error('must not authenticate')));
+    dispose = mountSignIn(root, full, () => Promise.reject(new Error('must not authenticate')));
     await flush();
     expect(root.querySelector('[role="status"]')?.textContent).to.equal(detail);
     expect(full.token).to.equal(undefined);
@@ -107,7 +108,7 @@ describe('visit authentication', () => {
 
   it('points rejected proxy logins to the gateway rather than asking for a password', async () => {
     loginStatus = 401;
-    dispose = mountAuth(root, auth, () => Promise.reject(new Error('must not authenticate')));
+    dispose = mountSignIn(root, auth, () => Promise.reject(new Error('must not authenticate')));
     await flush();
     expect(root.querySelector('[role="status"]')?.textContent).to.equal(
       'No trusted identity was provided. Sign in through the configured authentication gateway.',
@@ -119,7 +120,7 @@ describe('visit authentication', () => {
     const open = async (): Promise<void> => {
       await auth.request('/backend');
     };
-    dispose = mountAuth(root, auth, open);
+    dispose = mountSignIn(root, auth, open);
     await flush();
     await auth.logout();
     expect(auth.token).to.equal(undefined);
@@ -129,11 +130,11 @@ describe('visit authentication', () => {
     expect(new Headers(logout.init?.headers).get('Authorization')).to.equal('Bearer memory-only');
     dispose();
     calls = [];
-    dispose = mountAuth(root, auth, open, false);
+    dispose = mountSignIn(root, auth, open, false);
     await flush();
     expect(calls).to.have.length(0);
     expect(root.textContent).to.contain('Signed out');
-    root.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+    root.querySelector('button')!.click();
     await flush();
     expect(calls.map(({ path }) => path)).to.deep.equal(['/wetty/auth/login', '/wetty/backend']);
   });

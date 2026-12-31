@@ -11,55 +11,9 @@
     <link rel="stylesheet" href="{{ base }}/client/wetty.css" />
   </head>
   <body data-transport="{{ transport }}" data-auth="{{ auth }}" data-base="{{ base }}">
-    <aside id="sidebar" class="sidebar collapsed" aria-label="Sidebar">
-      <div id="options">
-        <iframe class="editor" title="Settings" src="{{ base }}/client/xterm_config/index.html"></iframe>
-      </div>
-      <div id="functions">
-        <div class="onscreen-buttons">
-          <button type="button" onclick="window.pressESC()">Esc</button>
-          <button type="button" onclick="window.pressTAB()">Tab</button>
-          <button id="onscreen-ctrl" type="button" onclick="window.toggleCTRL()">Ctrl</button>
-          <button type="button" aria-label="Left" onclick="window.pressLEFT()">&#9664;</button>
-          <button type="button" aria-label="Up" onclick="window.pressUP()">&#9650;</button>
-          <button type="button" aria-label="Right" onclick="window.pressRIGHT()">&#9654;</button>
-          <button type="button" class="down" aria-label="Down" onclick="window.pressDOWN()">&#9660;</button>
-        </div>
-      </div>
-      <div id="controls" class="sidebar-bar" role="group" aria-label="Terminal controls">
-        <button id="options-toggle" class="icon-button" type="button" aria-label="Settings" data-tip="Settings">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              d="M2 5h5.5M11.5 5H14M2 11h2.5M8.5 11H14M9.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6.5 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"
-            />
-          </svg>
-        </button>
-        <button
-          id="keyboard-toggle"
-          class="icon-button"
-          type="button"
-          aria-label="On-screen keys"
-          data-tip="On-screen keys"
-          onclick="window.toggleFunctions()"
-        >
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              d="M3 4h10a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 13 12H3a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 3 4zM4.25 6.75h.01M6.75 6.75h.01M9.25 6.75h.01M11.75 6.75h.01M5.5 9.5h5"
-            />
-          </svg>
-        </button>
-      </div>
-    </aside>
+    <aside id="sidebar" class="sidebar collapsed" aria-label="Sidebar"></aside>
     <div class="page">
-      <div id="overlay" role="alert" hidden>
-        <div class="notice">
-          <h1 class="notice-title">Disconnected</h1>
-          <p id="msg" class="notice-message"></p>
-          <button class="notice-action" type="button" onclick="location.reload()">Reconnect</button>
-        </div>
-      </div>
       <main id="app" aria-label="WeTTY">
-        <div id="terminal" hidden></div>
         <noscript>JavaScript is required to sign in and open a terminal.</noscript>
       </main>
     </div>

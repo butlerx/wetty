@@ -26,6 +26,11 @@
   }
 }
 
+/* Where Preact draws, so that its own children are the sidebar's or the page's. */
+.mount {
+  display: contents;
+}
+
 .sidebar-bar {
   align-items: center;
   display: flex;
@@ -78,16 +83,11 @@
 
   &.opened {
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
   }
 
-  &:has(.editor.error) {
+  &:has(.refused) {
     border-color: var(--danger);
-  }
-
-  .editor {
-    border: 0;
-    height: 100%;
-    width: 100%;
   }
 }
 
@@ -201,7 +201,7 @@
 }
 
 /* A plain terminal has no border of its own to tell the two apart. */
-.sidebar:has(+ .page #terminal:not([hidden])) {
+.sidebar:has(+ .page #terminal) {
   border-right: 1px solid var(--line);
   padding-right: 8px;
 
