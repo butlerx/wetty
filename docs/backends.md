@@ -164,7 +164,8 @@ down arrows). Panes can be split, zoomed and closed, and resized by dragging the
 keys while it has focus. Changes made in a native client show up too. Unsupported blocks and layers remain visible as
 placeholders and are not destroyed.
 
-Collapsed, the sidebar shows an icon for each tab, grouped by session; hover one for its name, or click to open it.
+Drag the sidebar's edge to resize it; a double click there resets it. Collapsed, the sidebar shows an icon for each tab,
+grouped by session; hover one for its name, or click to open it.
 
 Names follow what runs. A tab has the title or name of the program in its focused pane, and the folder it runs in. A
 session has the name of the first folder open in it that isn't the home folder, and until then the one Rex chose. A name

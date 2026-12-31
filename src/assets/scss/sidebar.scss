@@ -9,8 +9,9 @@
   gap: 8px;
   min-height: 0;
   padding: 8px 0 8px 8px;
+  position: relative;
   user-select: none;
-  width: 260px;
+  width: min(var(--sidebar-width, 320px), 60vw);
 
   /* Settings take the place of the tree. */
   &:has(#options.opened) {
@@ -34,6 +35,36 @@
 
 .sidebar-gap {
   flex: 1;
+}
+
+/* Its right edge, to drag. */
+.sidebar-edge {
+  cursor: col-resize;
+  inset: 8px -8px 8px auto;
+  position: absolute;
+  touch-action: none;
+  width: 8px;
+  z-index: 10;
+
+  &::after {
+    background: var(--accent);
+    border-radius: 1px;
+    content: '';
+    inset: 0 3px;
+    opacity: 0;
+    position: absolute;
+    transition: opacity 120ms;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &.dragging::after {
+    opacity: 1;
+  }
+
+  &:focus-visible {
+    outline: 0;
+  }
 }
 
 #options {
@@ -125,6 +156,7 @@
   }
 
   .sidebar-account,
+  .sidebar-edge,
   .sidebar-gap,
   .tree-heading,
   .tree-name,
@@ -168,6 +200,22 @@
   }
 }
 
+/* A plain terminal has no border of its own to tell the two apart. */
+.sidebar:has(+ .page #terminal:not([hidden])) {
+  border-right: 1px solid var(--line);
+  padding-right: 8px;
+
+  &.collapsed:not(:has(#options.opened)) {
+    width: 45px;
+  }
+
+  + .page {
+    background: var(--pane, var(--background));
+    box-sizing: border-box;
+    padding: 12px 8px 8px 14px;
+  }
+}
+
 .page {
   display: flex;
   flex: 1;
@@ -185,7 +233,12 @@
     inset: 0 auto 0 0;
     padding-right: 8px;
     position: absolute;
+    width: min(var(--sidebar-width, 320px), 85vw);
     z-index: 20;
+
+    .sidebar-edge {
+      display: none;
+    }
 
     + .page {
       margin-left: 36px;

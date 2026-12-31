@@ -11,6 +11,7 @@ import { FlowControlClient } from './wetty/flowcontrol';
 import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
 import './wetty/serviceWorker';
+import { createSettingsBar, installResize } from './wetty/sidebar';
 import { terminal, type Term } from './wetty/term/index';
 import { loadOptions } from './wetty/term/load';
 import { createSessionController } from './wetty/term/session';
@@ -25,6 +26,7 @@ const root = document.getElementById('app');
 /** The page's sidebar: settings, on-screen keys and sign out, and a Rex workspace's sessions. */
 const sidebar = document.getElementById('sidebar');
 const controls = document.getElementById('controls');
+if (sidebar !== null) installResize(sidebar);
 let signOut: HTMLButtonElement | undefined;
 const notifier = new Notifier();
 // From the server: a base path may itself look like `/ssh/<user>`.
@@ -53,6 +55,12 @@ function clearUI(): void {
   resetTitle();
 }
 
+/** Gives what surrounds a terminal the terminal's own background. */
+function paint(surround: HTMLElement | null | undefined, term: Term | undefined): void {
+  const background = (term?.options.theme?.background ?? '').trim();
+  surround?.style.setProperty('--pane', background || null);
+}
+
 function createPane(container: HTMLElement, sessionId: string, blockId: string): WorkspacePane {
   const retry = document.createElement('button');
   retry.type = 'button';
@@ -73,11 +81,6 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
   });
   observer.observe(container);
 
-  function paint(): void {
-    const background = (term?.options.theme?.background ?? '').trim();
-    container.parentElement?.style.setProperty('--pane', background || null);
-  }
-
   // Another pane's settings are this one's too.
   function onOptions(): void {
     if (term === undefined) return;
@@ -86,7 +89,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       term.options = options;
       term.resizeTerm();
     }
-    paint();
+    paint(container.parentElement, term);
   }
   window.addEventListener('wetty:options', onOptions);
 
@@ -116,7 +119,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       beforeUnloadHandler: () => undefined,
       createTerminal: () => {
         term = terminal(connection, notifier, container);
-        paint();
+        paint(container.parentElement, term);
         if (active && term !== undefined) {
           term.activate();
           window.wetty_term = term;
@@ -183,11 +186,21 @@ function openTerminal(token?: string): void {
   if (terminalElement !== null) terminalElement.hidden = false;
   document.body.setAttribute('data-authenticated', 'true');
   const socket = connect(base, mode, browserEnvironment(), { token });
+  let opened: Term | undefined;
+  const page = root?.parentElement;
+  const onOptions = (): void => {
+    paint(page, opened);
+  };
+  window.addEventListener('wetty:options', onOptions);
   const controller = createSessionController({
     socket,
     windowTarget: window,
     beforeUnloadHandler,
-    createTerminal: () => terminal(socket, notifier),
+    createTerminal: () => {
+      opened = terminal(socket, notifier);
+      onOptions();
+      return opened;
+    },
     createFileDownloader: () => new FileDownloader(),
     createFlowControl: () => new FlowControlClient(),
     enableMobileKeyboard: () => {
@@ -208,13 +221,17 @@ function openTerminal(token?: string): void {
       if (window.wetty_term === term) window.wetty_term = undefined;
     },
   });
+  const bar = sidebar === null ? undefined : createSettingsBar(sidebar);
   // The sidebar beside it opens and closes too, not only the window.
   const observer = new ResizeObserver(() => {
     window.dispatchEvent(new Event('resize'));
   });
   if (terminalElement !== null) observer.observe(terminalElement);
   disposeUI = () => {
+    window.removeEventListener('wetty:options', onOptions);
+    page?.style.removeProperty('--pane');
     observer.disconnect();
+    bar?.dispose();
     controller.dispose();
     socket.close?.();
     terminalElement?.replaceChildren();
