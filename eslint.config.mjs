@@ -436,6 +436,27 @@ export default tseslint.config(
     },
   },
   {
+    // State and requests know nothing of the page, so they can be tested without one.
+    files: ['src/client/api/**', 'src/client/state/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/dom', '**/sidebar', '**/stage', '**/toast', '**/registry', '**/divider', '@xterm/*'],
+              message: 'State must not depend on what draws it.',
+            },
+          ],
+        },
+      ],
+      '@typescript-eslint/no-restricted-types': [
+        'error',
+        { types: { HTMLElement: 'State must not hold elements.', Element: 'State must not hold elements.' } },
+      ],
+    },
+  },
+  {
     files: ['**/*.js', '**/*.jsx', '**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
