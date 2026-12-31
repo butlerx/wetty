@@ -17,47 +17,41 @@ uses xterm.js which is a full fledged implementation of terminal emulation writt
 WebSockets rather than Ajax and hence better response time, and falls back to server-sent events behind proxies that
 block WebSockets.
 
-## Prerequisites
-
-- to install with npm, node `^22.23.4 || ^24.22.1 || >=26.12.1` — only the Node lines that carry the fix for the Brotli
-  decoder RCE (CVE-2026-111497); 18, 20, 23 and 25 are EOL and never get it
-- one of the platforms WeTTY ships a prebuilt server for, installed automatically with the package:
-  - Linux x64, arm64 or armv7, with glibc 2.17 or later, or musl (Alpine)
-  - macOS x64 or arm64
-  - FreeBSD x64 (14 or later) or NetBSD x64
-
-Nothing is compiled on install, so you don't need a compiler, `make` or Python. On any other platform, such as OpenBSD
-or the BSDs on arm64, build from source: [mise](https://mise.jdx.dev/) is all you need, see
-[the development docs](./docs/development.md).
-
 ## Install
 
-```sh
-npm -g i wetty
-```
-
-### Without Node.js
-
-Every [release](https://github.com/butlerx/wetty/releases/latest) also carries WeTTY as a single program, with the
-browser client inside. It takes the same flags, environment variables and config file. Pick the archive for your
-platform and put `wetty` on your `PATH`:
+WeTTY is a single program with nothing else to install. Download the archive for your platform from the
+[latest release](https://github.com/butlerx/wetty/releases/latest) and put `wetty` on your `PATH`. On Linux x64:
 
 ```sh
 curl -fsSL https://github.com/butlerx/wetty/releases/latest/download/wetty-linux-x64-musl.tar.gz | tar -xz wetty
 sudo install wetty /usr/local/bin/
 ```
 
-| System  | Archives (`wetty-….tar.gz`)                                       |
-| ------- | ----------------------------------------------------------------- |
-| Linux   | `linux-x64-musl`, `linux-arm64-musl`, `linux-arm-musleabihf`      |
-| Linux   | `linux-x64-gnu`, `linux-arm64-gnu`, `linux-arm-gnueabihf` (glibc) |
-| macOS   | `darwin-arm64`, `darwin-x64`                                      |
-| FreeBSD | `freebsd-x64`                                                     |
-| NetBSD  | `netbsd-x64`                                                      |
+| System           | x64                           | arm64                           | armv7                               |
+| ---------------- | ----------------------------- | ------------------------------- | ----------------------------------- |
+| Linux            | `wetty-linux-x64-musl.tar.gz` | `wetty-linux-arm64-musl.tar.gz` | `wetty-linux-arm-musleabihf.tar.gz` |
+| Linux with glibc | `wetty-linux-x64-gnu.tar.gz`  | `wetty-linux-arm64-gnu.tar.gz`  | `wetty-linux-arm-gnueabihf.tar.gz`  |
+| macOS            | `wetty-darwin-x64.tar.gz`     | `wetty-darwin-arm64.tar.gz`     |                                     |
+| FreeBSD 14+      | `wetty-freebsd-x64.tar.gz`    |                                 |                                     |
+| NetBSD           | `wetty-netbsd-x64.tar.gz`     |                                 |                                     |
 
-The musl builds are static and run on any distribution. Use a glibc build if accounts come from LDAP or another NSS
-source. `SHA256SUMS` in the release has the checksums. To use WeTTY from JavaScript, install the npm package: see the
-[API docs](./docs/API.md).
+The first Linux build is static and runs on any distribution. Use the glibc one (2.17 or later) if accounts come from
+LDAP or another NSS source. `SHA256SUMS` in the release has the checksums. To update, download it again.
+
+There is also a [Docker image](#docker-container). On any other platform, such as OpenBSD or the BSDs on arm64,
+[build from source](./docs/development.md).
+
+### With npm
+
+Install the npm package to start WeTTY from JavaScript (see the [API docs](./docs/API.md)), or if you prefer npm. Its
+`wetty` command is the same, for the same platforms:
+
+```sh
+npm -g i wetty
+```
+
+It needs node `^22.23.4 || ^24.22.1 || >=26.12.1`: only the Node lines that carry the fix for the Brotli decoder RCE
+(CVE-2026-111497). 18, 20, 23 and 25 are EOL and never get it.
 
 ## Usage
 

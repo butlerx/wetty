@@ -11,14 +11,8 @@ them but they are not required to use WeTTY in general.
 
 ## Required dependencies
 
-`Node` - WeTTY requires node 22.23.4+, 24.22.1+ or 26.12.1+ (see the README). We will install this locally for a non
-root user later in the guide.
-
-`curl` is used later in the guide, and so is `ssh-keygen` from `openssh-client` if you sign in with a key. WeTTY has its
-own SSH client and doesn't need either to run.
-
-WeTTY ships its server prebuilt for Linux x64, arm64 and armv7, so nothing is compiled on install: no `build-essential`
-or `python` needed.
+WeTTY is a single program and needs nothing else to run. This guide uses `curl` to download it, and `ssh-keygen` from
+`openssh-client` if you sign in with a key.
 
 As the `root` or `sudo` user run these commands:
 
@@ -57,49 +51,6 @@ adduser --gecos "" username
 ```
 
 Switch to your local user now and open an `ssh` session to continue with this guide.
-
-## Install node locally
-
-To install and manage `node` as a local user we are going to use [Node Version Manager](https://github.com/nvm-sh/nvm).
-This is an established solution for installing and managing multiple versions of node without needing `root` access.
-This will allow you to install and use multiple versions of `node` at the same time.
-
-This command will download and install `nvm` and reload our shell.
-
-```bash
-curl -sL https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash && source ~/.profile
-```
-
-This command will install the latest version of the v22 branch, which is a supported version line for WeTTY.
-
-```bash
-nvm install 22
-```
-
-You can now call `node` to check it works using this command.
-
-```bash
-node -v
-```
-
-Your result should look something like this.
-
-```bash
-v22.23.4
-```
-
-**Note:** There is an important consideration with the `nvm` method. `node` is only in the local user's path through
-sourcing of the `~/.nvm/nvm.sh` which is done when the user logs in and the shell sources the user's `.bashrc` file. So
-for some applications who are not aware of this local shell environment `node` will not be usable unless we provide a
-full path and `nvm` commands will also be unavailable. The way we over come this issue for the needs of this guide is by
-using this command substitution to provide the full path, where applicable:
-
-```bash
-$(source ~/.nvm/nvm.sh && nvm which 22)
-```
-
-**Why?** This command will always provide us with the path to the most current version of `node 22` installed via `nvm`
-regardless of other versions of `node` installed with `nvm`.
 
 ## Generate OpenSSL certificates
 
@@ -174,8 +125,7 @@ sed -r '/^ssh-ed25519(.*)wetty-keyfile$/d' -i ~/.ssh/authorized_keys
 
 ## Install WeTTY
 
-**Note:** we are using `-g` for `npm` along with `--prefix ~/` so that the application's symbolic link is installed to
-our `~/bin` directory and available in our local user's `PATH`.
+We install WeTTY to our `~/bin` directory, so it needs no `root` access.
 
 As your local user run these commands:
 
@@ -185,10 +135,11 @@ To make sure the local user's `~/bin` directory exists and is in the `PATH` plea
 mkdir -p ~/bin && source ~/.profile
 ```
 
-Then use `npm` to install `wetty`.
+Then download `wetty` there. On arm64, use `wetty-linux-arm64-musl.tar.gz`; the [README](../README.md#install) lists
+every platform.
 
 ```bash
-npm -g i wetty --prefix ~/
+curl -fsSL https://github.com/butlerx/wetty/releases/latest/download/wetty-linux-x64-musl.tar.gz | tar -xz -C ~/bin wetty
 ```
 
 Once successfully installed the application should be available in your local user's `PATH`. To test the installation
@@ -267,7 +218,8 @@ not require your input of a username.
 `--ssh-port 22` - optional setting to set the `ssh` port we need to connect to.
 
 `--ssh-auth publickey` defines the accepted authentication types. You do not have to use the key file and you can
-instead require a password but setting this to `--sshauth password`. You can specify both `--sshauth publickey,password`
+instead require a password but setting this to `--ssh-auth password`. You can specify both
+`--ssh-auth publickey,password`
 
 `--ssh-config configfile` - (not used for this guide) alternative ssh configuration file. From ssh(1):
 
@@ -405,7 +357,8 @@ nano ~/.config/systemd/user/wetty.service
 Then copy and paste this code.
 
 **Note:** This is an example service file based on all the options documented and configured so far. You may not want
-all these option enabled so please remove or modify the `ExecStart` command based on your needs.
+all these option enabled so please remove or modify the `ExecStart` command based on your needs. systemd replaces `%h`
+with your home directory and `%u` with your user name.
 
 ```bash
 [Unit]
@@ -414,7 +367,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash -c "$$(source /home/$$(whoami)/.nvm/nvm.sh && nvm which 22) /home/$$(whoami)/bin/wetty --host 0.0.0.0 -p 3000 --title wetty --base / --ssh-key /home/$$(whoami)/.ssh/wetty --ssh-host localhost --ssh-user $$(whoami) --ssh-port 22 --ssh-auth publickey --ssl-key /home/$$(whoami)/.ssl/wetty.key --ssl-cert /home/$$(whoami)/.ssl/wetty.crt"
+ExecStart=%h/bin/wetty --host 0.0.0.0 -p 3000 --title wetty --base / --ssh-key %h/.ssh/wetty --ssh-host localhost --ssh-user %u --ssh-port 22 --ssh-auth publickey --ssl-key %h/.ssl/wetty.key --ssl-cert %h/.ssl/wetty.crt
 Restart=always
 RestartSec=2
 TimeoutStopSec=5
@@ -449,7 +402,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash -c "$$(source /home/$$(whoami)/.nvm/nvm.sh && nvm which 22) /home/$$(whoami)/bin/wetty --conf /home/$$(whoami)/.config/wetty/config.json"
+ExecStart=%h/bin/wetty --conf %h/.config/wetty/config.json
 Restart=always
 RestartSec=2
 TimeoutStopSec=5
@@ -567,80 +520,20 @@ If you chose to not use a password to login in you should protect your instance 
 
 ## Configuration reference
 
-`wetty -h` configuration options for reference.
-
-```bash
-  --help, -h              Print help message                            [boolean]
-  --version               Show version number                           [boolean]
-  --conf                  config file to load config from                [string]
-  --ssl-key               path to SSL key                                [string]
-  --ssl-cert              path to SSL certificate                        [string]
-  --ssh-host              ssh server host                                [string]   [default: "localhost"]
-  --ssh-port              ssh server port                                [number]   [default: 22]
-  --ssh-user              ssh user                                       [string]   [default: ""]
-  --title                 window title                                   [string]   [default: "WeTTY - The Web Terminal Emulator"]
-  --ssh-auth              defaults to "password", you can use
-                          "publickey,password" instead                   [string]   [default: "password"]
-  --ssh-pass              ssh password                                   [string]
-  --ssh-key               path to an optional client private key
-                          (connection will be password-less and
-                          insecure!)                                     [string]
-  --ssh-config            Specifies an alternative ssh configuration
-                          file. For further details see "-F" option in
-                          ssh(1)                                         [string]   [default: ""]
-  --force-ssh             Connecting through ssh even if running as
-                          root                                          [boolean]  [default: false]
-  --known-hosts           path to known hosts file                       [string]
-  --base, -b              base path to wetty                             [string]   [default: "/"]
-  --port, -p              wetty listen port                              [number]   [default: 3000]
-  --host                  wetty listen host                              [string]   [default: "0.0.0.0"]
-  --socket                Make wetty listen on unix socket               [string]
-  --command, -c           command to run in shell                        [string]   [default: "login"]
-  --allow-iframe          Allow any site to embed WeTTY in an iframe.
-                          Defaults to same origin only; prefer
-                          --frame-ancestor to name the sites            [boolean]
-  --frame-ancestor        An origin allowed to embed WeTTY in an
-                          iframe, besides its own. Repeat for multiple
-                          origins; also accepts FRAMEANCESTORS            [array]  [default: false]
-  --allow-remote-hosts    Allow wetty to use the host and port params
-                          in a url as ssh destination                   [boolean]  [default: false]
-  --allow-remote-command  Allow wetty to use the command and path
-                          params in a url as command and working
-                          directory on ssh host                         [boolean]  [default: false]
-  --log-level             set log level of wetty server                  [string]
-```
+Run `wetty -h` for every option, or `wetty --help` for the longer descriptions. The [flags docs](./flags.md) explain
+them.
 
 ## Updating WeTTY
 
+Run the same command you used to install it:
+
 ```bash
-npm -g update wetty --prefix ~/
+curl -fsSL https://github.com/butlerx/wetty/releases/latest/download/wetty-linux-x64-musl.tar.gz | tar -xz -C ~/bin wetty
 ```
 
-To update or downgrade to a specific version you use this command:
+For a specific version, replace `latest/download` in the address with `download/` and the release's tag. Then restart
+the service:
 
 ```bash
-npm -g i wetty@2.7.0 --prefix ~/
-```
-
-Now restart your `wetty` service.
-
-## Updating nvm
-
-The proper way to update NVM is to use git. The `.nvm` directory is a git repo.
-
-These commands will update NVM to the latest version of the script and load it to your shell.
-
-```bash
-cd ~/.nvm
-git fetch --tags
-git checkout $(git describe --abbrev=0 --tags --match "v[0-9]*" $(git rev-list --tags --max-count=1))
-source ~/.nvm/nvm.sh
-```
-
-## Updating node
-
-You can use the same command you used to install it with `nvm`
-
-```bash
-nvm install 22
+systemctl --user restart wetty
 ```

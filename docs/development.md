@@ -1,6 +1,6 @@
 # Installation from Source
 
-WeTTY can be installed from source, from npm, or as a [single program](../README.md#without-nodejs).
+To install WeTTY without building it, see the [README](../README.md#install).
 
 [mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. See
 [backend and authentication setup](backends.md) before running it.
