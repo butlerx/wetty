@@ -46,20 +46,23 @@ describe('downloads', () => {
     ]);
   });
 
-  it('takes each away after a while, but not from under the pointer', async () => {
+  it('takes each away after a while, but not while the pointer or the keyboard is on it', async () => {
+    const revoke = sinon.stub(URL, 'revokeObjectURL');
     offerDownload('one', 'blob:one');
     offerDownload('two', 'blob:two');
     await flush();
     const [first] = document.querySelectorAll('.download');
-    first.dispatchEvent(new dom.window.Event('pointerenter'));
-    await flush();
-    clock.tick(10_000);
-    await flush();
-    expect(links().map(({ textContent }) => textContent)).to.deep.equal(['one']);
-    first.dispatchEvent(new dom.window.Event('pointerleave'));
-    await flush();
-    clock.tick(10_000);
-    await flush();
-    expect(links()).to.have.length(0);
+    const later = async (...events: string[]): Promise<(string | null)[]> => {
+      for (const type of events) first.dispatchEvent(new dom.window.Event(type));
+      await flush();
+      clock.tick(10_000);
+      await flush();
+      return links().map(({ textContent }) => textContent);
+    };
+    expect(await later('pointerenter', 'focusin')).to.deep.equal(['one']);
+    expect(revoke.args).to.deep.equal([['blob:two']]);
+    expect(await later('pointerleave')).to.deep.equal(['one']);
+    expect(await later('pointerenter', 'focusout')).to.deep.equal(['one']);
+    expect(await later('pointerleave')).to.deep.equal([]);
   });
 });

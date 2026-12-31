@@ -8,24 +8,35 @@ const SHOWN_FOR = 10_000;
 
 /** A link to one file. It goes by itself, though not from under the pointer or the keyboard. */
 function DownloadLink({ id, name, url }: Download): JSX.Element {
-  const [inUse, setInUse] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const inUse = hovered || focused;
   useLayoutEffect(() => {
     if (inUse) return undefined;
     const timer = setTimeout(() => {
       dismissDownload(id);
+      URL.revokeObjectURL(url);
     }, SHOWN_FOR);
     return () => {
       clearTimeout(timer);
     };
-  }, [id, inUse]);
-  const use = (): void => {
-    setInUse(true);
-  };
-  const leave = (): void => {
-    setInUse(false);
-  };
+  }, [id, url, inUse]);
   return (
-    <div class="download" onPointerEnter={use} onPointerLeave={leave} onFocusIn={use} onFocusOut={leave}>
+    <div
+      class="download"
+      onPointerEnter={() => {
+        setHovered(true);
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+      }}
+      onFocusIn={() => {
+        setFocused(true);
+      }}
+      onFocusOut={() => {
+        setFocused(false);
+      }}
+    >
       Download ready:{' '}
       <a href={url} target="_blank" download={name}>
         {name}
