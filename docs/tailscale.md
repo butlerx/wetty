@@ -70,7 +70,8 @@ Serve tells WeTTY who is visiting, in a `Tailscale-User-Login` header such as `a
 name up in a list of who may sign in. No other proxy is needed.
 
 Serve reaches WeTTY through a Unix socket, because any local user can connect to a localhost port and claim to be
-anyone. This needs Linux or another Unix system, and Tailscale 1.94 or newer.
+anyone. This needs Linux or another Unix system, and Tailscale 1.104.4 or newer: earlier versions have a
+[security problem with Unix sockets](https://tailscale.com/security-bulletins#ts-2026-016).
 
 1. List who may sign in, and as which user, in `/etc/wetty/config.json5`:
 

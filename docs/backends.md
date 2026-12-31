@@ -62,7 +62,8 @@ startup. Put an authenticating proxy in front of such a deployment.
 
 Set `server.auth.mode` to `proxy` and list actual proxy peer IPs in `server.auth.trustedProxies`. WeTTY accepts
 `Remote-User` only from those peers and does not trust `X-Forwarded-For`. `server.auth.header` names another header, and
-`server.auth.users` maps the names in it to usernames and refuses everyone else.
+`server.auth.users` maps the names in it to usernames and refuses everyone else. With Rex, each of those usernames needs
+an entry in `server.rex.userSockets`.
 
 For a proxy on the same machine, listen on a Unix socket with `--socket` instead; `trustedProxies` is then not needed.
 Anyone who can open the socket can claim any identity, so give only the proxy's account write access to it. Loopback

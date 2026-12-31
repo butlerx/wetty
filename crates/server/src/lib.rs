@@ -107,6 +107,10 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         Listen::Unix(_) => ProxyPeers::UnixSocket,
     };
     check_auth(backend, &auth, &commands).map_err(config::ConfigError::from)?;
+    if backend == BackendKind::Rex {
+        auth.check_rex_users(&rex.user_sockets)
+            .map_err(config::ConfigError::from)?;
+    }
     let page = routes::pages::Page::new(
         &server.base,
         &server.title,

@@ -358,14 +358,16 @@ fn auth_config(
                 .map_err(|_| AuthConfigError::InvalidProxyAddress(peer))
         })
         .collect::<std::result::Result<_, _>>()?;
-    let identity_header = options.header.filter(|header| !header.is_empty()).map_or(
-        Ok(AuthConfig::default().identity_header),
-        |header| {
-            header
-                .parse()
-                .map_err(|_| AuthConfigError::InvalidIdentityHeader(header))
-        },
-    )?;
+    // An empty name is refused, not defaulted: the proxy may let a browser's own
+    // Remote-User through when it was set up to send another header.
+    let identity_header =
+        options
+            .header
+            .map_or(Ok(AuthConfig::default().identity_header), |header| {
+                header
+                    .parse()
+                    .map_err(|_| AuthConfigError::InvalidIdentityHeader(header))
+            })?;
     Ok(AuthConfig {
         mode,
         trusted_proxies,
@@ -453,17 +455,20 @@ mod tests {
             };
             auth_config(options, Backend::Pty).map(|auth| auth.identity_header)
         };
-        for unset in [None, Some("")] {
-            assert_eq!(header(unset).expect("valid"), "remote-user");
-        }
+        assert_eq!(header(None).expect("valid"), "remote-user");
         assert_eq!(
             header(Some("Tailscale-User-Login")).expect("valid"),
             "tailscale-user-login"
         );
-        assert!(matches!(
-            header(Some("Remote User")),
-            Err(AuthConfigError::InvalidIdentityHeader(_))
-        ));
+        for invalid in ["", " ", "Remote User"] {
+            assert!(
+                matches!(
+                    header(Some(invalid)),
+                    Err(AuthConfigError::InvalidIdentityHeader(_))
+                ),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

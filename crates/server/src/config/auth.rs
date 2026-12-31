@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use http::HeaderName;
@@ -65,6 +66,10 @@ pub enum AuthConfigError {
         "server.auth.users lists who may sign in, but sign-in is turned off: set server.auth.mode to proxy"
     )]
     UsersWithoutSignIn,
+    #[error(
+        "server.auth.users gives {login:?} the username {username:?}, which has no Rex socket: add it to server.rex.userSockets, or use a username listed there"
+    )]
+    UserWithoutRexSocket { login: String, username: String },
     #[error(
         "Proxy sign-in needs to know which proxy to trust: list its IP address in server.auth.trustedProxies, or listen on a Unix socket (server.socket) that only the proxy can open"
     )]
@@ -133,6 +138,24 @@ impl AuthConfig {
                 })
             })
     }
+
+    /// # Errors
+    /// When someone in `users` could sign in but has no account in `sockets`.
+    pub(crate) fn check_rex_users(
+        &self,
+        sockets: &BTreeMap<String, PathBuf>,
+    ) -> Result<(), AuthConfigError> {
+        self.users
+            .iter()
+            .flatten()
+            .find(|(_, username)| !sockets.contains_key(*username))
+            .map_or(Ok(()), |(login, username)| {
+                Err(AuthConfigError::UserWithoutRexSocket {
+                    login: login.clone(),
+                    username: username.clone(),
+                })
+            })
+    }
 }
 
 impl Default for AuthConfig {
@@ -169,13 +192,42 @@ mod tests {
             config(AuthMode::Disabled, "alice").check_users(),
             Err(AuthConfigError::UsersWithoutSignIn)
         ));
-        for username in ["", " alice", "al\nice", &"a".repeat(257)] {
+        let long = "a".repeat(257);
+        for (case, username) in [
+            ("empty", ""),
+            ("starts with a space", " alice"),
+            ("has a line break", "al\nice"),
+            ("too long", &long),
+        ] {
             assert!(
                 matches!(
                     config(AuthMode::Proxy, username).check_users(),
                     Err(AuthConfigError::InvalidUsername { .. })
                 ),
-                "{username:?}"
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_user_needs_a_rex_socket() {
+        let sockets = BTreeMap::from([("alice".to_owned(), PathBuf::from("/run/alice.sock"))]);
+        let config = |username: &str| AuthConfig {
+            users: Some(BTreeMap::from([(
+                "alice@example.com".to_owned(),
+                username.to_owned(),
+            )])),
+            ..AuthConfig::default()
+        };
+        assert!(AuthConfig::default().check_rex_users(&sockets).is_ok());
+        assert!(config("alice").check_rex_users(&sockets).is_ok());
+        for (case, username) in [("another account", "bob"), ("a login", "alice@example.com")] {
+            assert!(
+                matches!(
+                    config(username).check_rex_users(&sockets),
+                    Err(AuthConfigError::UserWithoutRexSocket { .. })
+                ),
+                "{case}"
             );
         }
     }

@@ -31,7 +31,7 @@ Use HTTPS between the browser and the proxy. The examples leave out the TLS sett
 ## Another header, or other names
 
 `--auth-header`, `AUTHHEADER` or `server.auth.header` names the header to read instead of `Remote-User`. The proxy must
-replace whatever the browser sent in it.
+replace whatever the browser sent in it. WeTTY doesn't start if the name is set but empty.
 
 `server.auth.users`, in the config file, turns the names the proxy sends into usernames:
 
