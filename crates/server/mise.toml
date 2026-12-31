@@ -9,7 +9,14 @@
 quiet       = true
 description = "Run the Rust tests"
 usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
-run         = "cargo nextest run --workspace ${usage_args:-}"
+# macOS's own TMPDIR is behind a symlink, which the server refuses for private
+# files, and too long for the path of a Unix socket.
+run         = '''
+TMPDIR="$(mktemp -d "$(cd /tmp && pwd -P)/wetty.XXXXXX")" || exit
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+cargo nextest run --workspace ${usage_args:-}
+'''
 
 [tasks.lint]
 quiet       = true
