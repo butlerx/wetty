@@ -12,13 +12,15 @@ import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
 import './wetty/serviceWorker';
 import { createSettingsBar, installResize } from './wetty/sidebar';
+import { setOptions } from './wetty/term/configuration/settings';
 import { terminal, type Term } from './wetty/term/index';
 import { loadOptions } from './wetty/term/load';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
 import { installTooltips } from './wetty/tooltip';
-import { AUTH_REQUIRED, browserEnvironment, connect, transportMode } from './wetty/transport';
+import { AUTH_REQUIRED, browserEnvironment, connect, isDropped, transportMode } from './wetty/transport';
 import { mountWorkspace, type WorkspacePane } from './wetty/workspace';
+import { createRetries } from './wetty/workspace/retries';
 
 installTooltips();
 
@@ -62,10 +64,14 @@ function paint(surround: HTMLElement | null | undefined, term: Term | undefined)
 }
 
 function createPane(container: HTMLElement, sessionId: string, blockId: string): WorkspacePane {
+  const retries = createRetries();
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.textContent = 'Reconnect';
-  retry.addEventListener('click', begin);
+  retry.addEventListener('click', () => {
+    retries.reset();
+    begin();
+  });
   const card = notice('div', retry);
   card.element.hidden = true;
   container.after(card.element);
@@ -85,8 +91,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
   function onOptions(): void {
     if (term === undefined) return;
     if (!active) {
-      const { cols: _cols, rows: _rows, ...options } = loadOptions().xterm;
-      term.options = options;
+      setOptions(term, loadOptions());
       term.resizeTerm();
     }
     paint(container.parentElement, term);
@@ -110,9 +115,17 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
     controller?.dispose();
     socket?.close?.();
     disconnected = false;
+    retries.started();
     card.element.hidden = true;
     const connection = connect(base, mode, browserEnvironment(), { token: auth.token, sessionId, blockId });
     socket = connection;
+    // Before the session hears of it and reports the pane lost.
+    connection.on('connect', () => {
+      retries.connected();
+    });
+    connection.on('disconnect', (reason) => {
+      retries.ended(isDropped(reason));
+    });
     controller = createSessionController({
       socket: connection,
       windowTarget: { addEventListener: () => undefined, removeEventListener: () => undefined },
@@ -168,6 +181,9 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
     },
     reconnect(): void {
       if (disconnected) begin();
+    },
+    retry(): void {
+      if (disconnected && retries.due()) begin();
     },
     dispose(): void {
       if (disposed) return;

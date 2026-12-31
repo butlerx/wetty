@@ -66,4 +66,40 @@ mod tests {
             MAX_SESSIONS_PER_USER + 1
         );
     }
+
+    #[test]
+    fn a_full_registry_still_lets_a_user_at_their_own_limit_replace_a_visit() {
+        let service = service();
+        let first = login(&service);
+        for _ in 1..MAX_SESSIONS_PER_USER {
+            login(&service);
+        }
+        let bob = service.login(&named("bob"), None).expect("bob signs in");
+        {
+            let mut sessions = service.inner.sessions.lock().expect("sessions");
+            let identity = sessions[&bob.token].identity.clone();
+            let expires_at = sessions[&bob.token].expires_at;
+            for index in sessions.len()..MAX_SESSIONS {
+                sessions.insert(
+                    format!("filler-{index}"),
+                    Session {
+                        identity: identity.clone(),
+                        expires_at,
+                        revoked: watch::channel(false).0,
+                    },
+                );
+            }
+        }
+        let latest = login(&service);
+        assert!(service.authorize(&bearer(&latest.token)).is_ok());
+        assert!(service.authorize(&bearer(&first.token)).is_err());
+        assert!(matches!(
+            service.login(&named("carol"), None),
+            Err(crate::services::auth::AuthError::Full)
+        ));
+        assert_eq!(
+            service.inner.sessions.lock().expect("sessions").len(),
+            MAX_SESSIONS
+        );
+    }
 }

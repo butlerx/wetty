@@ -4,6 +4,7 @@ mod destination;
 mod files;
 mod glob;
 mod include;
+mod match_exec;
 mod settle;
 #[cfg(test)]
 mod testing;
@@ -16,12 +17,13 @@ use russh::Preferred;
 use ssh2_config::AddressFamily;
 
 use super::auth::Method;
-use super::host_keys::HostKeyPolicy;
+use super::host_keys::{HostKeyPolicy, SystemTrust};
 use super::{BackendError, SshBackendError};
 use crate::{config::CommandConfig, services::commands};
 use destination::target;
 pub(super) use destination::{host, user};
 pub(super) use files::Files;
+pub(super) use match_exec::{MatchExec, blocking};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Agent {
@@ -67,8 +69,9 @@ pub(super) struct Resolved {
     pub methods: Vec<Method>,
     pub password_prompts: usize,
     pub known_hosts: Vec<PathBuf>,
-    /// Read for keys, but never written.
+    /// Read as well, but never written.
     pub system_known_hosts: Vec<PathBuf>,
+    pub system_trust: SystemTrust,
     /// The name keys are recorded under, when it isn't the host's (`HostKeyAlias`).
     pub host_key_alias: Option<String>,
     pub policy: HostKeyPolicy,
@@ -102,20 +105,13 @@ pub(super) struct CommandLine<'a> {
     pub command: Option<&'a str>,
 }
 
-/// Whether resolving may run the operator's `Match exec` commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MatchExec {
-    Run,
-    Skip,
-}
-
 /// Settles how to reach the page's host as `user`, who was already chosen.
 pub(super) fn resolve(
     config: &CommandConfig,
     connection: &commands::Connection,
     user: &str,
     command: Option<&str>,
-    exec: MatchExec,
+    exec: MatchExec<'_>,
 ) -> Result<(Files, Resolved), BackendError> {
     let target = target(config, connection)?;
     let port = target.port(config)?;
@@ -168,7 +164,9 @@ mod tests {
             ..Default::default()
         };
         let target = |config: &CommandConfig| {
-            let user = user(config, &connection).expect("allowed").expect("a user");
+            let user = user(config, &connection, MatchExec::Skip)
+                .expect("allowed")
+                .expect("a user");
             resolve(config, &connection, &user, None, MatchExec::Skip)
                 .map(|(_, target)| (target.user, target.host, target.port))
                 .expect("target")
@@ -198,7 +196,10 @@ mod tests {
                 ..Default::default()
             };
             // The visitor is still asked for a name first.
-            assert_eq!(user(&config, &connection).expect("asks"), None);
+            assert_eq!(
+                user(&config, &connection, MatchExec::Skip).expect("asks"),
+                None
+            );
             let (_, target) =
                 resolve(&config, &connection, "typed", None, MatchExec::Skip).expect("resolved");
             assert_eq!(Some(target.user), expected);

@@ -77,6 +77,8 @@ pub enum SshBackendError {
         "The SSH configuration puts {value:?} in a command, but it has characters that a shell could act on. Use a plain host name and username"
     )]
     UnsafeCommandValue { value: String },
+    #[error("A Match exec command in the SSH configuration took too long, so WeTTY stopped it")]
+    MatchExecTimeout,
     #[error("SSH path {value:?} uses an environment variable that isn't set")]
     MissingVariable { value: String },
     #[error("SSH path {value:?} is in another account's home directory, which isn't supported")]

@@ -41,6 +41,22 @@ export interface ConnectionOptions {
 export const AUTH_REQUIRED = 'Authentication required';
 /** One request was refused, such as for its origin; the visit is still signed in. */
 export const REQUEST_REFUSED = 'The server refused this request';
+/** The server answered the request for an event stream with something else. */
+const UNREACHABLE = 'Cannot reach the terminal';
+/** The server has no such session any more. */
+const SESSION_ENDED = 'Session ended';
+/** What the server closes a WebSocket with after the program ended. */
+const SESSION_OVER = 'session over';
+
+const FINAL_REASONS: readonly string[] = [AUTH_REQUIRED, REQUEST_REFUSED, UNREACHABLE, SESSION_ENDED, SESSION_OVER];
+
+/**
+ * Whether a `disconnect` for this reason only lost the connection, so that a new
+ * one may work. What the server itself ends arrives as a `logout` instead.
+ */
+export function isDropped(reason: string | undefined): boolean {
+  return reason === undefined || !FINAL_REASONS.includes(reason);
+}
 
 /** What the transports need from the browser; tests pass fakes. */
 export interface TransportEnvironment {
@@ -303,7 +319,7 @@ function openEventStream(
     }
     // Native EventSource reconnects into a new session; stop instead.
     source.addEventListener('error', () => {
-      fail(token === undefined ? 'Cannot reach the terminal' : 'Connection lost');
+      fail(token === undefined ? UNREACHABLE : 'Connection lost');
     });
   } else {
     void (async () => {
@@ -320,7 +336,7 @@ function openEventStream(
           return;
         }
         if (response.status !== 200 || response.body == null) {
-          fail('Cannot reach the terminal');
+          fail(UNREACHABLE);
           return;
         }
         const reader = response.body.getReader();
@@ -337,7 +353,7 @@ function openEventStream(
         } finally {
           reader.releaseLock();
         }
-        fail(token === undefined ? 'Cannot reach the terminal' : 'Connection lost');
+        fail(token === undefined ? UNREACHABLE : 'Connection lost');
       } catch {
         if (!isClosed()) fail('Connection lost');
       }
@@ -390,7 +406,7 @@ function openEventStream(
         return;
       }
       if (response.status === 404) {
-        fail('Session ended');
+        fail(SESSION_ENDED);
         return;
       }
       if (response.status !== 503 && (response.status < 200 || response.status >= 300)) {

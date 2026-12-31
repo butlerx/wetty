@@ -33,6 +33,16 @@ pub(super) enum HostKeyPolicy {
     Off,
 }
 
+/// What the system's `known_hosts` files count for. A key they revoke is
+/// refused either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SystemTrust {
+    /// They vouch for hosts, as the user's own files do.
+    Vouch,
+    /// Only the operator's file vouches for hosts.
+    RevokeOnly,
+}
+
 /// Why a key was accepted.
 #[derive(Debug, PartialEq, Eq)]
 enum Trust {
@@ -56,6 +66,7 @@ pub(super) struct HostKeyCheck {
     pub known_hosts: Vec<PathBuf>,
     /// Read as well, but never written.
     pub system_known_hosts: Vec<PathBuf>,
+    pub system_trust: SystemTrust,
     pub policy: HostKeyPolicy,
 }
 
@@ -67,6 +78,7 @@ impl From<&Resolved> for HostKeyCheck {
             alias: server.host_key_alias.clone(),
             known_hosts: server.known_hosts.clone(),
             system_known_hosts: server.system_known_hosts.clone(),
+            system_trust: server.system_trust,
             policy: server.policy,
         }
     }
@@ -108,9 +120,9 @@ impl HostKeyCheck {
                 self.refuse_revoked(authority, path, contents)?;
             }
         }
-        let name = self.recorded_name();
-        let records = Self::records(&name, &present);
-        let portless = self.portless_records(&present);
+        let vouching = self.vouching(present);
+        let records = Self::records(&self.recorded_name(), &vouching);
+        let portless = self.portless_records(&vouching);
         if let Some(certificate) = certificate
             && records.iter().chain(&portless).any(|record| {
                 record.marker == Marker::Authority
@@ -165,6 +177,17 @@ impl HostKeyCheck {
         }
     }
 
+    /// The files whose records can make a host trusted.
+    fn vouching<'a>(&self, present: Vec<(&'a Path, String)>) -> Vec<(&'a Path, String)> {
+        present
+            .into_iter()
+            .filter(|(path, _)| {
+                self.system_trust == SystemTrust::Vouch
+                    || self.known_hosts.iter().any(|own| own == path)
+            })
+            .collect()
+    }
+
     /// The records for this host without its port, when it isn't the usual one.
     ///
     /// Such an entry also vouches for the host, as in OpenSSH. It can't show
@@ -198,9 +221,9 @@ impl HostKeyCheck {
         }
         let check = self.clone();
         let records = tokio::task::spawn_blocking(move || {
-            let present = check.present_files()?;
-            let mut records = Self::records(&check.recorded_name(), &present);
-            records.extend(check.portless_records(&present));
+            let vouching = check.vouching(check.present_files()?);
+            let mut records = Self::records(&check.recorded_name(), &vouching);
+            records.extend(check.portless_records(&vouching));
             Ok::<_, SshBackendError>(records)
         })
         .await
@@ -395,6 +418,53 @@ mod tests {
             check.check(&presented).await.expect("system file"),
             Trust::Recorded
         );
+    }
+
+    #[tokio::test]
+    async fn an_operators_own_file_is_the_only_one_that_vouches_for_hosts() {
+        let key = public_key(32);
+        let encoded = key.to_openssh().expect("public key");
+        let presented = PublicKeyOrCertificate::from(key);
+        let (certificate, authority) = certificate(CertType::Host, "web1.example.com", 20);
+        let system = TestFile::new(&format!("web1.example.com {encoded}\n{authority}"));
+        let (check, _own) = check("", 22);
+        let check = HostKeyCheck {
+            system_known_hosts: vec![system.0.clone()],
+            system_trust: SystemTrust::RevokeOnly,
+            ..check
+        };
+        for presented in [
+            &presented,
+            &PublicKeyOrCertificate::Certificate(certificate),
+        ] {
+            assert!(matches!(
+                check.check(presented).await,
+                Err(BackendError::Ssh(SshBackendError::HostKeyUnknown { .. }))
+            ));
+        }
+        let preferred = check.preferred(Preferred::default()).await;
+        assert!(preferred.expect("reads").host_key_certificates.is_empty());
+        // The operator can name the system's file themselves.
+        let named = HostKeyCheck {
+            known_hosts: vec![system.0.clone()],
+            ..check.clone()
+        };
+        assert_eq!(
+            named.check(&presented).await.expect("named file"),
+            Trust::Recorded
+        );
+        // What the system revokes stays refused.
+        let own = TestFile::new(&format!("web1.example.com {encoded}\n"));
+        let revoked = TestFile::new(&format!("@revoked * {encoded}\n"));
+        let check = HostKeyCheck {
+            known_hosts: vec![own.0.clone()],
+            system_known_hosts: vec![revoked.0.clone()],
+            ..check
+        };
+        assert!(matches!(
+            check.check(&presented).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
+        ));
     }
 
     #[tokio::test]

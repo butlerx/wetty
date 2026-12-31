@@ -70,6 +70,7 @@ pub(crate) fn target(
 pub(crate) fn user(
     config: &CommandConfig,
     connection: &commands::Connection,
+    exec: MatchExec<'_>,
 ) -> Result<Option<String>, BackendError> {
     let target = target(config, connection)?;
     let checked = |user: Option<String>| {
@@ -90,7 +91,7 @@ pub(crate) fn user(
         command: command.as_deref(),
         ..CommandLine::default()
     };
-    let matched = files.query(&line, MatchExec::Run)?;
+    let matched = files.query(&line, exec)?;
     let select =
         |credentials| select_user(config, connection, Some(&matched), &target, credentials);
     let credentials = credentials || gives_credentials(&config.ssh.auth, &matched);
@@ -103,7 +104,7 @@ pub(crate) fn user(
         user: user.as_deref(),
         ..line
     };
-    if gives_credentials(&config.ssh.auth, &files.query(&line, MatchExec::Run)?) {
+    if gives_credentials(&config.ssh.auth, &files.query(&line, exec)?) {
         return checked(select(true)?);
     }
     Ok(user)
@@ -218,6 +219,14 @@ mod tests {
     use super::*;
     use crate::services::auth::testing::signed_in;
     use crate::services::backends::ssh::testing::{config, referer};
+
+    /// The files here name no commands to run.
+    fn user(
+        config: &CommandConfig,
+        connection: &commands::Connection,
+    ) -> Result<Option<String>, BackendError> {
+        super::user(config, connection, MatchExec::Skip)
+    }
 
     #[test]
     fn only_a_signed_in_visitor_is_given_the_files_user() {
