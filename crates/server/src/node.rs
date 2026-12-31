@@ -170,7 +170,7 @@ pub async fn start(options: StartOptions) -> Result<ServerHandle> {
         LogFormat::Json
     };
     telemetry::init(LogLevel::from_winston(&options.log_level), format);
-    let config = start_config(options).map_err(|error| napi_error(&error))?;
+    let config = StartConfig::try_from(options).map_err(|error| napi_error(&error))?;
     let running = start_server(config)
         .await
         .map_err(|error| napi_error(&error))?;
@@ -180,165 +180,181 @@ pub async fn start(options: StartOptions) -> Result<ServerHandle> {
     })
 }
 
-fn start_config(options: StartOptions) -> std::result::Result<StartConfig, ConfigError> {
-    let StartOptions {
-        ssh,
-        server,
-        command,
-        force_ssh,
-        ssl,
-        build_dir,
-        development,
-        ..
-    } = options;
-    let (backend, rex, auth) = backend_options(&server)?;
-    let missing = if server.allow_missing_origin {
-        MissingOrigin::Allow
-    } else {
-        MissingOrigin::SameOriginOnly
-    };
-    let listen = match server.socket.filter(|socket| !socket.is_empty()) {
-        Some(socket) => Listen::Unix(PathBuf::from(socket)),
-        None => Listen::Tcp {
-            host: server.host,
-            port: listen_port(server.port)?,
-        },
-    };
-    let origins = match (&listen, server.allowed_origins.is_empty()) {
-        // Port 0 picks a free port, which no browser origin can name yet.
-        (Listen::Tcp { port, .. }, true) if *port != 0 => {
-            let origins = OriginPolicy::loopback_origins(*port, ssl.is_some());
-            tracing::warn!(
-                ?origins,
-                "no allowed origins configured: only browsers on this machine can open a terminal; set --allowed-origin to reach WeTTY from elsewhere"
-            );
-            origins
-        }
-        _ => server.allowed_origins,
-    };
-    let server_config = ServerConfig {
-        base: BasePath::parse(&server.base),
-        listen,
-        title: server.title,
-        framing: Framing::new(server.allow_iframe, &server.frame_ancestors)?,
-        ping_interval: heartbeat(
-            server.ping_interval,
-            ServerConfig::DEFAULT_PING_INTERVAL,
-            "pingInterval",
-        ),
-        ping_timeout: heartbeat(
-            server.ping_timeout,
-            ServerConfig::DEFAULT_PING_TIMEOUT,
-            "pingTimeout",
-        ),
-        transport: match server.transport.as_deref() {
-            None | Some("") => Transport::Auto,
-            Some(value) => value
-                .parse()
-                .map_err(|_| ConfigError::InvalidTransport(value.to_owned()))?,
-        },
-        origins: OriginPolicy::new(origins.iter().map(String::as_str), missing)?,
-        tls: ssl.map(|ssl| TlsConfig {
+impl TryFrom<StartOptions> for StartConfig {
+    type Error = ConfigError;
+
+    fn try_from(options: StartOptions) -> std::result::Result<Self, Self::Error> {
+        let StartOptions {
+            ssh,
+            server,
+            command,
+            force_ssh,
+            ssl,
+            build_dir,
+            development,
+            ..
+        } = options;
+        let backend = server
+            .backend
+            .parse()
+            .map_err(|_| ConfigError::InvalidBackend(server.backend))?;
+        let rex = server.rex.unwrap_or_default().try_into()?;
+        let auth = auth_config(server.auth.unwrap_or_default(), backend)?;
+        let missing = if server.allow_missing_origin {
+            MissingOrigin::Allow
+        } else {
+            MissingOrigin::SameOriginOnly
+        };
+        let listen = match server.socket.filter(|socket| !socket.is_empty()) {
+            Some(socket) => Listen::Unix(PathBuf::from(socket)),
+            None => Listen::Tcp {
+                host: server.host,
+                port: listen_port(server.port)?,
+            },
+        };
+        let origins = match (&listen, server.allowed_origins.is_empty()) {
+            // Port 0 picks a free port, which no browser origin can name yet.
+            (Listen::Tcp { port, .. }, true) if *port != 0 => {
+                let origins = OriginPolicy::loopback_origins(*port, ssl.is_some());
+                tracing::warn!(
+                    ?origins,
+                    "no allowed origins configured: only browsers on this machine can open a terminal; set --allowed-origin to reach WeTTY from elsewhere"
+                );
+                origins
+            }
+            _ => server.allowed_origins,
+        };
+        let server_config = ServerConfig {
+            base: BasePath::parse(&server.base),
+            listen,
+            title: server.title,
+            framing: Framing::new(server.allow_iframe, &server.frame_ancestors)?,
+            ping_interval: heartbeat(
+                server.ping_interval,
+                ServerConfig::DEFAULT_PING_INTERVAL,
+                "pingInterval",
+            ),
+            ping_timeout: heartbeat(
+                server.ping_timeout,
+                ServerConfig::DEFAULT_PING_TIMEOUT,
+                "pingTimeout",
+            ),
+            transport: match server.transport.as_deref() {
+                None | Some("") => Transport::Auto,
+                Some(value) => value
+                    .parse()
+                    .map_err(|_| ConfigError::InvalidTransport(value.to_owned()))?,
+            },
+            origins: OriginPolicy::new(origins.iter().map(String::as_str), missing)?,
+            tls: ssl.map(TlsConfig::from),
+            build_dir: build_dir.into(),
+            assets: if development {
+                AssetMode::Development
+            } else {
+                AssetMode::Production
+            },
+            shutdown_timeout: SHUTDOWN_TIMEOUT,
+        };
+        let commands = CommandConfig {
+            ssh: ssh.try_into()?,
+            command,
+            force_ssh,
+        };
+        Ok(Self {
+            server: server_config,
+            commands,
+            backend,
+            rex,
+            auth,
+        })
+    }
+}
+
+impl From<SslOptions> for TlsConfig {
+    fn from(ssl: SslOptions) -> Self {
+        Self {
             key: ssl.key.into(),
             cert: ssl.cert.into(),
-        }),
-        build_dir: build_dir.into(),
-        assets: if development {
-            AssetMode::Development
-        } else {
-            AssetMode::Production
-        },
-        shutdown_timeout: SHUTDOWN_TIMEOUT,
-    };
-    let commands = CommandConfig {
-        ssh: ssh_config(ssh)?,
-        command,
-        force_ssh,
-    };
-    Ok(StartConfig {
-        server: server_config,
-        commands,
-        backend,
-        rex,
-        auth,
-    })
+        }
+    }
 }
 
-fn ssh_config(ssh: SshOptions) -> std::result::Result<SshConfig, ConfigError> {
-    let port = ssh.port.unwrap_or(22);
-    Ok(SshConfig {
-        user: Some(ssh.user).filter(|user| !user.is_empty()),
-        host: ssh.host,
-        auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
-        port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)))?,
-        known_hosts: ssh.known_hosts,
-        allow_remote_hosts: ssh.allow_remote_hosts,
-        allow_remote_command: ssh.allow_remote_command,
-        pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
-        key: ssh.key.filter(|key| !key.is_empty()),
-        config: ssh.config.filter(|config| !config.is_empty()),
-    })
+impl TryFrom<SshOptions> for SshConfig {
+    type Error = ConfigError;
+
+    fn try_from(ssh: SshOptions) -> std::result::Result<Self, Self::Error> {
+        let port = ssh.port.unwrap_or(22);
+        Ok(Self {
+            user: Some(ssh.user).filter(|user| !user.is_empty()),
+            host: ssh.host,
+            auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
+            port: u16::try_from(port).map_err(|_| ConfigError::InvalidPort(f64::from(port)))?,
+            known_hosts: ssh.known_hosts,
+            allow_remote_hosts: ssh.allow_remote_hosts,
+            allow_remote_command: ssh.allow_remote_command,
+            pass: ssh.pass.filter(|pass| !pass.is_empty()).map(Secret::new),
+            key: ssh.key.filter(|key| !key.is_empty()),
+            config: ssh.config.filter(|config| !config.is_empty()),
+        })
+    }
 }
 
-/// Check backend/provider options separately from the listener and asset configuration.
-fn backend_options(
-    server: &ServerOptions,
-) -> std::result::Result<(Backend, RexConfig, AuthConfig), ConfigError> {
-    let backend = server
-        .backend
-        .parse()
-        .map_err(|_| ConfigError::InvalidBackend(server.backend.clone()))?;
-    let default_rex = RexOptions::default();
-    let rex_options = server.rex.as_ref().unwrap_or(&default_rex);
-    let user_sockets = rex_options.user_sockets.iter().flatten().try_fold(
-        BTreeMap::new(),
-        |mut sockets, entry| match sockets
-            .insert(entry.username.clone(), PathBuf::from(&entry.socket))
-        {
-            None => Ok(sockets),
-            Some(_) => Err(ConfigError::DuplicateRexUser(entry.username.clone())),
-        },
-    )?;
-    let rex = RexConfig {
-        ownership_file: rex_options
-            .ownership_file
-            .as_ref()
-            .map_or_else(|| RexConfig::default().ownership_file, PathBuf::from),
-        user_sockets,
-    };
-    let default_auth = AuthOptions::default();
-    let auth_options = server.auth.as_ref().unwrap_or(&default_auth);
-    let mode = match auth_options.mode.as_deref() {
+impl TryFrom<RexOptions> for RexConfig {
+    type Error = ConfigError;
+
+    fn try_from(rex: RexOptions) -> std::result::Result<Self, Self::Error> {
+        let user_sockets = rex.user_sockets.into_iter().flatten().try_fold(
+            BTreeMap::new(),
+            |mut sockets, RexUserSocket { username, socket }| {
+                if sockets.contains_key(&username) {
+                    return Err(ConfigError::DuplicateRexUser(username));
+                }
+                sockets.insert(username, PathBuf::from(socket));
+                Ok(sockets)
+            },
+        )?;
+        Ok(Self {
+            ownership_file: rex
+                .ownership_file
+                .map_or_else(|| Self::default().ownership_file, PathBuf::from),
+            user_sockets,
+        })
+    }
+}
+
+/// The sign-in settings. Not a `TryFrom`: the default mode depends on `backend`.
+fn auth_config(
+    options: AuthOptions,
+    backend: Backend,
+) -> std::result::Result<AuthConfig, AuthConfigError> {
+    let mode = match options.mode {
         // Rex has no login of its own; PTY and SSH do.
         None if backend == Backend::Rex => AuthMode::Proxy,
         None => AuthMode::default(),
         Some(value) => value
             .parse()
-            .map_err(|_| AuthConfigError::InvalidMode(value.to_owned()))?,
+            .map_err(|_| AuthConfigError::InvalidMode(value))?,
     };
-    let timeout = auth_options.session_timeout.unwrap_or(3600.0);
+    let timeout = options.session_timeout.unwrap_or(3600.0);
     if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
-        return Err(AuthConfigError::InvalidSessionTimeout.into());
+        return Err(AuthConfigError::InvalidSessionTimeout);
     }
-    let trusted_proxies = auth_options
+    let trusted_proxies = options
         .trusted_proxies
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|peer| {
-            peer.parse::<IpAddr>().map_err(|_| {
-                ConfigError::Authentication(AuthConfigError::InvalidProxyAddress(peer.clone()))
-            })
+            peer.parse::<IpAddr>()
+                .map_err(|_| AuthConfigError::InvalidProxyAddress(peer))
         })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let auth = AuthConfig {
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(AuthConfig {
         mode,
         trusted_proxies,
         session_timeout: Duration::from_secs_f64(timeout),
-        allow_shared_command: auth_options.allow_shared_command.unwrap_or(false),
+        allow_shared_command: options.allow_shared_command.unwrap_or(false),
         proxy_peers: ProxyPeers::Addresses,
-    };
-    Ok((backend, rex, auth))
+    })
 }
 
 /// A heartbeat in milliseconds. A non-positive or fractional value would
@@ -364,4 +380,77 @@ fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Dur
 /// The error and its causes, as one message for JavaScript.
 fn napi_error(error: &(dyn std::error::Error + 'static)) -> Error {
     Error::from_reason(describe(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ssh() -> SshOptions {
+        SshOptions {
+            user: String::new(),
+            host: "localhost".into(),
+            auth: None,
+            port: None,
+            known_hosts: None,
+            allow_remote_hosts: false,
+            allow_remote_command: false,
+            pass: Some(String::new()),
+            key: Some(String::new()),
+            config: Some(String::new()),
+        }
+    }
+
+    #[test]
+    fn empty_ssh_options_count_as_unset() {
+        let config = SshConfig::try_from(ssh()).expect("valid options");
+        assert_eq!((config.port, config.auth.as_str()), (22, "password"));
+        assert!(config.user.is_none() && config.pass.is_none());
+        assert!(config.key.is_none() && config.config.is_none());
+    }
+
+    #[test]
+    fn an_ssh_port_that_does_not_fit_is_refused() {
+        let options = SshOptions {
+            port: Some(65536),
+            ..ssh()
+        };
+        assert!(matches!(
+            SshConfig::try_from(options),
+            Err(ConfigError::InvalidPort(_))
+        ));
+    }
+
+    #[test]
+    fn a_rex_account_has_one_socket() {
+        let options = |names: [&str; 2]| RexOptions {
+            ownership_file: Some("/srv/owners.json".into()),
+            user_sockets: Some(
+                names
+                    .map(|name| RexUserSocket {
+                        username: name.into(),
+                        socket: format!("/run/{name}.sock"),
+                    })
+                    .into(),
+            ),
+        };
+        let config = RexConfig::try_from(options(["alice", "bob"])).expect("valid options");
+        assert_eq!(config.ownership_file, PathBuf::from("/srv/owners.json"));
+        assert_eq!(config.user_sockets["bob"], PathBuf::from("/run/bob.sock"));
+        assert!(matches!(
+            RexConfig::try_from(options(["alice", "alice"])),
+            Err(ConfigError::DuplicateRexUser(name)) if name == "alice"
+        ));
+    }
+
+    #[test]
+    fn only_rex_signs_in_through_a_proxy_by_default() {
+        for (backend, mode) in [
+            (Backend::Rex, AuthMode::Proxy),
+            (Backend::Ssh, AuthMode::Disabled),
+        ] {
+            let config = auth_config(AuthOptions::default(), backend).expect("valid options");
+            assert_eq!(config.mode, mode);
+        }
+    }
 }
