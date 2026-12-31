@@ -190,7 +190,7 @@ jobs:
   docker-node:
     name: Node.js Docker Publish
     needs: release-ref
-    # Older tags have no Dockerfile for it: theirs was the Node.js image.
+    # Older tags' Dockerfiles have no stage for it: theirs was the Node.js image.
     if: >-
       ${{ !cancelled() && needs.release-ref.result == 'success' &&
           (github.event_name != 'workflow_dispatch' || inputs.publish_binaries) }}

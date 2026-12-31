@@ -120,9 +120,9 @@ release workflow can publish it.
 Each release also builds the standalone program for the same platforms (`.github/workflows/binary.workflow.yml`; a test
 checks that the two lists agree) and attaches the archives and their `SHA256SUMS` to the GitHub release.
 
-The container images don't use these packages either; their Dockerfiles cross-compile for each image platform with
-`cargo zigbuild`. `containers/wetty/` holds only the standalone program, and `containers/wetty-node/` is the npm package
-on Node.js, which the same workflow publishes under tags that end in `-node`.
+The container images don't use these packages either: `containers/wetty/Dockerfile` cross-compiles for each image
+platform with `cargo zigbuild`. It builds the standalone program's image or, with `--target wetty-node`, the npm package
+on Node.js, which is published under tags that end in `-node`.
 
 Define project-owned Rust errors with `thiserror::Error`, concrete variants, and typed sources. Preserve structured
 errors until the HTTP or NAPI boundary; do not erase causes into arbitrary strings or `Box<dyn Error>`. Value and

@@ -1,6 +1,6 @@
 import 'mocha';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect } from 'chai';
@@ -202,9 +202,12 @@ describe('release source selection', () => {
       expect(workflow.match(/uses: \.\/\.github\/workflows\/docker\.workflow\.yml/g), name).to.have.length(2);
       expect(workflow.match(/suffix: -node$/gm), name).to.have.length(1);
     }
-    for (const suffix of ['', '-node']) expect(existsSync(`containers/wetty${suffix}/Dockerfile`)).to.equal(true);
+    const stages = readFileSync('containers/wetty/Dockerfile', 'utf8').match(/(?<=^FROM .* AS )\S+$/gm);
+    expect(stages).to.include('wetty-node');
+    expect(stages?.at(-1)).to.equal('wetty');
     const docker = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
     expect(docker.match(/suffix=\$\{\{ inputs\.suffix \}\},onlatest=true/g)).to.have.length(2);
+    expect(docker.match(/target: \$\{\{ inputs\.suffix && format\('wetty\{0\}', inputs\.suffix\)/g)).to.have.length(2);
   });
 
   it('builds the standalone program for every platform the addon is built for', () => {
