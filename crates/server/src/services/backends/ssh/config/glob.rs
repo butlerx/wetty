@@ -1,15 +1,16 @@
 //! The wildcards in an `Include`, expanded within limits.
 
-use std::collections::HashMap;
 use std::fs::DirEntry;
 use std::path::{Component, Path, PathBuf};
+
+use glob::Pattern;
 
 use super::include::MAX_INCLUDE_DEPTH;
 use super::{BackendError, SshBackendError};
 
 const MAX_GLOB_ENTRIES: usize = 4096;
 
-// Mirror glob's component matching for a bounded preflight. The parser still
+// Walks the pattern as the parser's glob does, for a bounded preflight. The parser still
 // owns Include ordering/scoping. The trusted operator must not change the
 // include tree between preflight and the parser's reads.
 pub(super) fn expand_glob(pattern: &Path) -> Result<Vec<PathBuf>, BackendError> {
@@ -30,11 +31,15 @@ pub(super) fn expand_glob(pattern: &Path) -> Result<Vec<PathBuf>, BackendError> 
             }
             next.sort();
         } else if name.contains(['*', '?', '[']) {
+            let matcher = Pattern::new(&name).map_err(|error| SshBackendError::ConfigParse {
+                path: pattern.to_owned(),
+                source: Box::new(error.into()),
+            })?;
             for directory in candidates.iter().filter(|path| path.is_dir()) {
                 next.extend(
                     directory_entries(directory, pattern, &mut entries)?
                         .iter()
-                        .filter(|entry| glob_matches(&name, &entry.file_name().to_string_lossy()))
+                        .filter(|entry| matcher.matches(&entry.file_name().to_string_lossy()))
                         .map(DirEntry::path),
                 );
             }
@@ -115,59 +120,4 @@ fn recursive_directories(
         recursive_directories(&path, result, entries, depth + 1)?;
     }
     Ok(())
-}
-
-/// Whether the inside of a glob's `[abc]` or `[a-z]` names `character`.
-fn in_class(class: &[char], character: char) -> bool {
-    match class {
-        [low, '-', high, rest @ ..] => {
-            (*low..=*high).contains(&character) || in_class(rest, character)
-        }
-        [one, rest @ ..] => *one == character || in_class(rest, character),
-        [] => false,
-    }
-}
-
-fn glob_matches(pattern: &str, value: &str) -> bool {
-    fn matches(pattern: &[char], value: &[char], memo: &mut HashMap<(usize, usize), bool>) -> bool {
-        let key = (pattern.len(), value.len());
-        if let Some(result) = memo.get(&key) {
-            return *result;
-        }
-        let result = match pattern.first() {
-            None => value.is_empty(),
-            Some('*') => {
-                matches(&pattern[1..], value, memo)
-                    || (!value.is_empty() && matches(pattern, &value[1..], memo))
-            }
-            Some('?') => !value.is_empty() && matches(&pattern[1..], &value[1..], memo),
-            Some('[') => {
-                // A leading ']' is literal inside a class. Glob supports both
-                // [abc]/[a-z] and negated [!abc] classes.
-                let start = if pattern.get(1) == Some(&'!') { 2 } else { 1 };
-                let end = pattern
-                    .iter()
-                    .enumerate()
-                    .skip(start + usize::from(pattern.get(start) == Some(&']')))
-                    .find(|(_, c)| **c == ']')
-                    .map(|(index, _)| index);
-                if let (Some(end), Some(character)) = (end, value.first()) {
-                    let member = in_class(&pattern[start..end], *character);
-                    (member != (start == 2)) && matches(&pattern[end + 1..], &value[1..], memo)
-                } else {
-                    false
-                }
-            }
-            Some(character) => {
-                value.first() == Some(character) && matches(&pattern[1..], &value[1..], memo)
-            }
-        };
-        memo.insert(key, result);
-        result
-    }
-    matches(
-        &pattern.chars().collect::<Vec<_>>(),
-        &value.chars().collect::<Vec<_>>(),
-        &mut HashMap::new(),
-    )
 }

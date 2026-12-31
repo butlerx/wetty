@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::RexError;
 use crate::error::describe;
+use crate::random::random_hex;
 
 const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -205,11 +206,11 @@ impl Ownership {
         if assignments
             .server_id
             .as_ref()
-            .is_some_and(|id| !valid_text(id, 256))
+            .is_some_and(|id| !valid_id(id))
             || assignments
                 .sessions
                 .iter()
-                .any(|(id, owner)| !valid_text(id, 256) || !valid_text(owner, 256))
+                .any(|(id, owner)| !valid_id(id) || !valid_id(owner))
             || assignments
                 .active
                 .iter()
@@ -276,7 +277,7 @@ impl Ownership {
 
     pub fn bind(&mut self, server_id: Option<String>) -> Result<(), StorageError> {
         self.healthy()?;
-        if !server_id.as_deref().is_some_and(|id| valid_text(id, 256)) {
+        if !server_id.as_deref().is_some_and(valid_id) {
             // Without a stable server identity, old ownership must not authorize
             // an unrelated server that later appears at the same socket path.
             return Err(StorageError::MissingHost);
@@ -296,10 +297,7 @@ impl Ownership {
 
     pub fn assign(&mut self, owner: &str, id: &str) -> Result<(), StorageError> {
         self.healthy()?;
-        if !valid_text(owner, 256)
-            || !valid_text(id, 256)
-            || self.assignments.sessions.contains_key(id)
-        {
+        if !valid_id(owner) || !valid_id(id) || self.assignments.sessions.contains_key(id) {
             return Err(StorageError::InvalidAssignment);
         }
         let mut next = self.assignments.clone();
@@ -345,8 +343,9 @@ impl Ownership {
     }
 }
 
-fn valid_text(text: &str, limit: usize) -> bool {
-    !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
+/// Whether `text` can be a session, block, host or account ID.
+pub(super) fn valid_id(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
 }
 
 #[cfg(unix)]
@@ -455,12 +454,8 @@ fn atomic_save(path: &Path, next: &Assignments) -> Result<(), StorageError> {
             path: path.to_owned(),
         });
     }
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(StorageError::Random)?;
-    let temp = parent.join(format!(
-        ".rex-owners-{:032x}.tmp",
-        u128::from_le_bytes(random)
-    ));
+    let random = random_hex::<16>().map_err(StorageError::Random)?;
+    let temp = parent.join(format!(".rex-owners-{random}.tmp"));
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)

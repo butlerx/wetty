@@ -9,18 +9,18 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::FromRequestParts;
 use axum::response::{IntoResponse, Response};
 use http::header::{AUTHORIZATION, CACHE_CONTROL, SEC_WEBSOCKET_PROTOCOL, WWW_AUTHENTICATE};
 use http::request::Parts;
-use http::{HeaderMap, HeaderValue, StatusCode};
+use http::{Extensions, HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
+use crate::random::random_hex;
 use crate::routes::problem::problem;
-use crate::state::AppState;
 
 const MAX_SESSIONS: usize = 4096;
 /// One user can't fill the registry: past this, their oldest visit ends.
@@ -246,11 +246,7 @@ impl AuthService {
     ///
     /// # Errors
     /// Missing, malformed, revoked, unknown or expired credentials.
-    pub fn authorize(
-        &self,
-        headers: &HeaderMap,
-        _peer: Option<SocketAddr>,
-    ) -> Result<Authorized, AuthError> {
+    pub fn authorize(&self, headers: &HeaderMap) -> Result<Authorized, AuthError> {
         self.check_running()?;
         if self.config().mode == AuthMode::Disabled {
             return Ok(Authorized {
@@ -396,13 +392,10 @@ impl AuthService {
 
 /// 256 random bits, in hex: too many for two visits to ever share a token.
 fn new_token() -> Result<String, AuthError> {
-    let mut random = [[0_u8; 16]; 2];
-    getrandom::fill(random.as_flattened_mut()).map_err(|error| {
+    random_hex::<32>().map_err(|error| {
         tracing::error!(%error, "couldn't get random bytes for a visit token");
         AuthError::Internal
-    })?;
-    let [high, low] = random.map(u128::from_be_bytes);
-    Ok(format!("{high:032x}{low:032x}"))
+    })
 }
 
 fn cleanup(sessions: &mut HashMap<String, Session>, now: Instant) {
@@ -495,18 +488,24 @@ fn protocol_tokens(headers: &HeaderMap) -> Result<Vec<&str>, AuthError> {
         .collect())
 }
 
-impl FromRequestParts<Arc<AppState>> for Authorized {
+impl Authorized {
+    /// What the auth guard found for this request. Refuses a route outside it.
+    pub(crate) fn from_guard(extensions: &Extensions) -> Result<Self, AuthError> {
+        extensions.get::<Self>().cloned().ok_or_else(|| {
+            tracing::error!("a route that needs a signed-in visitor is outside the auth guard");
+            AuthError::Internal
+        })
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for Authorized {
     type Rejection = AuthError;
 
     fn from_request_parts(
         parts: &mut Parts,
-        state: &Arc<AppState>,
+        _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|info| info.0);
-        std::future::ready(state.auth().authorize(&parts.headers, peer))
+        std::future::ready(Self::from_guard(&parts.extensions))
     }
 }
 
@@ -532,7 +531,7 @@ pub(crate) mod testing {
             .parse()
             .expect("header value");
         service
-            .authorize(&HeaderMap::from_iter([(AUTHORIZATION, bearer)]), None)
+            .authorize(&HeaderMap::from_iter([(AUTHORIZATION, bearer)]))
             .expect("authorized")
     }
 }
@@ -595,10 +594,7 @@ mod tests {
         assert_eq!(first.expires_in, 3600);
         let headers = bearer(&first.token);
         for _ in 0..4 {
-            let authorized = service
-                .clone()
-                .authorize(&headers, None)
-                .expect("issued token");
+            let authorized = service.clone().authorize(&headers).expect("issued token");
             assert_eq!(authorized.identity().username, "alice");
         }
         let mut websocket = HeaderMap::new();
@@ -610,7 +606,7 @@ mod tests {
         );
         assert_eq!(
             service
-                .authorize(&websocket, None)
+                .authorize(&websocket)
                 .expect("WebSocket token")
                 .identity()
                 .username,
@@ -623,7 +619,7 @@ mod tests {
         let service = service();
         let result = login(&service);
         let authorized = service
-            .authorize(&bearer(&result.token), None)
+            .authorize(&bearer(&result.token))
             .expect("authorized");
         for debug in [
             format!("{result:?}"),
@@ -646,7 +642,7 @@ mod tests {
         let first = login(&service);
         let second = login(&service);
         let headers = bearer(&first.token);
-        let a = service.authorize(&headers, None).expect("authorized");
+        let a = service.authorize(&headers).expect("authorized");
         let b = a.clone();
         let waiting = tokio::spawn(async move {
             tokio::join!(a.expired(), b.expired());
@@ -658,11 +654,11 @@ mod tests {
             .expect("revocation wakes transports")
             .expect("wait task");
         assert_eq!(
-            service.authorize(&headers, None).expect_err("revoked"),
+            service.authorize(&headers).expect_err("revoked"),
             AuthError::Unauthorized
         );
         assert_eq!(service.revoke(&headers), Err(AuthError::Unauthorized));
-        assert!(service.authorize(&bearer(&second.token), None).is_ok());
+        assert!(service.authorize(&bearer(&second.token)).is_ok());
     }
 
     #[tokio::test]
@@ -673,10 +669,8 @@ mod tests {
         });
         let result = login(&service);
         let headers = bearer(&result.token);
-        let a = service.authorize(&headers, None).expect("authorized");
-        let b = service
-            .authorize(&headers, None)
-            .expect("still within lease");
+        let a = service.authorize(&headers).expect("authorized");
+        let b = service.authorize(&headers).expect("still within lease");
         assert_eq!(a.lease.expires_at, b.lease.expires_at);
         tokio::time::timeout(Duration::from_secs(2), a.expired())
             .await
@@ -685,7 +679,7 @@ mod tests {
             .await
             .expect("reconnected lease expires");
         assert_eq!(
-            service.authorize(&headers, None).expect_err("expired"),
+            service.authorize(&headers).expect_err("expired"),
             AuthError::Unauthorized
         );
         assert!(service.inner.sessions.lock().expect("sessions").is_empty());
@@ -696,7 +690,7 @@ mod tests {
         let service = service();
         let result = login(&service);
         let authorized = service
-            .authorize(&bearer(&result.token), None)
+            .authorize(&bearer(&result.token))
             .expect("authorized");
         drop(service);
         tokio::time::timeout(Duration::from_secs(1), authorized.expired())
@@ -727,7 +721,7 @@ mod tests {
         }
         assert_eq!(
             service
-                .authorize(&headers, Some(peer(trusted, 42)))
+                .authorize(&headers)
                 .expect_err("identity headers cannot authorize"),
             AuthError::Unauthorized
         );
@@ -737,7 +731,7 @@ mod tests {
         assert_eq!(result.username, "proxy-alice");
         assert_eq!(
             service
-                .authorize(&bearer(&result.token), None)
+                .authorize(&bearer(&result.token))
                 .expect("own issued token")
                 .identity()
                 .username,
@@ -861,13 +855,13 @@ mod tests {
         let service = service();
         assert_eq!(
             service
-                .authorize(&HeaderMap::new(), None)
+                .authorize(&HeaderMap::new())
                 .expect_err("missing token"),
             AuthError::Unauthorized
         );
         assert_eq!(
             service
-                .authorize(&bearer(&"a".repeat(64)), None)
+                .authorize(&bearer(&"a".repeat(64)))
                 .expect_err("unknown token"),
             AuthError::Unauthorized
         );
@@ -931,9 +925,7 @@ mod tests {
             service.login(&named("root"), None).expect_err("no sign-in"),
             AuthError::Unauthorized
         );
-        let authorized = service
-            .authorize(&named("root"), None)
-            .expect("no token needed");
+        let authorized = service.authorize(&named("root")).expect("no token needed");
         assert_eq!(authorized.verified_username(), None);
         assert!(authorized.lease.expires_at.is_none());
     }
@@ -941,12 +933,12 @@ mod tests {
     #[tokio::test]
     async fn shutdown_ends_anonymous_visits_too() {
         let service = AuthService::new(AuthConfig::default());
-        let authorized = service.authorize(&HeaderMap::new(), None).expect("open");
+        let authorized = service.authorize(&HeaderMap::new()).expect("open");
         service.shutdown().expect("shutdown");
         tokio::time::timeout(Duration::from_secs(1), authorized.expired())
             .await
             .expect("shutdown expires");
-        assert!(service.authorize(&HeaderMap::new(), None).is_err());
+        assert!(service.authorize(&HeaderMap::new()).is_err());
     }
 
     #[test]
@@ -973,8 +965,8 @@ mod tests {
         for _ in 0..MAX_SESSIONS_PER_USER {
             login(&service);
         }
-        assert!(service.authorize(&bearer(&first.token), None).is_err());
-        assert!(service.authorize(&bearer(&bob.token), None).is_ok());
+        assert!(service.authorize(&bearer(&first.token)).is_err());
+        assert!(service.authorize(&bearer(&bob.token)).is_ok());
         assert_eq!(
             service.inner.sessions.lock().expect("sessions").len(),
             MAX_SESSIONS_PER_USER + 1

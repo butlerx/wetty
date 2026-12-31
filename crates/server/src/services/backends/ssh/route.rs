@@ -16,6 +16,7 @@ use tokio::time::timeout;
 
 use super::config::{self, CommandLine, Files, MatchExec, Proxy, Resolved};
 use super::error::closed;
+use super::exec::local_shell;
 use super::host_keys::{HostKeyCheck, ServerHandler};
 use super::notices::Notices;
 use super::{BackendError, SshBackendError, WINDOW_SIZE};
@@ -198,8 +199,7 @@ async fn dial(hop: &Resolved) -> Result<(TcpStream, Transport), BackendError> {
 /// visitor, as `ssh` does by sharing its terminal.
 fn run_proxy(command: &str, notices: &Notices) -> Result<(Box<dyn Stream>, Child), BackendError> {
     let failed = |source| SshBackendError::ProxyCommand { source };
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    let mut child = Command::new(shell)
+    let mut child = Command::new(local_shell())
         .arg("-c")
         .arg(format!("exec {command}"))
         .stdin(Stdio::piped())

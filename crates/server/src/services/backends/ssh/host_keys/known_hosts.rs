@@ -191,15 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_known_hosts_is_not_trusted() {
-        let file = TestFile::new("");
-        let check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 22,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![file.0.clone()],
-        };
+        let (check, file) = check("", 22);
         drop(file);
         assert!(matches!(
             check
@@ -211,15 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_and_unparseable_revocations_have_concrete_categories() {
-        let malformed = TestFile::new("@revoked target.example.com\n");
-        let mut check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 22,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![malformed.0.clone()],
-        };
+        let (mut check, _malformed) = check("@revoked web1.example.com\n", 22);
         let key = PublicKeyOrCertificate::from(public_key(8));
         assert!(matches!(
             check.check(&key).await,
@@ -228,7 +212,7 @@ mod tests {
                 ..
             }))
         ));
-        let invalid = TestFile::new("@revoked target.example.com ssh-ed25519 not-a-key\n");
+        let invalid = TestFile::new("@revoked web1.example.com ssh-ed25519 not-a-key\n");
         check.known_hosts = vec![invalid.0.clone()];
         let error = check.check(&key).await.expect_err("invalid revoked key");
         assert!(matches!(
@@ -249,23 +233,16 @@ mod tests {
     async fn any_known_hosts_file_can_vouch_for_a_key_but_none_can_unrevoke_it() {
         let key = public_key(11);
         let encoded = key.to_openssh().expect("public key");
-        let good = TestFile::new(&format!("target.example.com {encoded}\n"));
-        let revoked = TestFile::new(&format!("@revoked target.example.com {encoded}\n"));
-        let mut check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 22,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![good.0.clone(), revoked.0.clone()],
-        };
+        let revoked = TestFile::new(&format!("@revoked web1.example.com {encoded}\n"));
+        let (mut check, good) = check(&format!("web1.example.com {encoded}\n"), 22);
+        check.known_hosts.push(revoked.0.clone());
         let presented = PublicKeyOrCertificate::from(key);
         assert!(matches!(
             check.check(&presented).await,
             Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
         ));
         let changed = TestFile::new(&format!(
-            "target.example.com {}\n",
+            "web1.example.com {}\n",
             public_key(12).to_openssh().expect("other public key")
         ));
         // As with OpenSSH, one matching record is enough: a host may have
@@ -295,15 +272,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_remembered_key_starts_on_its_own_line_and_never_overfills_the_file() {
-        let file = TestFile::new("# no newline at the end");
-        let check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 2022,
-            known_hosts: vec![file.0.clone()],
-            policy: HostKeyPolicy::AcceptNew,
-        };
+        let (mut check, file) = check("# no newline at the end", 2022);
+        check.policy = HostKeyPolicy::AcceptNew;
         let key = PublicKeyOrCertificate::from(public_key(21));
         assert_eq!(
             check.check(&key).await.expect("new host"),
@@ -311,7 +281,7 @@ mod tests {
         );
         let contents = std::fs::read_to_string(&file.0).expect("known hosts");
         assert!(
-            contents.starts_with("# no newline at the end\n[target.example.com]:2022 ssh-ed25519 "),
+            contents.starts_with("# no newline at the end\n[web1.example.com]:2022 ssh-ed25519 "),
             "{contents}"
         );
         let full = usize::try_from(paths::MAX_FILE_BYTES).expect("fits") - 10;

@@ -49,72 +49,53 @@ async fn backend(State(state): State<Arc<AppState>>, authorized: Authorized) -> 
 enum Error {
     #[error(transparent)]
     Rex(#[from] RexError),
-    #[error("Session, tab, and pane management requires the Rex backend")]
+    #[error(
+        "Session, tab, and pane management requires the Rex backend; this deployment uses PTY or SSH."
+    )]
     Unavailable,
-    #[error("Invalid workspace request body (HTTP {0})")]
-    Body(StatusCode),
+    #[error("Workspace request exceeds 8 KiB")]
+    BodyTooLarge,
+    #[error("Workspace requests require JSON")]
+    NotJson,
 }
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let (status, code, detail) = match self {
-            Self::Rex(RexError::NotFound) => (
-                StatusCode::NOT_FOUND,
-                "workspace-not-found",
-                "This workspace is unavailable. Refresh the session list or select another session.",
-            ),
-            Self::Rex(RexError::Conflict) => (
-                StatusCode::CONFLICT,
-                "workspace-conflict",
-                "The workspace action could not complete. A native client may control the pane; release it and refresh before retrying.",
-            ),
-            Self::Rex(RexError::PaneOpen) => (
-                StatusCode::CONFLICT,
-                "workspace-pane-open",
-                "This pane is already open in another browser tab or window. Close it there, then reconnect.",
-            ),
+        let (status, code) = match self {
+            Self::Rex(RexError::NotFound) => (StatusCode::NOT_FOUND, "workspace-not-found"),
+            Self::Rex(RexError::Invalid) => (StatusCode::BAD_REQUEST, "invalid-workspace-request"),
+            Self::Rex(RexError::Conflict) => (StatusCode::CONFLICT, "workspace-conflict"),
+            Self::Rex(RexError::PaneOpen) => (StatusCode::CONFLICT, "workspace-pane-open"),
             Self::Rex(RexError::Storage) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "workspace-storage-unavailable",
-                "Workspace ownership storage is unavailable. Ask the administrator to check its permissions and the server logs.",
             ),
             Self::Rex(RexError::Connection) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "workspace-connection-unavailable",
-                "Cannot connect to or verify Rex. Ask the administrator to check the per-user socket mapping, Rex server, and server logs.",
             ),
-            Self::Unavailable => (
-                StatusCode::NOT_IMPLEMENTED,
-                "workspace-not-supported",
-                "Session, tab, and pane management requires the Rex backend; this deployment uses PTY or SSH.",
-            ),
-            Self::Body(StatusCode::PAYLOAD_TOO_LARGE) => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "workspace-body-too-large",
-                "Workspace request exceeds 8 KiB",
-            ),
-            Self::Body(StatusCode::UNSUPPORTED_MEDIA_TYPE) => (
+            Self::Unavailable => (StatusCode::NOT_IMPLEMENTED, "workspace-not-supported"),
+            Self::BodyTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "workspace-body-too-large"),
+            Self::NotJson => (
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "workspace-json-required",
-                "Workspace requests require JSON",
-            ),
-            Self::Rex(RexError::Invalid) | Self::Body(_) => (
-                StatusCode::BAD_REQUEST,
-                "invalid-workspace-request",
-                "The workspace request is invalid. Refresh your session selection, use labels of at most 128 characters, and choose a split ratio between 0 and 1.",
             ),
         };
-        problem(status, code, detail)
+        problem(status, code, self.to_string())
     }
 }
 
 fn service(state: &AppState) -> Result<&RexService, Error> {
-    state.rex().ok_or(Error::Unavailable)
+    state.sessions().rex().ok_or(Error::Unavailable)
 }
 
 fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Error> {
     body.map(|Json(body)| body)
-        .map_err(|rejection| Error::Body(rejection.status()))
+        .map_err(|rejection| match rejection.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => Error::BodyTooLarge,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => Error::NotJson,
+            _ => Error::Rex(RexError::Invalid),
+        })
 }
 
 #[derive(Deserialize)]
@@ -203,7 +184,7 @@ mod tests {
         let error: Error = RexError::NotFound.into();
         assert_eq!(message(&error), RexError::NotFound.to_string());
         assert!(message(&Error::Unavailable).contains("Rex backend"));
-        assert!(message(&Error::Body(StatusCode::BAD_REQUEST)).contains("400"));
+        assert!(message(&Error::BodyTooLarge).contains("8 KiB"));
         assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     }
 
@@ -299,9 +280,7 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
-            Error::Body(StatusCode::PAYLOAD_TOO_LARGE)
-                .into_response()
-                .status(),
+            Error::BodyTooLarge.into_response().status(),
             StatusCode::PAYLOAD_TOO_LARGE
         );
     }

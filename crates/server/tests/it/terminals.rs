@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use wetty_server::config::server::MissingOrigin;
-use wetty_server::config::{AuthConfig, AuthMode, Backend, Listen, OriginPolicy, RexConfig};
+use wetty_server::config::{Listen, OriginPolicy};
 use wetty_server::error::Error;
 use wetty_server::{Running, StartConfig};
 
@@ -23,18 +23,9 @@ async fn server(user: Option<&str>) -> Running {
 }
 
 async fn server_under(base: &str, user: Option<&str>) -> Running {
-    wetty_server::start(StartConfig {
-        server: server_config(base),
-        commands: command_config(user),
-        backend: Backend::Auto,
-        rex: RexConfig::default(),
-        auth: AuthConfig {
-            mode: AuthMode::Disabled,
-            ..Default::default()
-        },
-    })
-    .await
-    .expect("server starts")
+    wetty_server::start(StartConfig::new(server_config(base), command_config(user)))
+        .await
+        .expect("server starts")
 }
 
 fn address(running: &Running) -> SocketAddr {
@@ -364,18 +355,9 @@ mod events {
         config.origins =
             OriginPolicy::new(["https://wetty.example.com"], MissingOrigin::SameOriginOnly)
                 .expect("valid origins");
-        let running = wetty_server::start(StartConfig {
-            server: config,
-            commands: command_config(None),
-            backend: Backend::Auto,
-            rex: RexConfig::default(),
-            auth: AuthConfig {
-                mode: AuthMode::Disabled,
-                ..Default::default()
-            },
-        })
-        .await
-        .expect("server starts");
+        let running = wetty_server::start(StartConfig::new(config, command_config(None)))
+            .await
+            .expect("server starts");
         let address = address(&running);
         for host in ["wetty.example.com", "wetty.example.com:443"] {
             let response = client()
@@ -480,17 +462,7 @@ async fn a_port_another_process_holds_on_loopback_is_refused() {
         host: "0.0.0.0".into(),
         port,
     };
-    let started = wetty_server::start(StartConfig {
-        server,
-        commands: command_config(None),
-        backend: Backend::Auto,
-        rex: RexConfig::default(),
-        auth: AuthConfig {
-            mode: AuthMode::Disabled,
-            ..Default::default()
-        },
-    })
-    .await;
+    let started = wetty_server::start(StartConfig::new(server, command_config(None))).await;
     assert!(matches!(started, Err(Error::Bind { .. })), "{started:?}");
 }
 
@@ -501,17 +473,8 @@ async fn the_wildcard_address_still_binds_a_free_port() {
         host: "0.0.0.0".into(),
         port: 0,
     };
-    let running = wetty_server::start(StartConfig {
-        server,
-        commands: command_config(None),
-        backend: Backend::Auto,
-        rex: RexConfig::default(),
-        auth: AuthConfig {
-            mode: AuthMode::Disabled,
-            ..Default::default()
-        },
-    })
-    .await
-    .expect("a free port binds");
+    let running = wetty_server::start(StartConfig::new(server, command_config(None)))
+        .await
+        .expect("a free port binds");
     running.trigger.fire();
 }

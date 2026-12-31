@@ -1,4 +1,5 @@
-//! What to run on the SSH server: a command, or the account's own shell.
+//! What to run: on the SSH server, a command or the account's own shell; here,
+//! the shell for the commands the configuration files name.
 
 use crate::config::CommandConfig;
 use crate::services::commands::{self, quote};
@@ -15,6 +16,11 @@ pub(super) fn requested(
     );
     let command = overrides.get("command").unwrap_or(&config.command);
     exec_command(command, overrides.get("path").map(String::as_str))
+}
+
+/// The shell that runs `ProxyCommand` and `Match exec`, as OpenSSH picks it.
+pub(super) fn local_shell() -> String {
+    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned())
 }
 
 /// The command line for an SSH `exec` request, or `None` to ask for a shell. A

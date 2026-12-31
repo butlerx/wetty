@@ -71,12 +71,26 @@ pub struct AuthConfig {
     pub proxy_peers: ProxyPeers,
 }
 
+impl AuthConfig {
+    pub const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(3600);
+    const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(86400);
+
+    /// # Errors
+    /// [`AuthConfigError::InvalidSessionTimeout`] outside one second to one day.
+    pub fn check_session_timeout(timeout: Duration) -> Result<Duration, AuthConfigError> {
+        (Duration::from_secs(1)..=Self::MAX_SESSION_TIMEOUT)
+            .contains(&timeout)
+            .then_some(timeout)
+            .ok_or(AuthConfigError::InvalidSessionTimeout)
+    }
+}
+
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             mode: AuthMode::default(),
             trusted_proxies: Vec::new(),
-            session_timeout: Duration::from_secs(3600),
+            session_timeout: Self::DEFAULT_SESSION_TIMEOUT,
             allow_shared_command: false,
             proxy_peers: ProxyPeers::Addresses,
         }

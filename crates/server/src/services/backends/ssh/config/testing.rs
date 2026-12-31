@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{CommandLine, Files, MatchExec, Resolved, resolve};
-use crate::config::{CommandConfig, SshConfig};
+use crate::config::CommandConfig;
+use crate::config::testing::commands;
 use crate::services::backends::BackendError;
 use crate::services::commands::Connection;
 
@@ -41,22 +42,9 @@ impl Drop for Fixture {
 }
 
 pub(super) fn base() -> CommandConfig {
-    CommandConfig {
-        ssh: SshConfig {
-            user: None,
-            host: "alias".into(),
-            auth: "password".into(),
-            port: 22,
-            known_hosts: None,
-            allow_remote_hosts: false,
-            allow_remote_command: false,
-            pass: None,
-            key: None,
-            config: None,
-        },
-        command: "login".into(),
-        force_ssh: true,
-    }
+    let mut config = commands();
+    config.ssh.host = "alias".into();
+    config
 }
 
 pub(super) fn attempt(config: &CommandConfig, user: &str) -> Result<Resolved, BackendError> {

@@ -37,6 +37,14 @@ impl Connection {
             .as_ref()
             .and_then(Authorized::verified_username)
     }
+
+    /// Resolves when the visitor's sign-in ends; never, without one.
+    pub(crate) async fn expired(&self) {
+        match &self.authorization {
+            Some(authorization) => authorization.expired().await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 impl CommandConfig {

@@ -335,10 +335,16 @@ fn auth_config(
             .parse()
             .map_err(|_| AuthConfigError::InvalidMode(value))?,
     };
-    let timeout = options.session_timeout.unwrap_or(3600.0);
-    if !timeout.is_finite() || !(1.0..=86400.0).contains(&timeout) || timeout.fract() != 0.0 {
-        return Err(AuthConfigError::InvalidSessionTimeout);
-    }
+    let session_timeout = options
+        .session_timeout
+        .map_or(Ok(AuthConfig::DEFAULT_SESSION_TIMEOUT), |seconds| {
+            // NaN and infinity have no whole part either.
+            Some(seconds)
+                .filter(|seconds| seconds.fract() == 0.0)
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                .ok_or(AuthConfigError::InvalidSessionTimeout)
+        })
+        .and_then(AuthConfig::check_session_timeout)?;
     let trusted_proxies = options
         .trusted_proxies
         .into_iter()
@@ -351,7 +357,7 @@ fn auth_config(
     Ok(AuthConfig {
         mode,
         trusted_proxies,
-        session_timeout: Duration::from_secs_f64(timeout),
+        session_timeout,
         allow_shared_command: options.allow_shared_command.unwrap_or(false),
         proxy_peers: ProxyPeers::Addresses,
     })
@@ -398,6 +404,29 @@ mod tests {
             pass: Some(String::new()),
             key: Some(String::new()),
             config: Some(String::new()),
+        }
+    }
+
+    #[test]
+    fn a_session_timeout_is_whole_seconds_up_to_a_day() {
+        let timeout = |session_timeout| {
+            let options = AuthOptions {
+                session_timeout,
+                ..AuthOptions::default()
+            };
+            auth_config(options, Backend::Pty).map(|auth| auth.session_timeout.as_secs())
+        };
+        for (value, seconds) in [(None, 3600), (Some(1.0), 1), (Some(86400.0), 86400)] {
+            assert_eq!(timeout(value).expect("valid"), seconds);
+        }
+        for value in [0.0, -1.0, 1.5, 86401.0, 1e300, f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(
+                    timeout(Some(value)),
+                    Err(AuthConfigError::InvalidSessionTimeout)
+                ),
+                "{value}"
+            );
         }
     }
 

@@ -7,26 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use russh::keys;
 
-use crate::config::{CommandConfig, SshConfig};
+use crate::config::CommandConfig;
+use crate::config::testing::commands;
 use crate::services::commands::Connection;
 
 pub(super) fn config() -> CommandConfig {
-    CommandConfig {
-        ssh: SshConfig {
-            user: Some("alice".into()),
-            host: "ssh.example.com".into(),
-            auth: "password".into(),
-            port: 22,
-            known_hosts: None,
-            allow_remote_hosts: false,
-            allow_remote_command: false,
-            pass: None,
-            key: None,
-            config: None,
-        },
-        command: "login".into(),
-        force_ssh: true,
-    }
+    let mut config = commands();
+    config.ssh.user = Some("alice".into());
+    config
 }
 
 /// A visitor on a page with these query parameters.

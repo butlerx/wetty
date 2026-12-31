@@ -7,7 +7,7 @@ mod known_hosts;
 mod testing;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use russh::Preferred;
@@ -16,7 +16,7 @@ use russh::keys::{Algorithm, Certificate, HashAlg, PublicKey, PublicKeyOrCertifi
 use super::config::Resolved;
 use super::{BackendError, ChangedHostKey, SshBackendError};
 pub(super) use handler::ServerHandler;
-use known_hosts::Marker;
+use known_hosts::{Marker, Record};
 
 /// Held from reading `known_hosts` to adding a key, so two first connections
 /// to one host cannot each record a different key.
@@ -110,13 +110,7 @@ impl HostKeyCheck {
         }
         let name = self.recorded_name();
         let records = Self::records(&name, &present);
-        // An entry without the port also vouches for the host, as in OpenSSH.
-        // It can't show that a key changed: another server may be behind it.
-        let portless = if self.alias.is_none() && self.port != 22 {
-            Self::records(&self.host.to_lowercase(), &present)
-        } else {
-            Vec::new()
-        };
+        let portless = self.portless_records(&present);
         if let Some(certificate) = certificate
             && records.iter().chain(&portless).any(|record| {
                 record.marker == Marker::Authority
@@ -171,6 +165,18 @@ impl HostKeyCheck {
         }
     }
 
+    /// The records for this host without its port, when it isn't the usual one.
+    ///
+    /// Such an entry also vouches for the host, as in OpenSSH. It can't show
+    /// that a key changed: another server may be behind it.
+    fn portless_records(&self, present: &[(&Path, String)]) -> Vec<Record> {
+        if self.alias.is_none() && self.port != 22 {
+            Self::records(&self.host.to_lowercase(), present)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The name this host's key is recorded under, always in lowercase.
     fn recorded_name(&self) -> String {
         match (&self.alias, self.port) {
@@ -190,12 +196,8 @@ impl HostKeyCheck {
         let check = self.clone();
         let records = tokio::task::spawn_blocking(move || {
             let present = check.present_files()?;
-            let portless = (check.alias.is_none() && check.port != 22)
-                .then(|| Self::records(&check.host.to_lowercase(), &present));
-            let records: Vec<_> = Self::records(&check.recorded_name(), &present)
-                .into_iter()
-                .chain(portless.into_iter().flatten())
-                .collect();
+            let mut records = Self::records(&check.recorded_name(), &present);
+            records.extend(check.portless_records(&present));
             Ok::<_, SshBackendError>(records)
         })
         .await
@@ -246,18 +248,11 @@ mod tests {
     #[tokio::test]
     async fn host_key_check_accepts_only_the_actual_pinned_host_and_port() {
         let key = public_key(1);
-        let file = TestFile::new(&format!(
-            "[target.example.com]:2022 {}\n",
+        let line = format!(
+            "[web1.example.com]:2022 {}\n",
             key.to_openssh().expect("public key")
-        ));
-        let mut check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 2022,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![file.0.clone()],
-        };
+        );
+        let (mut check, _file) = check(&line, 2022);
         let presented = PublicKeyOrCertificate::from(key);
         assert_eq!(
             check.check(&presented).await.expect("pinned key"),
@@ -279,15 +274,7 @@ mod tests {
     #[tokio::test]
     async fn host_key_check_rejects_unknown_and_changed_keys() {
         let key = public_key(2);
-        let unknown = TestFile::new("");
-        let mut check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 22,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![unknown.0.clone()],
-        };
+        let (mut check, _unknown) = check("", 22);
         assert!(matches!(
             check
                 .check(&PublicKeyOrCertificate::from(key.clone()))
@@ -295,7 +282,7 @@ mod tests {
             Err(BackendError::Ssh(SshBackendError::HostKeyUnknown { .. }))
         ));
         let pinned = TestFile::new(&format!(
-            "target.example.com {}\n",
+            "web1.example.com {}\n",
             public_key(3).to_openssh().expect("public key")
         ));
         check.known_hosts = vec![pinned.0.clone()];
@@ -309,17 +296,8 @@ mod tests {
     async fn a_revoked_key_is_denied_even_when_an_ordinary_pin_matches() {
         let key = public_key(5);
         let encoded = key.to_openssh().expect("public key");
-        let file = TestFile::new(&format!(
-            "target.example.com {encoded}\n@revoked target.example.com {encoded}\n"
-        ));
-        let check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "target.example.com".into(),
-            port: 22,
-            policy: HostKeyPolicy::Strict,
-            known_hosts: vec![file.0.clone()],
-        };
+        let lines = format!("web1.example.com {encoded}\n@revoked web1.example.com {encoded}\n");
+        let (check, _file) = check(&lines, 22);
         assert!(matches!(
             check.check(&PublicKeyOrCertificate::from(key)).await,
             Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
@@ -351,12 +329,9 @@ mod tests {
         .expect("alias config")
         .1;
         let check = HostKeyCheck {
-            alias: None,
+            // Not the files of whoever runs the tests.
             system_known_hosts: Vec::new(),
-            host: resolved.host,
-            port: resolved.port,
-            known_hosts: resolved.known_hosts,
-            policy: resolved.policy,
+            ..HostKeyCheck::from(&resolved)
         };
         assert_eq!(
             check
@@ -370,15 +345,9 @@ mod tests {
     #[tokio::test]
     async fn accept_new_refuses_a_known_host_presenting_another_type_of_key() {
         let rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCh5fqFWt/Myk88r4CKeBc4yoXKLsyaPQdSTvH0TTpV6UgdGfn4Q9xeppPM3634m+g/aAZDobhPSUYsDEHfDOo0rfbBGuGtR+2gP5NprwqDoVwCuCQQTUlDkBWDTUJjR2vbp02nqas6JvN0ZOq94ewC+MfPkSrNhIUDD93iyVGgIGbxgcXSLBDWeD2uaxKk5shV6dlH6oBeY6CliYGnkieJsGdRwdTNA0pBC7b+CJX8i3uUk+2kVkbt9gA9ZFd9jNLpJlcR05DrrceHBKQcoQ4zXs0vM7kPauoTLvtAFPN83gTq1FJTeTCtLvoUdrXPfQbFX1KM/6faYC/fY3z7jMBz";
-        let file = TestFile::new(&format!("target.example.com {rsa}\n"));
-        let mut check = HostKeyCheck {
-            alias: None,
-            system_known_hosts: Vec::new(),
-            host: "Target.example.com".into(),
-            port: 22,
-            known_hosts: vec![file.0.clone()],
-            policy: HostKeyPolicy::AcceptNew,
-        };
+        let (mut check, _file) = check(&format!("web1.example.com {rsa}\n"), 22);
+        check.host = "Web1.example.com".into();
+        check.policy = HostKeyPolicy::AcceptNew;
         let key = PublicKeyOrCertificate::from(public_key(20));
         assert!(matches!(
             check.check(&key).await,

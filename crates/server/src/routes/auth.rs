@@ -12,7 +12,7 @@ use http::{HeaderMap, StatusCode};
 
 use crate::config::BasePath;
 use crate::middleware::no_store;
-use crate::services::auth::{AuthError, Authorized, LoginResult};
+use crate::services::auth::{AuthError, LoginResult};
 use crate::state::AppState;
 
 /// No cookies are set. Clients keep tokens only in visit-scoped memory and use
@@ -37,7 +37,6 @@ async fn login(
 
 async fn logout(
     State(state): State<Arc<AppState>>,
-    _authorized: Authorized,
     headers: HeaderMap,
 ) -> Result<StatusCode, AuthError> {
     state.auth().revoke(&headers)?;

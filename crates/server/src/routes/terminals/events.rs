@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -24,6 +23,7 @@ use tokio::sync::mpsc;
 
 use super::{Browser, Delivery, Outgoing, Session, deliver, start};
 use crate::models::{ClientEvent, ServerControl};
+use crate::random::random_hex;
 use crate::routes::problem::problem;
 use crate::services::auth::{AuthError, Authorized};
 use crate::services::sessions::Incoming;
@@ -48,7 +48,7 @@ struct StreamEntry {
 
 impl Streams {
     fn insert(&self, inbox: mpsc::Sender<Incoming>, owner: String) -> Option<Registration> {
-        let token = token()?;
+        let token = random_hex::<16>().ok()?;
         self.lock()
             .insert(token.clone(), StreamEntry { inbox, owner });
         Some(Registration {
@@ -92,20 +92,6 @@ impl Drop for Registration {
     fn drop(&mut self) {
         self.streams.lock().remove(&self.token);
     }
-}
-
-/// 128 random bits, in hex.
-fn token() -> Option<String> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(
-        bytes
-            .iter()
-            .fold(String::with_capacity(32), |mut hex, byte| {
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            }),
-    )
 }
 
 /// `GET {base}/events`: starts a session and streams it.
@@ -246,14 +232,6 @@ fn post(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tokens_are_128_bits_of_hex() {
-        let (a, b) = (token().unwrap(), token().unwrap());
-        assert_eq!(a.len(), 32);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
-    }
 
     #[test]
     fn a_registration_leaves_with_its_stream() {

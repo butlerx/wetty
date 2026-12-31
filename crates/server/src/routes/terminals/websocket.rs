@@ -50,13 +50,8 @@ enum End {
 async fn run(socket: WebSocket, state: Arc<AppState>, connection: Connection) {
     let terminals = state.terminals();
     let (interval, timeout) = (terminals.ping_interval(), terminals.ping_timeout());
-    let authorization = connection.authorization.clone();
-    let expired = async move {
-        match authorization {
-            Some(authorization) => authorization.expired().await,
-            None => std::future::pending().await,
-        }
-    };
+    let visit = connection.clone();
+    let expired = visit.expired();
     tokio::pin!(expired);
     let Session { inbox, mut outbox } = start(&state, connection);
     let (mut sink, mut stream) = socket.split();

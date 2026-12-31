@@ -7,6 +7,8 @@ pub mod auth;
 pub mod backend;
 pub mod server;
 pub mod ssh;
+#[cfg(test)]
+pub(crate) mod testing;
 
 pub use auth::{AuthConfig, AuthMode, ProxyPeers};
 pub use backend::{Backend, BackendKind, RexConfig};

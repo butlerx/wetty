@@ -11,6 +11,7 @@ pub mod middleware;
 pub mod models;
 #[cfg(feature = "node")]
 pub mod node;
+mod random;
 pub mod routes;
 pub mod services;
 pub mod shutdown;
@@ -25,7 +26,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 #[cfg(unix)]
 use std::path::Path;
-use std::time::Duration;
 
 use axum_server::tls_rustls::RustlsConfig;
 use config::auth::AuthConfigError;
@@ -130,20 +130,27 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let local_addr = listener.local_addr();
 
     let (trigger, shutdown) = Shutdown::new();
-    let state = state::AppState::new(
-        services::sessions::SessionService::with_backend(commands, backend, rex.clone()),
-        page,
-        middleware::OriginGuard::new(server.origins.clone(), &server.base),
-        middleware::SecurityHeaders::new(&server.framing, server.tls.is_some()),
-        metrics,
-        routes::terminals::Terminals::new(
+    let state = state::AppState::builder()
+        .sessions(services::sessions::SessionService::with_backend(
+            commands, backend, rex,
+        ))
+        .page(page)
+        .origin_guard(middleware::OriginGuard::new(
+            server.origins.clone(),
+            &server.base,
+        ))
+        .security_headers(middleware::SecurityHeaders::new(
+            &server.framing,
+            server.tls.is_some(),
+        ))
+        .metrics(metrics)
+        .terminals(routes::terminals::Terminals::new(
             server.ping_interval,
             server.ping_timeout,
             shutdown.clone(),
-        ),
-    )
-    .with_auth(authentication.clone())
-    .with_rex(rex);
+        ))
+        .auth(authentication.clone())
+        .build();
     let app = routes::router(state, &server);
     tracing::info!(
         address = ?local_addr,
@@ -186,9 +193,7 @@ fn check_auth(
     {
         return Err(AuthConfigError::SharedCommand(commands.command.clone()));
     }
-    if auth.session_timeout.is_zero() || auth.session_timeout > Duration::from_secs(86400) {
-        return Err(AuthConfigError::InvalidSessionTimeout);
-    }
+    AuthConfig::check_session_timeout(auth.session_timeout)?;
     if backend == BackendKind::Ssh && auth.mode == AuthMode::Disabled {
         if let Some(key) = &commands.ssh.key {
             tracing::warn!(

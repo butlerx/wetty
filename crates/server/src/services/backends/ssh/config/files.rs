@@ -10,6 +10,7 @@ use ssh2_config::{HostParams, HostQuery, MatchCriterion, SshConfig};
 use super::include::{Limits, parse, preflight};
 use super::tokens::Names;
 use super::{BackendError, CommandLine, MatchExec, SshBackendError};
+use crate::services::backends::ssh::exec::local_shell;
 use crate::services::backends::ssh::paths::{configured_path, discards};
 use crate::services::backends::ssh::patterns;
 
@@ -176,8 +177,7 @@ fn account_name() -> Option<String> {
 }
 
 fn run_match_exec(command: &str) -> bool {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    Command::new(shell)
+    Command::new(local_shell())
         .args(["-c", command])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

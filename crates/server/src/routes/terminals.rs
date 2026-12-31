@@ -27,7 +27,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use crate::config::{AuthMode, BasePath};
 use crate::models::ClientEvent;
 use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
-use crate::services::auth::AuthError;
+use crate::services::auth::{AuthError, Authorized, PROXY_IDENTITY_HEADER};
 use crate::services::commands::Connection;
 use crate::services::sessions::{Client, Gone, Incoming};
 use crate::shutdown::Shutdown;
@@ -203,10 +203,10 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|info| info.0);
-            let authorization = state.auth().authorize(&parts.headers, peer)?;
+            let authorization = Authorized::from_guard(&parts.extensions)?;
             // With a proxy configured, only the identity it vouched for counts.
             let remote_user = (state.auth().config().mode == AuthMode::Disabled)
-                .then(|| parts.headers.get("remote-user")?.to_str().ok())
+                .then(|| parts.headers.get(PROXY_IDENTITY_HEADER)?.to_str().ok())
                 .flatten()
                 .map(str::to_owned);
             let selectors = parts

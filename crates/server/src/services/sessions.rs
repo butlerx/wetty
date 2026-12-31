@@ -97,6 +97,11 @@ impl SessionService {
         self.inner.backend
     }
 
+    #[must_use]
+    pub fn rex(&self) -> Option<&RexService> {
+        self.inner.rex.as_ref()
+    }
+
     /// Runs one session to its end, and says why it ended.
     pub async fn run<C: Client>(
         &self,
@@ -105,16 +110,9 @@ impl SessionService {
         mut inbox: mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let _connection = ConnectionGuard::new();
-        let authorization = connection.authorization.clone();
-        let expired = async move {
-            match authorization {
-                Some(authorization) => authorization.expired().await,
-                None => std::future::pending().await,
-            }
-        };
         let end = tokio::select! {
             biased;
-            () = expired => { client.logout(); SessionEnd::LoginRejected }
+            () = connection.expired() => { client.logout(); SessionEnd::LoginRejected }
             end = self.serve(&client, &connection, &mut inbox) => end,
         };
         tracing::info!(reason = end.label(), "session ended");

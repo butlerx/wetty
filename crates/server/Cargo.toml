@@ -25,6 +25,7 @@ axum-server                 = { version = "0.9", features = ["tls-rustls-no-prov
 bytes                       = "1"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
+glob                        = "0.3"
 http                        = "1"
 libc                        = "0.2"
 metrics                     = "0.25"

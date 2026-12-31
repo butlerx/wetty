@@ -39,7 +39,7 @@ pub enum RexError {
     #[error("This workspace is unavailable. Refresh the session list or select another session.")]
     NotFound,
     #[error(
-        "The workspace request is invalid. Refresh your session selection and check its labels and split ratio."
+        "The workspace request is invalid. Refresh your session selection, use labels of at most 128 characters, and choose a split ratio between 0 and 1."
     )]
     Invalid,
     #[error(
@@ -669,12 +669,7 @@ impl SingleAccountService {
         if let Err(error) = store.assign(owner, &created.session_id) {
             // This freshly-created ID is authorized by the creation transaction itself.
             // Do not publish it unless private ownership is durably recorded.
-            if timed(client.call(session::Attach {
-                session_id: created.session_id.clone(),
-            }))
-            .await
-            .is_ok()
-            {
+            if attach(&client, &created.session_id).await.is_ok() {
                 let _ = timed(client.call(session::Destroy {
                     session_id: created.session_id,
                     undoable: Some(false),
@@ -684,10 +679,7 @@ impl SingleAccountService {
             return Err(error.into());
         }
         store.require(owner, &created.session_id)?;
-        timed(client.call(session::Attach {
-            session_id: created.session_id.clone(),
-        }))
-        .await?;
+        attach(&client, &created.session_id).await?;
         read_view(&client, &created.session_id, &store).await
     }
 
@@ -700,10 +692,7 @@ impl SingleAccountService {
         let mut store = self.inner.ownership.lock().await;
         store.require(owner, id)?; // Before even connecting or attaching.
         let client = self.client(owner, &mut store).await?;
-        timed(client.call(session::Attach {
-            session_id: id.to_owned(),
-        }))
-        .await?;
+        attach(&client, id).await?;
         let view = read_view(&client, id, &store).await?;
         store.select(owner, id)?;
         Ok(view)
@@ -728,10 +717,7 @@ impl SingleAccountService {
         store.require(owner, id)?;
         action.validate()?;
         let client = self.client(owner, &mut store).await?;
-        timed(client.call(session::Attach {
-            session_id: id.to_owned(),
-        }))
-        .await?;
+        attach(&client, id).await?;
         let view = read_view(&client, id, &store).await?;
         action.require_resources(&view)?;
         let session_id = id.to_owned();
@@ -850,10 +836,7 @@ impl SingleAccountService {
         let mut store = self.inner.ownership.lock().await;
         store.require(owner, id)?;
         let client = self.client(owner, &mut store).await?;
-        timed(client.call(session::Attach {
-            session_id: id.to_owned(),
-        }))
-        .await?;
+        attach(&client, id).await?;
         timed(client.call(session::Destroy {
             session_id: id.to_owned(),
             undoable: Some(false),
@@ -898,10 +881,7 @@ impl SingleAccountService {
         let client = self.client(owner, &mut store).await?;
         // Before the first view, so no later change to it is missed.
         let events = client.events();
-        let attached = timed(client.call(session::Attach {
-            session_id: id.to_owned(),
-        }))
-        .await?;
+        let attached = attach(&client, id).await?;
         let view = read_view(&client, id, &store).await?;
         let target = find_block(&view, block_id)?;
         if target["creator_name"].as_str() != Some("com.superlogical.terminal") {
@@ -1065,6 +1045,14 @@ async fn timed<T>(future: impl Future<Output = Result<T, rex::Error>>) -> Result
         .map_err(Into::into)
 }
 
+/// Attaches this client to a session, as Rex wants before it is used.
+async fn attach(client: &Client, id: &str) -> Result<session::attach::Output, RexError> {
+    timed(client.call(session::Attach {
+        session_id: id.to_owned(),
+    }))
+    .await
+}
+
 async fn read_view(client: &Client, id: &str, store: &Ownership) -> Result<Value, RexError> {
     read_host_view(client, id, store.server_id()?).await
 }
@@ -1090,10 +1078,10 @@ async fn read_host_view(client: &Client, id: &str, host: &str) -> Result<Value, 
 }
 
 fn validate_id(id: &str) -> Result<(), RexError> {
-    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
-        Err(RexError::Invalid)
-    } else {
+    if ownership::valid_id(id) {
         Ok(())
+    } else {
+        Err(RexError::Invalid)
     }
 }
 
