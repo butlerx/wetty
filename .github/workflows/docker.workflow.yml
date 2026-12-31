@@ -21,7 +21,7 @@ jobs:
   docker:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    # The Rust server is cross-compiled in every job.
+    # The program is cross-compiled in every job.
     timeout-minutes: 40
     strategy:
       fail-fast: false

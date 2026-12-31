@@ -120,8 +120,8 @@ release workflow can publish it.
 Each release also builds the standalone program for the same platforms (`.github/workflows/binary.workflow.yml`; a test
 checks that the two lists agree) and attaches the archives and their `SHA256SUMS` to the GitHub release.
 
-The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
-`cargo zigbuild`.
+The container image holds only the standalone program, without Node.js: its Dockerfile cross-compiles it for each image
+platform with `cargo zigbuild`.
 
 Define project-owned Rust errors with `thiserror::Error`, concrete variants, and typed sources. Preserve structured
 errors until the HTTP or NAPI boundary; do not erase causes into arbitrary strings or `Box<dyn Error>`. Value and

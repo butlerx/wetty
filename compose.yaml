@@ -5,7 +5,6 @@ services:
       context: .
       dockerfile: containers/wetty/Dockerfile
     tty: true
-    working_dir: /usr/src/app
     ports:
       - '3000:3000'
     environment:
