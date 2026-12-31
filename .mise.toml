@@ -1,7 +1,7 @@
 monorepo_root = true
 
 [monorepo]
-config_roots = ["crates/server", "crates/command", "crates/cli", "crates/node"]
+config_roots = ["crates/server", "crates/cli", "crates/wetty", "crates/node"]
 lockfile     = true
 
 [tools]

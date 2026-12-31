@@ -1,29 +1,21 @@
 [package]
-name                   = "wetty"
-# The release version is package.json's: see build.rs.
+name                   = "wetty-cli"
 version                = "0.1.0"
 edition.workspace      = true
 rust-version.workspace = true
-description            = "WeTTY as a single program: terminal access in a browser, without Node.js"
+description            = "The wetty command, which the standalone program and the npm package share"
 repository.workspace   = true
 license.workspace      = true
 publish                = false
 
-[[bin]]
-name = "wetty"
-path = "src/main.rs"
-
 [dependencies]
-rust-embed    = { version = "8", features = ["include-exclude", "mime-guess"] }
-tokio         = { version = "1", features = ["macros", "rt-multi-thread"] }
-wetty-command = { path = "../command" }
-wetty-server  = { path = "../server" }
-
-[dev-dependencies]
-libc = "0.2"
-
-[build-dependencies]
-serde_json = "1"
+clap         = { version = "4", features = ["derive", "string", "wrap_help"] }
+heck         = "0.5"
+json5        = "1"
+thiserror    = "2"
+tokio        = { version = "1", features = ["macros", "rt", "signal"] }
+tracing      = "0.1"
+wetty-server = { path = "../server" }
 
 [lints]
 workspace = true

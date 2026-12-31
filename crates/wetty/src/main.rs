@@ -10,7 +10,7 @@ use wetty_server::config::ClientFiles;
 async fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect();
     let version = env!("WETTY_VERSION").to_owned();
-    wetty_command::run(args, version, ClientFiles::Embedded(client::find))
+    wetty_cli::run(args, version, ClientFiles::Embedded(client::find))
         .await
         .into()
 }

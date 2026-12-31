@@ -1,7 +1,7 @@
 //! The `WeTTY` server: HTTP pages, and a terminal per browser over a
 //! WebSocket or an event stream.
 //!
-//! `crates/command` is the `wetty` command around it, which `crates/cli` makes
+//! `crates/cli` is the `wetty` command around it, which `crates/wetty` makes
 //! a standalone program and `crates/node` a Node.js addon.
 
 pub mod config;

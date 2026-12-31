@@ -4432,12 +4432,12 @@ dependencies = [
  "rust-embed",
  "serde_json",
  "tokio",
- "wetty-command",
+ "wetty-cli",
  "wetty-server",
 ]
 
 [[package]]
-name = "wetty-command"
+name = "wetty-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
@@ -4458,7 +4458,7 @@ dependencies = [
  "napi-derive",
  "serde",
  "tokio",
- "wetty-command",
+ "wetty-cli",
  "wetty-server",
 ]
 

@@ -120,7 +120,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           FLAGS: ${{ matrix.flags }}
           OUT: ${{ runner.temp }}/package/wetty
-        run: mise run //crates/cli:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
+        run: mise run //crates/wetty:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
 
       # The runner can only run its own platform's programs.
       - name: Check that it runs and serves the client

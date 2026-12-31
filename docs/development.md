@@ -36,7 +36,7 @@ Building needs a Rust toolchain as well as Node: the HTTP and terminal server is
 `mise install` sets up both. `mise run build` compiles the client and CLI, and the addon to `build/wetty_server.node`
 (`mise run //crates/node:build --debug` for a faster, unoptimised addon).
 
-`mise run build:js`, then `mise run //crates/cli:build`, builds the standalone `wetty` program, which needs no Node to
+`mise run build:js`, then `mise run //crates/wetty:build`, builds the standalone `wetty` program, which needs no Node to
 run, and prints where it is.
 
 The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and each
@@ -61,8 +61,8 @@ To change to the other user, sign out and in again.
 - `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
   follows [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`,
   `services/` (no HTTP), `models/`, and `settings.rs`, which checks the settings it is given.
-- `crates/command/` is the `wetty` command: flags, config file and signals. The next two share it.
-- `crates/cli/` is the standalone program: the command with the browser client embedded.
+- `crates/cli/` is the `wetty` command: flags, config file and signals. The next two share it.
+- `crates/wetty/` is the standalone program: the command with the browser client embedded.
 - `crates/node/` is the addon Node.js loads: the command for the npm package's `wetty`, and `start()` for the JavaScript
   API.
 - `src/client/` contains browser-only implementation.
@@ -80,7 +80,7 @@ To change to the other user, sign out and in again.
 - `src/server.ts` is the public package compatibility facade for `build/server.js`.
 
 Run every project's tests with `mise run '//...:test'`, or one project's with `mise run test` (TypeScript) or, with
-cargo nextest, `mise run //crates/server:test`, `//crates/command:test` or `//crates/cli:test`. `mise run lint` runs
+cargo nextest, `mise run //crates/server:test`, `//crates/cli:test` or `//crates/wetty:test`. `mise run lint` runs
 ESLint and clippy, and `mise run format` runs Prettier, tombi and `cargo fmt`. `mise run check` runs every check,
 including the dependency audit and the GitHub Actions lint. CI runs these same tasks.
 

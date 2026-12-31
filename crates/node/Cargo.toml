@@ -16,12 +16,12 @@ doctest    = false
 test       = false
 
 [dependencies]
-napi          = { version = "3", default-features = false, features = ["async", "napi6", "serde-json"] }
-napi-derive   = "3"
-serde         = { version = "1", features = ["derive"] }
-tokio         = { version = "1", features = ["sync"] }
-wetty-command = { path = "../command" }
-wetty-server  = { path = "../server" }
+napi         = { version = "3", default-features = false, features = ["async", "napi6", "serde-json"] }
+napi-derive  = "3"
+serde        = { version = "1", features = ["derive"] }
+tokio        = { version = "1", features = ["sync"] }
+wetty-cli    = { path = "../cli" }
+wetty-server = { path = "../server" }
 
 [build-dependencies]
 napi-build = "2"

@@ -2,7 +2,7 @@
 
 /**
  * The `wetty` command. Its flags, config file and environment variables are
- * read in Rust (`crates/command`), which the standalone program
+ * read in Rust (`crates/cli`), which the standalone program
  * shares; this only loads the addon and passes the arguments on.
  * @module WeTTy
  */
