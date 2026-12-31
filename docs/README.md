@@ -8,6 +8,7 @@
   - [Using NGINX](./nginx.md)
   - [Using Apache](./apache.md)
 - [Signing In Through a Proxy](./proxy-auth.md) (nginx, Apache, Traefik, OAuth)
+- [Running on a Tailnet](./tailscale.md) (Tailscale)
 - [Terminal Backends and Authentication](./backends.md)
 - [Automatic Login](./auto-login.md)
 - [Downloading Files](./downloading-files.md)

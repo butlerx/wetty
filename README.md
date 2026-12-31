@@ -145,6 +145,7 @@ Check out the [docs](https://github.com/butlerx/wetty/tree/main/docs)
   - [Using NGINX](https://butlerx.github.io/wetty/nginx)
   - [Using Apache](https://butlerx.github.io/wetty/apache)
 - [Signing In Through a Proxy](https://butlerx.github.io/wetty/proxy-auth)
+- [Running on a Tailnet](https://butlerx.github.io/wetty/tailscale)
 - [Automatic Login](https://butlerx.github.io/wetty/auto-login)
 - [Downloading Files](https://butlerx.github.io/wetty/downloading-files)
 
