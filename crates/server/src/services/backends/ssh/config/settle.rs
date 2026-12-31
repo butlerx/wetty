@@ -13,7 +13,7 @@ use super::{
     SshBackendError,
 };
 use crate::services::backends::ssh::auth::{Method, methods};
-use crate::services::backends::ssh::host_keys::HostKeyPolicy;
+use crate::services::backends::ssh::host_keys::{HostKeyPolicy, SystemTrust};
 use crate::services::backends::ssh::paths::{configured_path, discards};
 use crate::services::backends::ssh::{algorithms, patterns};
 
@@ -36,7 +36,7 @@ impl Files {
     pub(crate) fn settle(
         &self,
         line: &CommandLine<'_>,
-        exec: MatchExec,
+        exec: MatchExec<'_>,
     ) -> Result<Resolved, BackendError> {
         let alias = line.alias;
         let params = self.query(line, exec)?;
@@ -67,18 +67,6 @@ impl Files {
             key: params.host_key_alias.as_deref().unwrap_or(&effective_host),
         };
         let (known_hosts, policy) = host_key_options(line.known_hosts, &params, &names)?;
-        let system_known_hosts = params
-            .global_known_hosts_file
-            .clone()
-            .unwrap_or_else(|| {
-                vec![
-                    "/etc/ssh/ssh_known_hosts".to_owned(),
-                    "/etc/ssh/ssh_known_hosts2".to_owned(),
-                ]
-            })
-            .iter()
-            .map(|path| names.path(path))
-            .collect::<Result<_, _>>()?;
         let identities = identities(line.key, &params, &names)?;
         let certificates = params
             .certificate_file
@@ -117,7 +105,12 @@ impl Files {
                 .number_of_password_prompts
                 .unwrap_or(PASSWORD_PROMPTS),
             known_hosts,
-            system_known_hosts,
+            system_known_hosts: system_known_hosts(&params, &names)?,
+            // `ssh.knownHosts` lists every host the operator allows.
+            system_trust: match line.known_hosts {
+                Some(_) => SystemTrust::RevokeOnly,
+                None => SystemTrust::Vouch,
+            },
             host_key_alias: params.host_key_alias.clone(),
             policy,
             identities,
@@ -228,6 +221,26 @@ fn environment(params: &HostParams) -> Vec<(String, String)> {
                 .any(|pattern| patterns::matches(pattern, name))
         });
     passed_on.chain(fixed).collect()
+}
+
+/// The files a system administrator lists hosts in.
+fn system_known_hosts(
+    params: &HostParams,
+    names: &Names<'_>,
+) -> Result<Vec<PathBuf>, BackendError> {
+    let usual = || {
+        vec![
+            "/etc/ssh/ssh_known_hosts".to_owned(),
+            "/etc/ssh/ssh_known_hosts2".to_owned(),
+        ]
+    };
+    params
+        .global_known_hosts_file
+        .clone()
+        .unwrap_or_else(usual)
+        .iter()
+        .map(|path| names.path(path))
+        .collect()
 }
 
 /// Where host keys are recorded, and what to do about one that isn't there.
@@ -423,7 +436,12 @@ mod tests {
         ] {
             let mut config = fixture.config(&format!("StrictHostKeyChecking {checking}\n"));
             config.ssh.known_hosts = Some(setting.into());
-            assert_eq!(resolved(&config).policy, policy);
+            let options = resolved(&config);
+            assert_eq!(options.policy, policy);
+            assert_eq!(options.system_trust, SystemTrust::RevokeOnly);
         }
+        // The files' own list is one more place to look, as in OpenSSH.
+        let options = resolved(&fixture.config("UserKnownHostsFile /pins\n"));
+        assert_eq!(options.system_trust, SystemTrust::Vouch);
     }
 }

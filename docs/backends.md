@@ -128,7 +128,8 @@ reinstalled, remove its old entry with `ssh-keygen -R <host>`, or `ssh-keygen -R
 isn't 22. A key marked `@revoked` is always refused.
 
 A `@cert-authority` entry trusts the host certificates that authority signs. `/etc/ssh/ssh_known_hosts` is read as well,
-but never written.
+but never written. When `ssh.knownHosts` names a file, the system's file can only revoke keys, not allow hosts. Jump
+hosts from the OpenSSH configuration follow that configuration instead of `ssh.knownHosts`, as with `ssh`.
 
 ### OpenSSH configuration
 
@@ -141,7 +142,8 @@ file with `--ssh-config` or `ssh.config`, or none with `none`. The files are rea
 - `Host` and `Match` blocks, `Include`, `%` tokens and `${VARIABLES}` work as in `ssh`. `Match exec`, `ProxyCommand` and
   `SendEnv` run as, or read from, WeTTY's own account, so let only trusted people edit these files. A connection is
   refused when a host or username with characters special to a shell would go into `Match exec`, `ProxyCommand` or
-  `RemoteCommand`.
+  `RemoteCommand`. `Match exec` commands may take 30 seconds together; after that they are stopped and the connection is
+  refused.
 - `Ciphers`, `MACs`, `KexAlgorithms` and `HostKeyAlgorithms` skip algorithms WeTTY doesn't have. A connection is refused
   when none are left. `HostKeyAlgorithms` names certificate algorithms separately, such as
   `ssh-ed25519-cert-v01@openssh.com`, so list those too for a `@cert-authority`.

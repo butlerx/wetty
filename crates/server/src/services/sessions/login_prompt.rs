@@ -147,10 +147,15 @@ pub struct Visitor<'a, C> {
 
 impl<'a, C: Client> Visitor<'a, C> {
     pub fn new(client: &'a C, inbox: &'a mut mpsc::Receiver<Incoming>) -> Self {
+        Self::resume(client, inbox, Early::default())
+    }
+
+    /// Goes on after another one, with what the browser had sent by then.
+    pub fn resume(client: &'a C, inbox: &'a mut mpsc::Receiver<Incoming>, early: Early) -> Self {
         Self {
             client,
             inbox,
-            early: Early::default(),
+            early,
         }
     }
 

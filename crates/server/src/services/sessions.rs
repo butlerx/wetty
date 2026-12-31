@@ -15,7 +15,7 @@ use crate::config::{Backend, BackendKind, CommandConfig};
 use crate::error::describe;
 use crate::metrics::ConnectionGuard;
 use crate::models::{ClientEvent, SessionEnd};
-use crate::services::backends::{self, BackendError, Spawned, Terminal};
+use crate::services::backends::{self, BackendError, Prompter, Spawned, Terminal};
 use crate::services::commands::{self, Connection};
 use crate::services::rex::RexService;
 use crate::services::terminals::EnvSplit;
@@ -136,7 +136,24 @@ impl SessionService {
                     .map_err(BackendError::Pty)
             }
             BackendKind::Ssh => {
-                let user = match backends::ssh::configured_user(commands, connection).await {
+                let mut visitor = Visitor::new(client, inbox);
+                let configured = backends::ssh::configured_user(commands, connection);
+                // A command in the SSH configuration may be what decides for a
+                // verified visitor, and they needn't stay for it. Anybody else's
+                // answer comes at once, and what they typed is for the prompt.
+                let configured = if connection.verified_username().is_some() {
+                    match visitor.attend(configured).await {
+                        Ok(user) => user,
+                        Err(end) => {
+                            client.logout(None);
+                            return end;
+                        }
+                    }
+                } else {
+                    configured.await
+                };
+                early = visitor.into_early();
+                let user = match configured {
                     Ok(user) => user,
                     Err(error) => {
                         tracing::warn!(
@@ -172,7 +189,7 @@ impl SessionService {
                 if client.login().is_err() {
                     return SessionEnd::SocketDisconnect;
                 }
-                let mut visitor = Visitor::new(client, inbox);
+                let mut visitor = Visitor::resume(client, inbox, early);
                 let result = backends::ssh::spawn(commands, connection, &user, &mut visitor).await;
                 early = visitor.into_early();
                 result

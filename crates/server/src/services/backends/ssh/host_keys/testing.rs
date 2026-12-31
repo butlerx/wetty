@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use russh::keys::Certificate;
 use russh::keys::ssh_key::certificate::{Builder, CertType};
 
-use super::{HostKeyCheck, HostKeyPolicy};
+use super::{HostKeyCheck, HostKeyPolicy, SystemTrust};
 use crate::services::backends::ssh::testing::{TestFile, private_key, public_key};
 
 /// A strict check of `web1.example.com` against a file with these `contents`.
@@ -17,6 +17,7 @@ pub(super) fn check(contents: &str, port: u16) -> (HostKeyCheck, TestFile) {
         alias: None,
         known_hosts: vec![file.0.clone()],
         system_known_hosts: Vec::new(),
+        system_trust: SystemTrust::Vouch,
         policy: HostKeyPolicy::Strict,
     };
     (check, file)
