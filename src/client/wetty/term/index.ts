@@ -7,6 +7,7 @@ import { Terminal } from '@xterm/xterm';
 import { Notifier } from '../notifications';
 import { setTitle } from '../title';
 import { configureTerm } from './configuration';
+import { setOptions } from './configuration/settings';
 import { resetControls } from './controls';
 import { loadOptions } from './load';
 import type { Transport } from '../transport.js';
@@ -46,7 +47,7 @@ export class Term extends Terminal {
       this.terminalTitle = title;
       if (this.active) setTitle(title);
     });
-    this.options = loadOptions().xterm;
+    setOptions(this, loadOptions());
   }
 
   /** Only the focused pane owns the shared editor and page title. */
