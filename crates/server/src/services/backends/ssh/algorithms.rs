@@ -7,9 +7,14 @@ use russh::Preferred;
 use russh::keys::Algorithm;
 use ssh2_config::{Algorithms, HostParams};
 
-pub(super) fn preferred(params: &HostParams) -> Preferred {
+use super::SshBackendError;
+
+/// # Errors
+/// [`SshBackendError::UnsupportedConfigPolicy`] when a list names nothing that
+/// exists here: falling back would allow what the operator left out.
+pub(super) fn preferred(params: &HostParams) -> Result<Preferred, SshBackendError> {
     let defaults = Preferred::default();
-    Preferred {
+    Ok(Preferred {
         kex: select(
             &params.kex_algorithms,
             "KexAlgorithms",
@@ -18,26 +23,26 @@ pub(super) fn preferred(params: &HostParams) -> Preferred {
                 // Not algorithms: they announce protocol extensions, which always apply.
                 kex.as_ref().starts_with("ext-info-") || kex.as_ref().starts_with("kex-strict-")
             },
-        ),
-        key: select_keys(&params.host_key_algorithms, &defaults.key),
-        cipher: select(&params.ciphers, "Ciphers", &defaults.cipher, |_| false),
-        mac: select(&params.mac, "MACs", &defaults.mac, |_| false),
+        )?,
+        key: select_keys(&params.host_key_algorithms, &defaults.key)?,
+        cipher: select(&params.ciphers, "Ciphers", &defaults.cipher, |_| false)?,
+        mac: select(&params.mac, "MACs", &defaults.mac, |_| false)?,
         ..defaults
-    }
+    })
 }
 
 /// The configured algorithms that exist here, in their configured order.
 fn select<T>(
     configured: &Algorithms,
-    directive: &str,
+    directive: &'static str,
     defaults: &[T],
     always: impl Fn(&T) -> bool,
-) -> Cow<'static, [T]>
+) -> Result<Cow<'static, [T]>, SshBackendError>
 where
     T: Clone + for<'a> TryFrom<&'a str>,
 {
     if configured.is_default() {
-        return defaults.to_vec().into();
+        return Ok(defaults.to_vec().into());
     }
     let chosen: Vec<T> = configured
         .algorithms()
@@ -45,19 +50,18 @@ where
         .filter_map(|name| T::try_from(name.as_str()).ok())
         .collect();
     if chosen.is_empty() {
-        tracing::warn!(
-            directive,
-            "none of the configured SSH algorithms are supported; using the defaults"
-        );
-        return defaults.to_vec().into();
+        return Err(unsupported(configured, directive));
     }
     let extensions = defaults.iter().filter(|name| always(name)).cloned();
-    chosen.into_iter().chain(extensions).collect()
+    Ok(chosen.into_iter().chain(extensions).collect())
 }
 
-fn select_keys(configured: &Algorithms, defaults: &[Algorithm]) -> Cow<'static, [Algorithm]> {
+fn select_keys(
+    configured: &Algorithms,
+    defaults: &[Algorithm],
+) -> Result<Cow<'static, [Algorithm]>, SshBackendError> {
     if configured.is_default() {
-        return defaults.to_vec().into();
+        return Ok(defaults.to_vec().into());
     }
     let chosen: Vec<Algorithm> = configured
         .algorithms()
@@ -66,19 +70,26 @@ fn select_keys(configured: &Algorithms, defaults: &[Algorithm]) -> Cow<'static, 
         .filter(|name| defaults.contains(name) || name.clone().is_rsa())
         .collect();
     if chosen.is_empty() {
-        defaults.to_vec().into()
-    } else {
-        chosen.into()
+        return Err(unsupported(configured, "HostKeyAlgorithms"));
+    }
+    Ok(chosen.into())
+}
+
+fn unsupported(configured: &Algorithms, directive: &str) -> SshBackendError {
+    SshBackendError::UnsupportedConfigPolicy {
+        directive: directive.to_owned(),
+        value: configured.algorithms().join(","),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::BackendError;
     use super::super::config::{CommandLine, Files, MatchExec};
     use super::super::testing::TestFile;
     use super::*;
 
-    fn settled(contents: &str) -> Preferred {
+    fn attempt(contents: &str) -> Result<Preferred, BackendError> {
         let file = TestFile::new(contents);
         let line = CommandLine {
             alias: "host",
@@ -87,8 +98,11 @@ mod tests {
         };
         Files::load(file.0.to_str())
             .and_then(|files| files.settle(&line, MatchExec::Skip))
-            .expect("settled")
-            .preferred
+            .map(|resolved| resolved.preferred)
+    }
+
+    fn settled(contents: &str) -> Preferred {
+        attempt(contents).expect("settled")
     }
 
     #[test]
@@ -103,8 +117,20 @@ mod tests {
         let preferred = settled("Ciphers future-cipher,aes128-ctr,aes256-ctr\n");
         assert_eq!(names(&preferred), ["aes128-ctr", "aes256-ctr"]);
         assert_eq!(preferred.kex, Preferred::default().kex);
-        let unusable = settled("Ciphers future-cipher\n");
-        assert_eq!(names(&unusable), names(&Preferred::default()));
+    }
+
+    #[test]
+    fn a_list_with_nothing_supported_is_refused_rather_than_replaced() {
+        for setting in ["Ciphers", "MACs", "KexAlgorithms", "HostKeyAlgorithms"] {
+            assert!(
+                matches!(
+                    attempt(&format!("{setting} future-algorithm\n")),
+                    Err(BackendError::Ssh(SshBackendError::UnsupportedConfigPolicy { directive, value }))
+                        if directive == setting && value == "future-algorithm"
+                ),
+                "{setting}"
+            );
+        }
     }
 
     #[test]

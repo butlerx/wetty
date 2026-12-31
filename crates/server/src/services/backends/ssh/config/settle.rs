@@ -39,7 +39,7 @@ impl Files {
         exec: MatchExec,
     ) -> Result<Resolved, BackendError> {
         let alias = line.alias;
-        let params = self.query(alias, line.user, line.command, exec);
+        let params = self.query(line, exec)?;
         refuse_unsafe(&params)?;
         let user = line
             .user
@@ -101,7 +101,7 @@ impl Files {
         };
         let is_none = |value: &String| value.eq_ignore_ascii_case("none");
         let proxy = match (&params.proxy_command, &params.proxy_jump) {
-            (Some(command), _) if !is_none(command) => Proxy::Command(names.expand(command)?),
+            (Some(command), _) if !is_none(command) => Proxy::Command(names.command(command)?),
             (None, Some(jumps)) if !jumps.iter().any(is_none) => Proxy::Jump(jumps.clone()),
             _ => Proxy::Direct,
         };
@@ -109,7 +109,7 @@ impl Files {
             .remote_command
             .as_ref()
             .filter(|command| !is_none(command))
-            .map(|command| names.expand(command))
+            .map(|command| names.command(command))
             .transpose()?;
         Ok(Resolved {
             methods: allowed_methods(line.auth, &params)?,
@@ -132,7 +132,7 @@ impl Files {
             address_family: params.address_family,
             environment: environment(&params),
             command,
-            preferred: algorithms::preferred(&params),
+            preferred: algorithms::preferred(&params)?,
             takes_server_password: true,
             host: effective_host,
             port,

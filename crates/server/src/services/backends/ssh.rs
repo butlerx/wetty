@@ -44,7 +44,7 @@ pub fn validate(config: &CommandConfig) -> Result<(), BackendError> {
         None,
         MatchExec::Skip,
     )?;
-    let ignored = files.ignored(&config.ssh.host);
+    let ignored = files.ignored(&config.ssh.host)?;
     route::plan(&files, resolved.clone(), MatchExec::Skip)?;
     if !ignored.is_empty() {
         tracing::warn!(

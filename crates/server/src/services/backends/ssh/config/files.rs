@@ -3,12 +3,13 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ssh2_config::{HostParams, HostQuery, MatchCriterion, SshConfig};
 
 use super::include::{Limits, parse, preflight};
 use super::tokens::Names;
-use super::{BackendError, MatchExec};
+use super::{BackendError, CommandLine, MatchExec, SshBackendError};
 use crate::services::backends::ssh::paths::{configured_path, discards};
 use crate::services::backends::ssh::patterns;
 
@@ -34,34 +35,54 @@ impl Files {
         parse(&contents, Path::new(named.unwrap_or("ssh_config"))).map(Self)
     }
 
+    /// What the files say about `line`'s host.
+    ///
+    /// # Errors
+    /// Refuses a host or username that isn't safe in a `Match exec` command.
     pub(super) fn query(
         &self,
-        alias: &str,
-        user: Option<&str>,
-        command: Option<&str>,
+        line: &CommandLine<'_>,
         exec: MatchExec,
-    ) -> HostParams {
-        let mut query = HostQuery::new(alias);
-        if let Some(user) = user {
+    ) -> Result<HostParams, BackendError> {
+        // For `%p`: a jump host's port may itself come from the files.
+        let port = match (line.port, exec) {
+            (Some(port), _) => port,
+            (None, MatchExec::Run) => self.query(line, MatchExec::Skip)?.port.unwrap_or(22),
+            (None, MatchExec::Skip) => 22,
+        };
+        let mut query = HostQuery::new(line.alias);
+        if let Some(user) = line.user {
             query = query.user(user);
         }
         if let Some(local) = local_user() {
             query = query.local_user(local);
         }
-        let command = command.map(str::to_owned);
-        self.0
+        let command = line.command.map(str::to_owned);
+        // A criterion can only match or not, so a refusal is kept for afterwards.
+        let refused = Arc::new(Mutex::new(None));
+        let refusal = Arc::clone(&refused);
+        let params = self
+            .0
             .clone()
             .match_hook(move |context| match context.criterion {
                 MatchCriterion::Exec(line) if exec == MatchExec::Run => {
                     let names = Names {
                         alias: context.original_host,
                         host: context.host,
-                        port: 22,
+                        port,
                         user: context.user.unwrap_or_default(),
                         key: context.host,
                     };
-                    let line = names.expand(line).ok()?;
-                    Some(run_match_exec(&line))
+                    match names.command(line) {
+                        Ok(line) => Some(run_match_exec(&line)),
+                        Err(BackendError::Ssh(
+                            error @ SshBackendError::UnsafeCommandValue { .. },
+                        )) => {
+                            *refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+                            Some(false)
+                        }
+                        Err(_) => None,
+                    }
                 }
                 MatchCriterion::Command(pattern) => Some(match &command {
                     Some(command) => patterns::list_matches(pattern, command),
@@ -75,14 +96,23 @@ impl Files {
                 MatchCriterion::Tagged(pattern) => Some(pattern.is_empty()),
                 _ => None,
             })
-            .query_with(&query)
+            .query_with(&query);
+        let refused = refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        refused.map_or(Ok(params), |error| Err(error.into()))
     }
 
     /// Settings for this host that have no effect here, for the operator to know.
-    pub(crate) fn ignored(&self, alias: &str) -> Vec<String> {
-        let params = self.query(alias, None, None, MatchExec::Skip);
+    pub(crate) fn ignored(&self, alias: &str) -> Result<Vec<String>, BackendError> {
+        let line = CommandLine {
+            alias,
+            ..CommandLine::default()
+        };
+        let params = self.query(&line, MatchExec::Skip)?;
         let on = |value: Option<bool>| value == Some(true);
-        [
+        Ok([
             ("BindAddress", params.bind_address.is_some()),
             ("BindInterface", params.bind_interface.is_some()),
             ("DynamicForward", !params.dynamic_forward.is_empty()),
@@ -109,7 +139,7 @@ impl Files {
         .map(|(name, _)| name.to_owned())
         .chain(params.unsupported_fields.into_keys())
         .chain(params.ignored_fields.into_keys())
-        .collect()
+        .collect())
     }
 }
 
@@ -164,6 +194,7 @@ mod tests {
     use super::super::testing::{Fixture, attempt, base, from_files, paths, resolved};
     use super::super::{Source, resolve};
     use super::*;
+    use crate::services::backends::ssh::testing::referer;
     use crate::services::commands;
 
     #[test]
@@ -275,12 +306,83 @@ mod tests {
         assert_eq!(options.connect_timeout, Duration::from_secs(7));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn match_exec_sees_the_port_of_the_destination_and_of_jump_hosts() {
+        let fixture = Fixture::new();
+        let mut config = fixture.config(
+            "Host jump\n Port 2200\nMatch exec \"test %p = 2222 || test %p = 2200\"\n ConnectTimeout 7\n",
+        );
+        config.ssh.port = 2222;
+        let connection = commands::Connection::default();
+        let (files, target) =
+            resolve(&config, &connection, "alice", None, MatchExec::Run).expect("resolved");
+        assert_eq!(target.connect_timeout, Duration::from_secs(7));
+        for (alias, matches) in [("jump", true), ("other", false)] {
+            let line = CommandLine {
+                alias,
+                ..CommandLine::default()
+            };
+            let hop = files.settle(&line, MatchExec::Run).expect("resolved");
+            assert_eq!(hop.connect_timeout == Duration::from_secs(7), matches);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_or_user_from_the_page_cannot_add_to_a_command() {
+        let fixture = Fixture::new();
+        let marker = fixture.0.join("ran");
+        let touch = format!("touch {}", marker.display());
+        for settings in [
+            format!("Match exec \"{touch} %n %r\"\n ConnectTimeout 7\n"),
+            "ProxyCommand nc %n %r\n".to_owned(),
+            "RemoteCommand echo %n %r\n".to_owned(),
+        ] {
+            let mut config = fixture.config(&settings);
+            config.ssh.allow_remote_hosts = true;
+            for host in [
+                "$(id)",
+                "a;id",
+                "-oX",
+                "$(id)@remote",
+                "`id`@remote",
+                "-l@remote",
+            ] {
+                let result = resolve(
+                    &config,
+                    &referer(&[("host", host)]),
+                    "alice",
+                    None,
+                    MatchExec::Run,
+                );
+                assert!(
+                    matches!(
+                        result,
+                        Err(BackendError::Ssh(
+                            SshBackendError::UnsafeCommandValue { .. }
+                        ))
+                    ),
+                    "{settings} {host}"
+                );
+                assert!(!marker.exists(), "{host}");
+            }
+            // A signed-in visitor's `/ssh/<user>` arrives as the user itself.
+            let connection = commands::Connection::default();
+            assert!(resolve(&config, &connection, "$(id)", None, MatchExec::Run).is_err());
+        }
+    }
+
     #[test]
     fn settings_without_effect_are_reported_and_do_not_prevent_a_connection() {
         let fixture = Fixture::new();
         let config = fixture.config("ForwardAgent yes\nLocalForward 8080 localhost:80\nGSSAPIAuthentication yes\nFutureOption yes\nServerAliveInterval 5\n");
         let files = Files::load(config.ssh.config.as_deref()).expect("parses");
-        let ignored = files.ignored("alias").join(" ").to_lowercase();
+        let ignored = files
+            .ignored("alias")
+            .expect("no commands")
+            .join(" ")
+            .to_lowercase();
         for name in [
             "forwardagent",
             "localforward",
@@ -291,6 +393,6 @@ mod tests {
         }
         assert!(attempt(&config, "alice").is_ok());
         let files = Files::load(Some("none")).expect("no files");
-        assert_eq!(files.ignored("alias"), Vec::<String>::new());
+        assert!(files.ignored("alias").expect("no commands").is_empty());
     }
 }

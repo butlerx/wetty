@@ -5,9 +5,10 @@ use std::net::Ipv6Addr;
 use ssh2_config::HostParams;
 
 use super::settle::{DEFAULT_IDENTITIES, allowed_methods};
-use super::{BackendError, Files, MatchExec, SshBackendError};
+use super::{BackendError, CommandLine, Files, MatchExec, SshBackendError};
 use crate::config::CommandConfig;
 use crate::services::backends::ssh::auth::Method;
+use crate::services::backends::ssh::exec;
 use crate::services::backends::ssh::paths::configured_path;
 use crate::services::commands;
 
@@ -19,6 +20,17 @@ pub(crate) struct Target {
     pub port: Option<String>,
     /// The browser chose the host.
     pub from_page: bool,
+}
+
+impl Target {
+    /// The page's port, or the configured one.
+    pub(crate) fn port(&self, config: &CommandConfig) -> Result<u16, SshBackendError> {
+        self.port.as_ref().map_or(Ok(config.ssh.port), |value| {
+            value.parse().map_err(|_| SshBackendError::InvalidPort {
+                value: value.clone(),
+            })
+        })
+    }
 }
 
 pub(crate) fn target(
@@ -60,16 +72,39 @@ pub(crate) fn user(
     connection: &commands::Connection,
 ) -> Result<Option<String>, BackendError> {
     let target = target(config, connection)?;
-    let matched = connection
-        .verified_username()
-        .map(|_| {
-            Files::load(config.ssh.config.as_deref())
-                .map(|files| files.query(&target.alias, None, None, MatchExec::Run))
-        })
-        .transpose()?;
-    let user = select_user(config, connection, matched.as_ref(), &target)?;
-    if let Some(user) = &user {
-        check_user(&target.alias, user)?;
+    let checked = |user: Option<String>| {
+        if let Some(user) = &user {
+            check_user(&target.alias, user)?;
+        }
+        Ok(user)
+    };
+    let credentials = config.ssh.holds_credentials();
+    if connection.verified_username().is_none() {
+        return checked(select_user(config, connection, None, &target, credentials)?);
+    }
+    let files = Files::load(config.ssh.config.as_deref())?;
+    let command = exec::requested(config, connection);
+    let line = CommandLine {
+        alias: &target.alias,
+        port: Some(target.port(config)?),
+        command: command.as_deref(),
+        ..CommandLine::default()
+    };
+    let matched = files.query(&line, MatchExec::Run)?;
+    let select =
+        |credentials| select_user(config, connection, Some(&matched), &target, credentials);
+    let credentials = credentials || gives_credentials(&config.ssh.auth, &matched);
+    let user = checked(select(credentials)?)?;
+    if credentials || user.is_none() {
+        return Ok(user);
+    }
+    // A `Match user` block may hold a key for the very account that was chosen.
+    let line = CommandLine {
+        user: user.as_deref(),
+        ..line
+    };
+    if gives_credentials(&config.ssh.auth, &files.query(&line, MatchExec::Run)?) {
+        return checked(select(true)?);
     }
     Ok(user)
 }
@@ -85,11 +120,8 @@ fn select_user(
     connection: &commands::Connection,
     matched: Option<&HostParams>,
     target: &Target,
+    server_credentials: bool,
 ) -> Result<Option<String>, SshBackendError> {
-    let server_credentials = config.ssh.holds_credentials()
-        || matched.is_some_and(|params| {
-            names_credentials(params) || finds_usual_key(&config.ssh.auth, params)
-        });
     let configured = config
         .ssh
         .user
@@ -112,6 +144,11 @@ fn select_user(
         return Err(SshBackendError::UserNotAllowed { user: user.clone() });
     }
     Ok(user.or(allowed).map(str::to_owned))
+}
+
+/// Whether the server could sign in by itself with what the files say.
+fn gives_credentials(auth: &str, params: &HostParams) -> bool {
+    names_credentials(params) || finds_usual_key(auth, params)
 }
 
 /// Whether the matched entries give the server a key or an agent of its own.
@@ -249,6 +286,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn credentials_in_match_blocks_bind_a_signed_in_visitor_too() {
+        let fixture = Fixture::new();
+        for criteria in ["user root", "command top"] {
+            let mut config =
+                fixture.config(&format!("Match {criteria}\n IdentityFile /keys/file\n"));
+            config.ssh.allow_remote_hosts = true;
+            config.ssh.allow_remote_command = true;
+            let visit = |page: &str| commands::Connection {
+                referer: Some(format!("http://localhost/wetty{page}")),
+                authorization: Some(signed_in("alice")),
+                ..Default::default()
+            };
+            let account = user(&config, &visit("/ssh/root?command=top")).expect("own account");
+            assert_eq!(account.as_deref(), Some("alice"), "{criteria}");
+            assert!(
+                matches!(
+                    user(&config, &visit("?host=root%40alias&command=top")),
+                    Err(BackendError::Ssh(SshBackendError::UserNotAllowed { user })) if user == "root"
+                ),
+                "{criteria}"
+            );
+        }
+    }
+
     #[test]
     fn only_usable_file_entries_count_as_credentials() {
         let fixture = Fixture::new();
@@ -262,12 +324,13 @@ mod tests {
         ] {
             let config = fixture.config(&format!("Host alias\n {entry}\n"));
             let path = config.ssh.config.as_deref().expect("config path");
-            let params = Files::load(Some(path)).expect("parsed").query(
-                "alias",
-                None,
-                None,
-                MatchExec::Skip,
-            );
+            let line = CommandLine {
+                alias: "alias",
+                ..CommandLine::default()
+            };
+            let params = Files::load(Some(path))
+                .and_then(|files| files.query(&line, MatchExec::Skip))
+                .expect("parsed");
             assert_eq!(names_credentials(&params), expected, "{entry}");
         }
     }

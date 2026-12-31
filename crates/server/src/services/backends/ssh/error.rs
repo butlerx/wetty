@@ -73,6 +73,10 @@ pub enum SshBackendError {
     UnsupportedConfigPolicy { directive: String, value: String },
     #[error("SSH setting {value:?} uses a % token that WeTTY doesn't support{}", token.map(|token| format!(": %{token}")).unwrap_or_default())]
     UnsupportedConfigPathToken { value: String, token: Option<char> },
+    #[error(
+        "The SSH configuration puts {value:?} in a command, but it has characters that a shell could act on. Use a plain host name and username"
+    )]
+    UnsafeCommandValue { value: String },
     #[error("SSH path {value:?} uses an environment variable that isn't set")]
     MissingVariable { value: String },
     #[error("SSH path {value:?} is in another account's home directory, which isn't supported")]

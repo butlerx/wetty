@@ -17,6 +17,23 @@ pub(super) struct Names<'a> {
 
 impl Names<'_> {
     pub fn expand(&self, value: &str) -> Result<String, BackendError> {
+        self.replace(value, |_| true)
+    }
+
+    /// Expands tokens in a command line for a shell. The host and username may
+    /// be the browser's choice, so only ones a shell reads literally go in.
+    pub fn command(&self, value: &str) -> Result<String, BackendError> {
+        self.replace(value, is_shell_safe)
+    }
+
+    fn replace(&self, value: &str, allowed: fn(&str) -> bool) -> Result<String, BackendError> {
+        let checked = |name: &str| {
+            allowed(name).then(|| name.to_owned()).ok_or_else(|| {
+                SshBackendError::UnsafeCommandValue {
+                    value: name.to_owned(),
+                }
+            })
+        };
         let mut result = String::new();
         let mut chars = value.chars();
         while let Some(c) = chars.next() {
@@ -26,11 +43,11 @@ impl Names<'_> {
             }
             match chars.next() {
                 Some('%') => result.push('%'),
-                Some('h') => result.push_str(self.host),
-                Some('k') => result.push_str(self.key),
-                Some('n') => result.push_str(self.alias),
+                Some('h') => result.push_str(&checked(self.host)?),
+                Some('k') => result.push_str(&checked(self.key)?),
+                Some('n') => result.push_str(&checked(self.alias)?),
                 Some('p') => result.push_str(&self.port.to_string()),
-                Some('r') => result.push_str(self.user),
+                Some('r') => result.push_str(&checked(self.user)?),
                 Some('u') => result.push_str(&local_user().unwrap_or_default()),
                 Some('d') => result.push_str(&configured_path("~")?.to_string_lossy()),
                 token => {
@@ -55,6 +72,16 @@ impl Names<'_> {
     }
 }
 
+/// Whether a shell reads `value` as part of one plain word, and the program it
+/// starts can't take it for an option.
+fn is_shell_safe(value: &str) -> bool {
+    !value.starts_with('-')
+        && !value.ends_with('\\')
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-@:+,=/\\".contains(c))
+}
+
 fn expand_variables(value: &str) -> Result<String, BackendError> {
     let mut result = String::new();
     let mut rest = value;
@@ -77,6 +104,18 @@ mod tests {
     use super::super::Agent;
     use super::super::testing::{Fixture, attempt, paths, resolved};
     use super::*;
+
+    #[test]
+    fn only_plain_words_go_into_a_command() {
+        for value in ["host.example", "::1", "CORP\\bob", "a.b_c-d@x", ""] {
+            assert!(is_shell_safe(value), "{value}");
+        }
+        for value in [
+            "$(id)", "`id`", "a;id", "a b", "a|b", "a'b", "-oX", "a\\", "~a", "*",
+        ] {
+            assert!(!is_shell_safe(value), "{value}");
+        }
+    }
 
     #[test]
     fn agent_and_identity_tokens_use_effective_host_port_and_chosen_account() {

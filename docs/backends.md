@@ -91,10 +91,11 @@ terminates the process; local PTY sessions do not persist across visits.
 The SSH backend is built in, using `russh`. It doesn't need `ssh` or `sshpass` to be installed.
 
 Remote SSH authentication is separate from signing in to WeTTY through a proxy. When WeTTY holds SSH credentials itself
-(`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` in the OpenSSH configuration), a signed-in
-visitor connects as `ssh.user`, then the configuration's `User`, or as the username they signed in with when both are
-unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming another user is refused. Without
-server-held credentials `/ssh/<user>` still selects the user, because the SSH server asks for that user's password.
+(`ssh.key`, `ssh.pass`, an agent, or an `IdentityFile` or `IdentityAgent` that the OpenSSH configuration gives for that
+host, user and command), a signed-in visitor connects as `ssh.user`, then the configuration's `User`, or as the username
+they signed in with when both are unset. `/ssh/<user>` pages cannot choose another user, and `?host=user@host` naming
+another user is refused. Without server-held credentials `/ssh/<user>` still selects the user, because the SSH server
+asks for that user's password.
 
 Supported methods are `password`, `publickey` (key files, certificates and Unix SSH agents) and `keyboard-interactive`,
 which servers use for one-time codes and expired passwords. `ssh.auth` lists the ones to try, in order; `none` leaves
@@ -134,7 +135,11 @@ file with `--ssh-config` or `ssh.config`, or none with `none`. The files are rea
   22 unless `ssh.port` says otherwise. The files' `Port` and `User` apply to jump hosts, and `User` also to visitors a
   proxy signed in.
 - `Host` and `Match` blocks, `Include`, `%` tokens and `${VARIABLES}` work as in `ssh`. `Match exec`, `ProxyCommand` and
-  `SendEnv` run as, or read from, WeTTY's own account, so let only trusted people edit these files.
+  `SendEnv` run as, or read from, WeTTY's own account, so let only trusted people edit these files. A connection is
+  refused when a host or username with characters special to a shell would go into `Match exec`, `ProxyCommand` or
+  `RemoteCommand`.
+- `Ciphers`, `MACs`, `KexAlgorithms` and `HostKeyAlgorithms` skip algorithms WeTTY doesn't have. A connection is refused
+  when none are left.
 - Connections can go through `ProxyJump` and `ProxyCommand`. Each jump host is looked up in the files on its own, and
   the visitor is asked for its password.
 - Without a key in the settings or files, the usual `~/.ssh/id_*` keys are offered when `publickey` is allowed.

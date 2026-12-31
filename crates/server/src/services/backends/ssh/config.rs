@@ -117,12 +117,7 @@ pub(super) fn resolve(
     exec: MatchExec,
 ) -> Result<(Files, Resolved), BackendError> {
     let target = target(config, connection)?;
-    let port = match &target.port {
-        Some(value) => value.parse().map_err(|_| SshBackendError::InvalidPort {
-            value: value.clone(),
-        })?,
-        None => config.ssh.port,
-    };
+    let port = target.port(config)?;
     let files = Files::load(config.ssh.config.as_deref())?;
     // A host from the page replaces `user@host` as a whole: without a user in
     // it, the files or WeTTY's own account name one, as with `ssh <host>`.
