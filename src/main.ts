@@ -57,6 +57,10 @@ const yargsInstance = yargs(hideBin(process.argv))
     array: true,
     description: 'actual proxy peer IP permitted to assert identity',
   })
+  .option('auth-header', {
+    type: 'string',
+    description: 'header the proxy names the visitor in, such as Tailscale-User-Login; Remote-User by default',
+  })
   .option('auth-session-timeout', { type: 'number', description: 'absolute visit authentication lifetime in seconds' })
   .option('allow-shared-command', {
     type: 'boolean',

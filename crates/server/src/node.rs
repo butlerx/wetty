@@ -3,7 +3,7 @@
 //! The CLI resolves defaults, the config file and flags; this module turns
 //! what it passes into checked config, refusing what can't work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,6 +53,8 @@ pub struct RexUserSocket {
 pub struct AuthOptions {
     pub mode: Option<String>,
     pub trusted_proxies: Option<Vec<String>>,
+    pub header: Option<String>,
+    pub users: Option<HashMap<String, String>>,
     pub session_timeout: Option<f64>,
     pub allow_shared_command: Option<bool>,
 }
@@ -356,9 +358,19 @@ fn auth_config(
                 .map_err(|_| AuthConfigError::InvalidProxyAddress(peer))
         })
         .collect::<std::result::Result<_, _>>()?;
+    let identity_header = options.header.filter(|header| !header.is_empty()).map_or(
+        Ok(AuthConfig::default().identity_header),
+        |header| {
+            header
+                .parse()
+                .map_err(|_| AuthConfigError::InvalidIdentityHeader(header))
+        },
+    )?;
     Ok(AuthConfig {
         mode,
         trusted_proxies,
+        identity_header,
+        users: options.users.map(BTreeMap::from_iter),
         session_timeout,
         allow_shared_command: options.allow_shared_command.unwrap_or(false),
         proxy_peers: ProxyPeers::Addresses,
@@ -430,6 +442,28 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn the_identity_header_is_remote_user_unless_named() {
+        let header = |header: Option<&str>| {
+            let options = AuthOptions {
+                header: header.map(str::to_owned),
+                ..AuthOptions::default()
+            };
+            auth_config(options, Backend::Pty).map(|auth| auth.identity_header)
+        };
+        for unset in [None, Some("")] {
+            assert_eq!(header(unset).expect("valid"), "remote-user");
+        }
+        assert_eq!(
+            header(Some("Tailscale-User-Login")).expect("valid"),
+            "tailscale-user-login"
+        );
+        assert!(matches!(
+            header(Some("Remote User")),
+            Err(AuthConfigError::InvalidIdentityHeader(_))
+        ));
     }
 
     #[test]

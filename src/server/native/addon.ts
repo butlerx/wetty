@@ -24,6 +24,8 @@ export interface NativeSshOptions {
 export interface NativeAuthOptions {
   mode?: string;
   trustedProxies?: string[];
+  header?: string;
+  users?: Record<string, string>;
   sessionTimeout?: number;
   allowSharedCommand?: boolean;
 }

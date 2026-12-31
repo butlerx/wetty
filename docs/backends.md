@@ -38,6 +38,8 @@ CLI flags and environment variables map to these nested fields:
 | `server.auth.sessionTimeout`     | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
 | `server.auth.allowSharedCommand` | `--allow-shared-command`       | `ALLOWSHAREDCOMMAND`               |
 | `server.auth.trustedProxies`     | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
+| `server.auth.header`             | `--auth-header`                | `AUTHHEADER`                       |
+| `server.auth.users`              | Configure in the file          | Configure in the file              |
 | `server.rex.ownershipFile`       | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
 | `server.rex.shell`               | `--rex-shell`                  | `REXSHELL`                         |
 | `server.rex.userSockets`         | Configure in the file          | Configure in the file              |
@@ -59,7 +61,8 @@ startup. Put an authenticating proxy in front of such a deployment.
 [Signing in through a proxy](proxy-auth.md) has the full rules and examples for nginx, Apache, Traefik and oauth2-proxy.
 
 Set `server.auth.mode` to `proxy` and list actual proxy peer IPs in `server.auth.trustedProxies`. WeTTY accepts
-`Remote-User` only from those peers and does not trust `X-Forwarded-For`.
+`Remote-User` only from those peers and does not trust `X-Forwarded-For`. `server.auth.header` names another header, and
+`server.auth.users` maps the names in it to usernames and refuses everyone else.
 
 For a proxy on the same machine, listen on a Unix socket with `--socket` instead; `trustedProxies` is then not needed.
 Anyone who can open the socket can claim any identity, so give only the proxy's account write access to it. Loopback

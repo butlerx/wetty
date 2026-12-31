@@ -193,6 +193,7 @@ fn check_auth(
     {
         return Err(AuthConfigError::SharedCommand(commands.command.clone()));
     }
+    auth.check_users()?;
     AuthConfig::check_session_timeout(auth.session_timeout)?;
     if backend == BackendKind::Ssh && auth.mode == AuthMode::Disabled {
         if let Some(key) = &commands.ssh.key {

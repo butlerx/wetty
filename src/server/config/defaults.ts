@@ -77,6 +77,7 @@ export const serverDefault: Server = {
       .split(',')
       .map((peer) => peer.trim())
       .filter(Boolean),
+    header: process.env.AUTHHEADER,
     sessionTimeout: numberOr(process.env.AUTHSESSIONTIMEOUT, 3600),
     allowSharedCommand: process.env.ALLOWSHAREDCOMMAND === 'true',
   },

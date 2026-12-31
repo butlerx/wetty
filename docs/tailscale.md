@@ -66,18 +66,33 @@ one too.
 
 ## Sign in with Tailscale
 
-Serve tells the service behind it who is visiting, in a `Tailscale-User-Login` header such as `alice@example.com`. WeTTY
-reads `Remote-User`, so nginx sits between them to translate:
+Serve tells WeTTY who is visiting, in a `Tailscale-User-Login` header such as `alice@example.com`, and WeTTY looks that
+name up in a list of who may sign in. No other proxy is needed.
 
-```text
-browser → Tailscale Serve → Unix socket → nginx → Unix socket → WeTTY
-```
+Serve reaches WeTTY through a Unix socket, because any local user can connect to a localhost port and claim to be
+anyone. This needs Linux or another Unix system, and Tailscale 1.94 or newer.
 
-Both hops are Unix sockets because any local user can connect to a localhost port and claim to be anyone. This needs
-Linux and Tailscale 1.94 or newer.
+1. List who may sign in, and as which user, in `/etc/wetty/config.json5`:
 
-1. Run WeTTY on a socket that only nginx can open. This is `/etc/systemd/system/wetty.service`. It needs a `wetty`
-   system account; `www-data` is nginx's group on Debian and Ubuntu, and `nginx` on most others:
+   ```json5
+   {
+     server: {
+       socket: '/run/wetty/wetty.sock',
+       allowedOrigins: ['https://wetty.example.ts.net'],
+       auth: {
+         mode: 'proxy',
+         header: 'Tailscale-User-Login',
+         users: {
+           'alice@example.com': 'alice',
+           'bob@example.com': 'bob',
+         },
+       },
+     },
+   }
+   ```
+
+2. Run WeTTY with that file, in a directory only its own account and root can open. Serve runs as root. This is
+   `/etc/systemd/system/wetty.service`, and it needs a `wetty` system account:
 
    ```systemd
    [Unit]
@@ -86,11 +101,9 @@ Linux and Tailscale 1.94 or newer.
 
    [Service]
    User=wetty
-   Group=www-data
    RuntimeDirectory=wetty
-   RuntimeDirectoryMode=0750
-   UMask=0007
-   ExecStart=/usr/bin/env wetty --socket /run/wetty/wetty.sock --auth-mode proxy --allowed-origin https://wetty.example.ts.net
+   RuntimeDirectoryMode=0700
+   ExecStart=/usr/bin/env wetty --conf /etc/wetty/config.json5
    Restart=always
    RestartSec=2
 
@@ -98,56 +111,21 @@ Linux and Tailscale 1.94 or newer.
    WantedBy=multi-user.target
    ```
 
-2. Make a directory that only root can open, for the socket between Serve and nginx. nginx lets every local user connect
-   to the sockets it creates, so the directory has to keep them out. Save this as `/etc/tmpfiles.d/wetty-serve.conf`:
-
-   ```text
-   d /run/wetty-serve 0700 root root -
-   ```
-
-3. Save this as `/etc/nginx/conf.d/wetty.conf`, listing who may sign in and as which user:
-
-   ```nginx
-   map $http_tailscale_user_login $wetty_user {
-     default           "";
-     alice@example.com alice;
-     bob@example.com   bob;
-   }
-
-   server {
-     listen unix:/run/wetty-serve/nginx.sock;
-
-     location / {
-       proxy_pass http://unix:/run/wetty/wetty.sock:;
-       proxy_http_version 1.1;
-       proxy_set_header Remote-User $wetty_user;
-       # Serve sends "localhost" to a Unix socket. WeTTY needs the name in the browser.
-       proxy_set_header Host wetty.example.ts.net;
-       proxy_set_header Upgrade $http_upgrade;
-       proxy_set_header Connection "upgrade";
-       proxy_read_timeout 12h;
-     }
-
-     location = /metrics {
-       return 404;
-     }
-   }
-   ```
-
-4. Start everything:
+3. Start both:
 
    ```sh
-   sudo systemd-tmpfiles --create /etc/tmpfiles.d/wetty-serve.conf
    sudo systemctl daemon-reload
    sudo systemctl enable --now wetty
-   sudo nginx -t && sudo systemctl restart nginx
-   sudo tailscale serve --bg unix:/run/wetty-serve/nginx.sock
+   sudo tailscale serve --bg unix:/run/wetty/wetty.sock
    ```
 
-5. Open `https://wetty.example.ts.net`, then [check it](#check-it).
+4. Open `https://wetty.example.ts.net`, then [check it](#check-it).
 
-Someone who isn't in the `map` can load the page but not open a terminal. The same goes for tagged devices and for
-Funnel, because Serve sends no name for them. Serve removes any `Tailscale-User-Login` the browser sends itself.
+Someone who isn't in `users` can load the page but not open a terminal. The same goes for tagged devices and for Funnel,
+because Serve sends no name for them. Serve removes any `Tailscale-User-Login` the browser sends itself. Logins must
+match exactly, including upper and lower case.
+
+Leave `users` out and everyone who can reach the machine may sign in, with their whole Tailscale login as the username.
 
 Signing in to WeTTY isn't signing in to SSH: the name becomes the SSH username, and the SSH server still asks for a
 password. To skip that, give WeTTY a key, but read [which account it uses](backends.md#ssh) first.
@@ -155,13 +133,16 @@ password. To skip that, give WeTTY a key, but read [which account it uses](backe
 Removing someone from the tailnet doesn't end a WeTTY visit on its own. See
 [when access ends](proxy-auth.md#when-access-ends).
 
+WeTTY's [metrics](flags.md#prometheus-metrics) need no sign-in, so everyone who can reach the machine can read them.
+Serving a socket under a path isn't supported: use the root, as above.
+
 ## Check it
 
 1. From a device on the tailnet, open the page. The terminal should open.
 2. Turn Tailscale off on that device and reload. The page must not load.
 3. On the WeTTY machine, run `tailscale serve status`. It must say `tailnet only`, not `Funnel on`.
 4. From another machine on the same local network, run `curl http://<local-ip>:3000`. The connection must fail.
-5. If you sign in with Tailscale, try it as someone who isn't in the `map`. They must not get a terminal.
+5. If you sign in with Tailscale, try it as someone who isn't in `users`. They must not get a terminal.
 
 ## Stop serving
 
@@ -173,9 +154,9 @@ With `--set-path`, add the same `--set-path` before `off`.
 
 ## Troubleshooting
 
-| What you see                                     | Cause and fix                                                                                                         |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| The page loads, but the terminal doesn't connect | `--allowed-origin` must be exactly the address in the browser: `https`, the full `.ts.net` name, no path              |
-| `404` under a path                               | The path must be in `--base`, in `--set-path` and at the end of the target                                            |
-| `502` from Serve                                 | WeTTY or nginx isn't running, or the port or socket in the target is wrong                                            |
-| "No trusted identity was provided"               | The visitor isn't in the `map`, or is on a tagged device. WeTTY's log has the [reason](proxy-auth.md#troubleshooting) |
+| What you see                                     | Cause and fix                                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| The page loads, but the terminal doesn't connect | `--allowed-origin` must be exactly the address in the browser: `https`, the full `.ts.net` name, no path            |
+| `404` under a path                               | The path must be in `--base`, in `--set-path` and at the end of the target                                          |
+| `502` from Serve                                 | WeTTY isn't running, or the port or socket in the target is wrong                                                   |
+| "No trusted identity was provided"               | The visitor isn't in `users`, or is on a tagged device. WeTTY's log has the [reason](proxy-auth.md#troubleshooting) |
