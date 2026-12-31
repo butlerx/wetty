@@ -11,8 +11,7 @@ import { compile } from 'sass';
 import { compileAsync } from 'sass-embedded';
 
 const buildModule = pathToFileURL(resolve('build.js')).href;
-const editorOutput = resolve('build/client/xterm_config');
-const editorSource = resolve('src/client/config-editor');
+const clientOutput = resolve('build/client');
 
 function runBuild() {
   return spawnSync(process.execPath, ['build.js'], {
@@ -24,7 +23,7 @@ function runBuild() {
 function assertTerminalStyles(css: string): void {
   const dom = new JSDOM(`<!doctype html>
     <div id="terminal"><div class="xterm"><div class="xterm-viewport"></div></div></div>
-    <div id="options"><iframe class="editor"></iframe></div>`);
+    <div id="options"></div>`);
   try {
     const { document } = dom.window;
     const stylesheet = document.createElement('style');
@@ -149,21 +148,32 @@ describe('build process execution', () => {
     expect(result.stderr).to.include('ENOENT');
   });
 
-  it('preserves editor assets and terminal styles across clean builds', () => {
-    mkdirSync(editorOutput, { recursive: true });
-    writeFileSync(resolve(editorOutput, 'stale.js'), 'stale');
-    const expectedInventory = ['functionality.js', 'functionality.js.map', 'index.html', 'style.css', 'tokens.css'];
+  it('preserves browser assets and terminal styles across clean builds', () => {
+    mkdirSync(clientOutput, { recursive: true });
+    writeFileSync(resolve(clientOutput, 'stale.js'), 'stale');
+    const expectedInventory = [
+      'dev.js',
+      'dev.js.map',
+      'favicon-alert.svg',
+      'favicon.svg',
+      'manifest.json',
+      'wetty.css',
+      'wetty.css.map',
+      'wetty.js',
+      'wetty.js.map',
+      'wetty.svg',
+    ];
 
     const firstResult = runBuild();
     expect(firstResult.error).to.equal(undefined);
     expect(firstResult.status, `${firstResult.stdout}\n${firstResult.stderr}`).to.equal(0);
-    expect(readdirSync(editorOutput).sort()).to.deep.equal(expectedInventory);
+    expect(readdirSync(clientOutput).sort()).to.deep.equal(expectedInventory);
     assertTerminalStyles(readFileSync(resolve('build/client/wetty.css'), 'utf8'));
 
     const secondResult = runBuild();
     expect(secondResult.error).to.equal(undefined);
     expect(secondResult.status, `${secondResult.stdout}\n${secondResult.stderr}`).to.equal(0);
-    expect(readdirSync(editorOutput).sort()).to.deep.equal(expectedInventory);
+    expect(readdirSync(clientOutput).sort()).to.deep.equal(expectedInventory);
     assertTerminalStyles(readFileSync(resolve('build/client/wetty.css'), 'utf8'));
     expect(existsSync(resolve('build/server.js'))).to.equal(true);
   }).timeout(120_000);
@@ -207,9 +217,8 @@ describe('build process execution', () => {
       expect(cli.status, cli.stderr).to.equal(0);
       expect(cli.stdout).to.include('--allowed-origin');
       for (const asset of [
-        'build/client/xterm_config/index.html',
-        'build/client/xterm_config/style.css',
-        'build/client/xterm_config/functionality.js',
+        'build/client/wetty.js',
+        'build/client/wetty.css',
         'build/client/favicon.svg',
         'build/client/favicon-alert.svg',
         'build/sw.js',
@@ -246,13 +255,10 @@ describe('build process execution', () => {
     }).timeout(40_000);
   }
 
-  it('keeps typed editor and service worker sources under ESLint', async () => {
+  it('keeps client and service worker sources under ESLint', async () => {
     const eslint = new ESLint();
 
-    expect(readdirSync(editorSource).filter((file) => file.endsWith('.js'))).to.deep.equal([]);
-    expect(await eslint.isPathIgnored('src/client/config-editor/functionality.ts')).to.equal(false);
-    expect(await eslint.isPathIgnored('src/client/config-editor/messages.ts')).to.equal(false);
+    expect(await eslint.isPathIgnored('src/client/ui/Settings.tsx')).to.equal(false);
     expect(await eslint.isPathIgnored('src/assets/sw.js')).to.equal(false);
-    expect(await eslint.isPathIgnored('src/assets/xterm_config/index.html')).to.equal(true);
   });
 });

@@ -1,15 +1,12 @@
+import { effect } from '@preact/signals';
+
+import { panel, togglePanel } from '../state/page';
 import { describe, element, iconButton } from './dom';
 
 const WIDTH_KEY = 'wetty:sidebar-width';
 /** Pixels. The styles have the same default. */
 const WIDTH = { min: 200, usual: 320, max: 600 };
 const STEP = 16;
-
-export function closeSettings(): void {
-  document.getElementById('options')?.classList.remove('opened');
-}
-
-export const settingsOpen = (): boolean => document.getElementById('options')?.classList.contains('opened') ?? false;
 
 export function recall(key: string): string | null {
   try {
@@ -25,17 +22,6 @@ export function remember(key: string, value: string): void {
   } catch {
     // Without storage it is only forgotten.
   }
-}
-
-/** Calls `show` now, and whenever the settings open or close. Returns how to stop. */
-export function onSettings(show: () => void): () => void {
-  const settings = document.getElementById('options');
-  const observer = new window.MutationObserver(show);
-  if (settings !== null) observer.observe(settings, { attributeFilter: ['class'] });
-  show();
-  return () => {
-    observer.disconnect();
-  };
 }
 
 function describeToggle(toggle: HTMLElement, open: boolean): void {
@@ -99,13 +85,13 @@ export function installResize(sidebar: HTMLElement): void {
 /** The top of a sidebar that has only WeTTY's own controls: opening it shows the settings. */
 export function createSettingsBar(sidebar: HTMLElement): { dispose(): void } {
   const toggle = iconButton('sidebar', 'Show sidebar', () => {
-    document.getElementById('options-toggle')?.click();
+    togglePanel('settings');
   });
   const bar = element('div', 'sidebar-bar');
   bar.append(toggle);
   sidebar.prepend(bar);
-  const stop = onSettings(() => {
-    describeToggle(toggle, settingsOpen());
+  const stop = effect(() => {
+    describeToggle(toggle, panel.value === 'settings');
   });
   return {
     dispose(): void {

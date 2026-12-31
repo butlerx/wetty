@@ -1,5 +1,9 @@
+import { effect } from '@preact/signals';
+
 import '../assets/scss/styles.scss';
 
+import { panel, togglePanel } from './state/page';
+import { mountSettings } from './ui/Settings';
 import { mountWorkspace } from './ui/Workspace';
 import { mountAuth, VisitAuth } from './wetty/auth';
 import { disconnect } from './wetty/disconnect';
@@ -26,7 +30,16 @@ const root = document.getElementById('app');
 /** The page's sidebar: settings, on-screen keys and sign out, and a Rex workspace's sessions. */
 const sidebar = document.getElementById('sidebar');
 const controls = document.getElementById('controls');
-if (sidebar !== null) installResize(sidebar);
+if (sidebar !== null) {
+  installResize(sidebar);
+  mountSettings(sidebar);
+}
+document.getElementById('options-toggle')?.addEventListener('click', () => {
+  togglePanel('settings');
+});
+effect(() => {
+  document.querySelector('.onscreen-buttons')?.classList.toggle('active', panel.value === 'keys');
+});
 let signOut: HTMLButtonElement | undefined;
 const notifier = new Notifier();
 // From the server: a base path may itself look like `/ssh/<user>`.
@@ -47,8 +60,7 @@ function clearUI(): void {
   disposeUI = undefined;
   window.wetty_term = undefined;
   document.body.removeAttribute('data-authenticated');
-  document.getElementById('options')?.classList.remove('opened');
-  document.querySelector('#functions .onscreen-buttons')?.classList.remove('active');
+  panel.value = undefined;
   if (overlay !== null) overlay.hidden = true;
   signOut?.remove();
   signOut = undefined;

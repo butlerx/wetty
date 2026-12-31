@@ -58,7 +58,7 @@ To change to the other user, sign out and in again.
 - `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
   follows [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`,
   `services/` (no HTTP), `models/`, and `node.rs`, the bridge Node.js loads.
-- `src/client/` contains browser-only implementation, including the typed configuration editor.
+- `src/client/` contains browser-only implementation.
   - `api/` holds the requests to the server, and `state/` what the page knows and how it changes. Neither touches the
     DOM; ESLint enforces it.
   - `ui/` holds [Preact](https://preactjs.com/) components, which read the signals in `state/` and call its actions.

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'wetty-';
-const CACHE = `${CACHE_PREFIX}v2`;
+const CACHE = `${CACHE_PREFIX}v3`;
 const STATIC_ASSETS = [
   './',
   './client/wetty.js',
@@ -8,9 +8,6 @@ const STATIC_ASSETS = [
   './client/favicon-alert.svg',
   './client/manifest.json',
   './client/wetty.svg',
-  './client/xterm_config/functionality.js',
-  './client/xterm_config/index.html',
-  './client/xterm_config/style.css',
 ];
 const STATIC_URLS = new Set(STATIC_ASSETS.map((asset) => new URL(asset, globalThis.registration.scope).href));
 

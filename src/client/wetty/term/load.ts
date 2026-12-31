@@ -1,6 +1,6 @@
 import type { Options } from './options';
 
-/** The background is the page's own, `--background` in tokens.css. */
+/** The background is the page's own, `--background` in tokens.scss. */
 export const defaultOptions: Options = {
   xterm: { fontSize: 14, theme: { background: '#0a0d14' } },
   wettyVoid: 0,

@@ -1,3 +1,6 @@
+import { togglePanel } from '../../state/page';
+import { inSettings } from './configuration';
+
 type ControlStatus = 'idle' | 'armed';
 
 interface ControlState {
@@ -40,7 +43,7 @@ export function createTerminalControls(
   }
 
   function handleControlKeyUp(event: KeyboardEvent): void {
-    if (state.status !== 'armed') return;
+    if (state.status !== 'armed' || inSettings(event)) return;
     const targetTerm = windowTarget.wetty_term;
     if (event.key.length === 1 && /^[a-zA-Z0-9]$/.exec(event.key)) {
       targetTerm?.input(String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64), false);
@@ -66,21 +69,13 @@ export function createTerminalControls(
     windowTarget.wetty_term?.focus();
   }
 
-  function toggleFunctions(): void {
-    const element = documentTarget.querySelector('div#functions > div.onscreen-buttons');
-    if (element?.classList.contains('active')) {
-      element.classList.remove('active');
-    } else {
-      element?.classList.add('active');
-      documentTarget.querySelector('#options')?.classList.remove('opened');
-    }
-  }
-
   function install(): void {
     if (installed) return;
     installed = true;
     documentTarget.addEventListener('keyup', handleControlKeyUp);
-    windowTarget.toggleFunctions = toggleFunctions;
+    windowTarget.toggleFunctions = () => {
+      togglePanel('keys');
+    };
     windowTarget.toggleCTRL = toggleCTRL;
     windowTarget.pressESC = () => {
       press('\x1B');

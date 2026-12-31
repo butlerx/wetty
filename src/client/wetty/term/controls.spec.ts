@@ -3,6 +3,7 @@ import 'mocha';
 import { JSDOM } from 'jsdom';
 import * as sinon from 'sinon';
 
+import { panel } from '../../state/page';
 import { createTerminalControls, type TerminalControls } from './controls';
 
 interface FakeTerminal {
@@ -18,8 +19,7 @@ describe('terminal controls lifecycle', () => {
   beforeEach(() => {
     dom = new JSDOM(`
       <button id="onscreen-ctrl"></button>
-      <div id="functions"><div class="onscreen-buttons"></div></div>
-      <div id="options" class="opened"></div>
+      <div id="options"><input /></div>
     `);
     windowTarget = dom.window as unknown as Window;
     controls = createTerminalControls(windowTarget, dom.window.document);
@@ -59,10 +59,21 @@ describe('terminal controls lifecycle', () => {
     expect(dom.window.document.querySelector('#onscreen-ctrl')?.classList.contains('active')).to.equal(false);
 
     windowTarget.toggleFunctions?.();
-    expect(dom.window.document.querySelector('.onscreen-buttons')?.classList.contains('active')).to.equal(true);
-    expect(dom.window.document.querySelector('#options')?.classList.contains('opened')).to.equal(false);
+    expect(panel.value).to.equal('keys');
     windowTarget.toggleFunctions?.();
-    expect(dom.window.document.querySelector('.onscreen-buttons')?.classList.contains('active')).to.equal(false);
+    expect(panel.value).to.equal(undefined);
+  });
+
+  it('leaves a latched CTRL alone while the visitor types in the settings', () => {
+    const terminal: FakeTerminal = { focus: sinon.spy(), input: sinon.spy() };
+    windowTarget.wetty_term = terminal;
+    windowTarget.toggleCTRL?.();
+    dom.window.document
+      .querySelector('input')
+      ?.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'a', bubbles: true }));
+    expect(terminal.input.called).to.equal(false);
+    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'a' }));
+    expect(terminal.input.calledOnceWith('\x01', false)).to.equal(true);
   });
 
   it('clears latched CTRL state and delayed input during disposal', () => {
