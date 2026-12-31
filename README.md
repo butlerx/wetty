@@ -168,6 +168,9 @@ docker run --rm -p 3000:3000 wettyoss/wetty --ssh-host=<YOUR-IP>
 and you will be able to open a ssh session to the host given by `YOUR-IP` under the URL
 [http://localhost:3000](http://localhost:3000).
 
+The image has no Node.js. If yours is built on it and needs Node.js, or runs `node ./build/main.js`, use a tag that ends
+in `-node`, such as `wettyoss/wetty:latest-node`.
+
 It is recommended to drive WeTTY behind a reverse proxy to have HTTPS security and possibly Let’s Encrypt support.
 Popular containers to achieve this are [nginx-proxy](https://github.com/nginx-proxy/nginx-proxy) and
 [traefik](https://traefik.io/traefik/). For traefik there is an example compose file, `containers/compose.traefik.yaml`.

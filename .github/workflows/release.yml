@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       publish_binaries:
-        description: Attach the standalone programs to the GitHub release; disable for tags that predate them
+        description: Publish the standalone programs and the -node image; disable for tags that predate them
         type: boolean
         default: true
 permissions:
@@ -186,3 +186,23 @@ jobs:
       push: true
       tag: ${{ needs.release-ref.outputs.tag_name }}
       ref: ${{ needs.release-ref.outputs.sha }}
+
+  docker-node:
+    name: Node.js Docker Publish
+    needs: release-ref
+    # Older tags have no Dockerfile for it: theirs was the Node.js image.
+    if: >-
+      ${{ !cancelled() && needs.release-ref.result == 'success' &&
+          (github.event_name != 'workflow_dispatch' || inputs.publish_binaries) }}
+    uses: ./.github/workflows/docker.workflow.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      packages: write
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    with:
+      push: true
+      tag: ${{ needs.release-ref.outputs.tag_name }}
+      ref: ${{ needs.release-ref.outputs.sha }}
+      suffix: -node

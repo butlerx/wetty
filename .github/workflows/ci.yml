@@ -76,3 +76,14 @@ jobs:
       packages: write
     with:
       push: false
+
+  validate-docker-node:
+    name: Validate Node.js Docker Build
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/docker.workflow.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: false
+      suffix: -node

@@ -1,6 +1,6 @@
 import 'mocha';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect } from 'chai';
@@ -180,7 +180,7 @@ describe('release source selection', () => {
 
   it('passes the resolved release SHA to publishing and reusable artifact builds', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
-    expect(workflow.match(/ref: \$\{\{ needs\.release-ref\.outputs\.sha \}\}/g)).to.have.length(4);
+    expect(workflow.match(/ref: \$\{\{ needs\.release-ref\.outputs\.sha \}\}/g)).to.have.length(5);
     expect(readFileSync('.github/workflows/addon.workflow.yml', 'utf8')).to.match(/ref: \$\{\{ inputs\.ref \}\}/);
     const docker = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
     expect(docker.match(/ref: \$\{\{ inputs\.ref \}\}/g)).to.have.length(2);
@@ -191,9 +191,20 @@ describe('release source selection', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
     expect(workflow).to.include("github.event_name == 'workflow_dispatch'");
     expect(workflow).to.include("github.ref == 'refs/heads/main'");
-    expect(workflow.match(/!cancelled\(\) && needs\.release-ref\.result == 'success'/g)).to.have.length(5);
+    expect(workflow.match(/!cancelled\(\) && needs\.release-ref\.result == 'success'/g)).to.have.length(6);
     expect(workflow).to.include("needs.addon.result == 'success'");
     expect(workflow).to.include("needs.binary.result == 'success'");
+  });
+
+  it('publishes and validates both container images, under tags that differ', () => {
+    for (const name of ['ci', 'release']) {
+      const workflow = readFileSync(`.github/workflows/${name}.yml`, 'utf8');
+      expect(workflow.match(/uses: \.\/\.github\/workflows\/docker\.workflow\.yml/g), name).to.have.length(2);
+      expect(workflow.match(/suffix: -node$/gm), name).to.have.length(1);
+    }
+    for (const suffix of ['', '-node']) expect(existsSync(`containers/wetty${suffix}/Dockerfile`)).to.equal(true);
+    const docker = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
+    expect(docker.match(/suffix=\$\{\{ inputs\.suffix \}\},onlatest=true/g)).to.have.length(2);
   });
 
   it('builds the standalone program for every platform the addon is built for', () => {
