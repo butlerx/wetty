@@ -136,6 +136,15 @@ function button(text: string, action: () => void): HTMLButtonElement {
   return node;
 }
 
+function ratioInput(): HTMLInputElement {
+  const input = element('input', 'workspace-ratio');
+  input.type = 'range';
+  input.min = '5';
+  input.max = '95';
+  input.step = '5';
+  return input;
+}
+
 /** Reorder children only when necessary, keeping terminal DOM intact on polls. */
 function children(parent: HTMLElement, next: HTMLElement[]): void {
   const wanted = new Set(next);
@@ -440,14 +449,14 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
         }),
       );
       node.append(heading, terminalContainer);
-      node.addEventListener('focusin', () => {
+      const focus = (event: Event): void => {
         registry.activate(id);
+        // A button makes a request of its own, which one to focus the pane would block.
+        if ((event.target as Element).closest('button') !== null) return;
         if (activeWindow()?.focused_block_id !== id) perform({ type: 'focus_block', block_id: id });
-      });
-      node.addEventListener('pointerdown', () => {
-        registry.activate(id);
-        if (activeWindow()?.focused_block_id !== id) perform({ type: 'focus_block', block_id: id });
-      });
+      };
+      node.addEventListener('focusin', focus);
+      node.addEventListener('pointerdown', focus);
       paneNodes.set(id, node);
       registry.get(id, selected ?? '', terminalContainer);
     }
@@ -486,7 +495,9 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     ) {
       return element('p', 'workspace-placeholder', 'Empty or unsupported layout. No remote panes were changed.');
     }
-    const splitKey = `${key}/${split.split_id ?? 'split'}`;
+    // By its own id where it has one, so it stays the same when the layout around it changes.
+    const ownKey = `${win.window_id}/${split.split_id ?? ''}`;
+    const splitKey = split.split_id === undefined || used.has(ownKey) ? `${key}/split` : ownKey;
     used.add(splitKey);
     let wrapper = layouts.get(splitKey);
     if (wrapper === undefined) {
@@ -499,19 +510,22 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     const ratio = Number.isFinite(split.ratio) ? Math.min(0.95, Math.max(0.05, split.ratio)) : 0.5;
     before.style.flex = `${String(ratio)} 1 0`;
     after.style.flex = `${String(1 - ratio)} 1 0`;
-    const divider =
-      wrapper.querySelector<HTMLElement>(':scope > .workspace-divider') ?? element('label', 'workspace-divider');
+    let divider = wrapper.querySelector<HTMLElement>(':scope > .workspace-divider');
+    if (divider === null) {
+      divider = element('label', 'workspace-divider');
+      divider.append(element('span', 'workspace-ratio-label'), ratioInput());
+    }
     const beforeId = firstBlock(split.before);
     const afterId = firstBlock(split.after);
-    const input = element('input', 'workspace-ratio');
-    input.type = 'range';
-    input.min = '5';
-    input.max = '95';
-    input.step = '5';
-    input.value = String(Math.round(ratio * 100));
+    const percent = String(Math.round(ratio * 100));
+    const label = divider.querySelector('.workspace-ratio-label');
+    if (label !== null) label.textContent = `${percent}%`;
+    // The same input each time, so the keyboard stays on it from one step to the next.
+    const input = divider.querySelector<HTMLInputElement>('.workspace-ratio') ?? ratioInput();
+    input.value = percent;
     input.setAttribute('aria-label', `Resize ${split.direction} split`);
     input.disabled = beforeId === undefined || afterId === undefined;
-    input.addEventListener('change', () => {
+    input.onchange = () => {
       if (beforeId === undefined || afterId === undefined) return;
       perform({
         type: 'resize_pane',
@@ -520,8 +534,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
         direction: split.direction,
         ratio: Number(input.value) / 100,
       });
-    });
-    divider.replaceChildren(element('span', 'workspace-ratio-label', `${String(Math.round(ratio * 100))}%`), input);
+    };
     children(wrapper, [before, divider, after]);
     return wrapper;
   }
@@ -558,6 +571,7 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
     if (next.session_id !== selected || !Number.isFinite(next.revision)) throw new Error('Invalid session view');
     if (view !== undefined && next.revision <= view.revision) return;
     view = next;
+    const slider = document.activeElement?.closest<HTMLElement>('.workspace-ratio');
     const live = new Set<string>();
     const used = new Set<string>();
     const wantedPanels: HTMLElement[] = [];
@@ -639,6 +653,8 @@ export function mountWorkspace(root: HTMLElement, auth: VisitAuth, createPane: P
       wantedPanels.push(empty);
     }
     children(content, wantedPanels);
+    // Moving a node in the document takes the focus from it.
+    if (slider?.isConnected === true && document.activeElement !== slider) slider.focus();
     registry.activate(activeWindow()?.focused_block_id);
     for (const layer of activeWindow()?.layers ?? []) {
       for (const block of layer.blocks ?? []) registry.find(block.block_id)?.fit();

@@ -103,7 +103,9 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       },
       createFileDownloader: () => new FileDownloader(),
       createFlowControl: () => new FlowControlClient(),
-      enableMobileKeyboard: () => undefined,
+      enableMobileKeyboard: () => {
+        mobileKeyboard(container);
+      },
       showConnected: () => {
         status.hidden = true;
       },
@@ -160,7 +162,9 @@ function openTerminal(token?: string): void {
     createTerminal: () => terminal(socket, notifier),
     createFileDownloader: () => new FileDownloader(),
     createFlowControl: () => new FlowControlClient(),
-    enableMobileKeyboard: mobileKeyboard,
+    enableMobileKeyboard: () => {
+      mobileKeyboard();
+    },
     showConnected: () => {
       if (overlay !== null) overlay.style.display = 'none';
     },
@@ -218,7 +222,6 @@ async function openVisit(): Promise<void> {
   document.body.setAttribute('data-authenticated', 'true');
   if (backend.backend === 'rex') {
     const workspace = mountWorkspace(host, auth, createPane);
-    mobileKeyboard();
     window.addEventListener('beforeunload', beforeUnloadHandler);
     disposeUI = () => {
       workspace.dispose();

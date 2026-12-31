@@ -240,6 +240,59 @@ describe('Rex workspace', () => {
     });
   });
 
+  it('splits or closes an unfocused pane on the first click', async () => {
+    current.revision += 1;
+    current.windows![0].focused_block_id = 'elsewhere';
+    await refresh();
+    const split = root.querySelector<HTMLButtonElement>('[data-block-id="b1"] button')!;
+    split.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+    split.focus();
+    split.click();
+    await flush();
+    const posts = requests.filter(({ init }) => init?.method === 'POST' && body(init) !== '{}');
+    const sent = posts.map(({ init }) => body(init)).filter((text) => text.includes('b1'));
+    expect(sent.map((text) => JSON.parse(text) as unknown)).to.deep.equal([
+      { type: 'new_split', block_id: 'b1', direction: 'horizontal' },
+    ]);
+  });
+
+  it('keeps keyboard focus on a split slider through resizes and layout changes', async () => {
+    const inner = {
+      split: {
+        split_id: 'sp1',
+        direction: 'horizontal' as const,
+        ratio: 0.5,
+        before: { block_id: 'b1' },
+        after: { block_id: 'b3' },
+      },
+    };
+    const layer = current.windows![0].layers![0];
+    current.revision += 1;
+    layer.layout = inner;
+    layer.blocks!.push(
+      { block_id: 'b3', creator_name: 'com.superlogical.terminal' },
+      { block_id: 'b4', creator_name: 'com.superlogical.terminal' },
+    );
+    await refresh();
+    const slider = root.querySelector<HTMLInputElement>('input[type="range"]')!;
+    slider.focus();
+    slider.value = '55';
+    slider.dispatchEvent(new dom.window.Event('change'));
+    await flush();
+    expect(document.activeElement).to.equal(slider);
+
+    // Another client splits the window around it.
+    current = structuredClone(current);
+    current.revision += 1;
+    current.windows![0].layers![0].layout = {
+      split: { split_id: 'sp2', direction: 'vertical', ratio: 0.5, before: { block_id: 'b4' }, after: inner },
+    };
+    clock.tick(2000);
+    await flush();
+    expect(root.querySelectorAll('input[type="range"]')).to.have.length(2);
+    expect(document.activeElement).to.equal(slider);
+  });
+
   it('disposes only removed panes, renders unsupported blocks/floating layers safely, and never closes remote panes on teardown', async () => {
     current.revision += 1;
     current.windows![0].layers = [
