@@ -1,7 +1,7 @@
 /** Building blocks shared by everything WeTTY draws around a terminal. */
 
 /** Line icons on a 16 px grid, as the paths and circles of their SVG. */
-const ICONS = {
+export const ICONS = {
   chevron: 'M6 4l4 4-4 4',
   close: 'M4 4l8 8M12 4l-8 8',
   newSession:

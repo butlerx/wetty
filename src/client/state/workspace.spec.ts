@@ -32,7 +32,7 @@ describe('workspace state', () => {
   let screen: sinon.SinonStubbedInstance<WorkspaceScreen>;
   let workspace: Workspace;
 
-  const tree = (): Tree => screen.updateTree.lastCall.args[0];
+  const tree = (): Tree => workspace.tree.value;
 
   async function start(): Promise<void> {
     workspace.start();
@@ -58,7 +58,6 @@ describe('workspace state', () => {
       undo: sinon.stub<[], Promise<SessionView>>().resolves(session('two', 3)),
     };
     screen = {
-      updateTree: sinon.stub(),
       show: sinon.stub(),
       clear: sinon.stub(),
       notify: sinon.stub(),

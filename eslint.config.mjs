@@ -444,7 +444,18 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/dom', '**/sidebar', '**/stage', '**/toast', '**/registry', '**/divider', '@xterm/*'],
+              group: [
+                'preact',
+                'preact/*',
+                '**/ui/**',
+                '**/dom',
+                '**/sidebar',
+                '**/stage',
+                '**/toast',
+                '**/registry',
+                '**/divider',
+                '@xterm/*',
+              ],
               message: 'State must not depend on what draws it.',
             },
           ],

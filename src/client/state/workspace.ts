@@ -1,6 +1,8 @@
 /** Which sessions there are, which is open, and every change to them. Knows nothing of the page. */
+import { computed, signal, type ReadonlySignal } from '@preact/signals';
+
 import { AuthenticationRequired } from '../wetty/auth';
-import { blocksOf, nameOfPane, nameOfTab, treeSession, type Tree } from './tree';
+import { blocksOf, nameOfPane, nameOfTab, treeSession, type Summaries, type Tree } from './tree';
 import type { WorkspaceApi } from '../api/workspace';
 import type { Action, PaneSummary, RexBlock, RexWindow, SessionSummary, SessionView } from '../wetty/workspace/types';
 
@@ -24,7 +26,6 @@ const RENAMES: ReadonlySet<Action['type']> = new Set(['new_window', 'new_split',
 
 /** Where a workspace is shown. */
 export interface WorkspaceScreen {
-  updateTree(tree: Tree): void;
   /** Shows a session's panes. The same view again puts back what the visitor moved. */
   show(view: SessionView): void;
   /** Lets go of every pane: another session is on its way, or there is none. */
@@ -38,6 +39,8 @@ export interface WorkspaceScreen {
 }
 
 export interface Workspace {
+  /** Every session and its tabs, for the sidebar. */
+  readonly tree: ReadonlySignal<Tree>;
   start(): void;
   dispose(): void;
   paneTitle(block: RexBlock): string;
@@ -54,33 +57,29 @@ export interface Workspace {
 
 export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Workspace {
   /** What runs in each pane, as of the last list of sessions. */
-  let summaries = new Map<string, PaneSummary>();
+  const summaries = signal<Summaries>(new Map<string, PaneSummary>());
   let disposed = false;
   const isDisposed = (): boolean => disposed;
-  let sessions: SessionSummary[] = [];
+  const sessions = signal<SessionSummary[]>([]);
   let listed = false;
-  let selected: string | undefined;
-  let view: SessionView | undefined;
+  const selected = signal<string | undefined>(undefined);
+  const view = signal<SessionView | undefined>(undefined);
   let generation = 0;
   let polling = false;
   let offline = false;
   let pending = 0;
   let queue: Promise<void> = Promise.resolve();
   let held = false;
-  let creating = false;
+  const creating = signal(false);
   // One failure stops the automatic session; the visitor can still ask for it.
   let createFailed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const tree = (): Tree => ({
-    sessions: sessions.map((session) => treeSession(session, view, summaries)),
-    selected,
-    creating,
-  });
-
-  function updateTree(): void {
-    screen.updateTree(tree());
-  }
+  const tree = computed<Tree>(() => ({
+    sessions: sessions.value.map((session) => treeSession(session, view.value, summaries.value)),
+    selected: selected.value,
+    creating: creating.value,
+  }));
 
   function message(error: unknown): string | undefined {
     if (isDisposed() || error instanceof AuthenticationRequired) return undefined;
@@ -90,43 +89,43 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   /** Lets go of the open session until another view arrives. */
   function leave(id: string | undefined): void {
     generation += 1;
-    selected = id;
-    view = undefined;
+    selected.value = id;
+    view.value = undefined;
     screen.clear('loading');
-    updateTree();
   }
 
   function choose(id: string): void {
-    if (id === selected) return;
+    if (id === selected.value) return;
     leave(id);
     void refresh().catch(reportAction);
   }
 
   function render(next: SessionView): void {
-    view = next;
+    view.value = next;
     screen.show(next);
-    updateTree();
   }
 
   /** Shows a view the server sent, unless it is older than the one on show. */
   function reconcile(next: SessionView): void {
-    if (next.session_id !== selected || !Number.isFinite(next.revision)) throw new Error('Invalid session view');
-    if (view !== undefined && next.revision <= view.revision) return;
+    if (next.session_id !== selected.value || !Number.isFinite(next.revision)) {
+      throw new Error('Invalid session view');
+    }
+    if (view.value !== undefined && next.revision <= view.value.revision) return;
     render(next);
   }
 
   function open(next: SessionView): void {
-    if (next.session_id !== selected) leave(next.session_id);
+    if (next.session_id !== selected.value) leave(next.session_id);
     // Even at the same revision, so what a failed request left behind goes.
     else generation += 1;
-    if (!sessions.some((session) => session.session_id === next.session_id)) {
-      sessions = [...sessions, { session_id: next.session_id, label: next.label }];
+    if (!sessions.value.some((session) => session.session_id === next.session_id)) {
+      sessions.value = [...sessions.value, { session_id: next.session_id, label: next.label }];
     }
     reconcile(next);
   }
 
   function focusTerminal(): void {
-    const win = view?.windows?.find((item) => item.window_id === view?.active_window_id);
+    const win = view.value?.windows?.find((item) => item.window_id === view.value?.active_window_id);
     if (win?.focused_block_id !== undefined) screen.focus(win.focused_block_id);
   }
 
@@ -144,7 +143,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
       } catch (error) {
         reportAction(error);
         // Puts back a split that was dragged.
-        if (!isDisposed() && view !== undefined) render(view);
+        if (!isDisposed() && view.value !== undefined) render(view.value);
       } finally {
         pending -= 1;
       }
@@ -155,10 +154,12 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
 
   /** Whether what an action closes is still there: a second click on a close button may find it gone. */
   function stillOpen(sessionId: string, action: Action): boolean {
-    if (view?.session_id !== sessionId) return true;
-    if (action.type === 'close_window') return view.windows?.some((w) => w.window_id === action.window_id) ?? false;
+    if (view.value?.session_id !== sessionId) return true;
+    if (action.type === 'close_window') {
+      return view.value.windows?.some((win) => win.window_id === action.window_id) ?? false;
+    }
     if (action.type === 'close_block') {
-      return (view.windows ?? []).flatMap(blocksOf).some((block) => block.block_id === action.block_id);
+      return (view.value.windows ?? []).flatMap(blocksOf).some((block) => block.block_id === action.block_id);
     }
     return true;
   }
@@ -166,7 +167,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   function closedName(sessionId: string, action: Action): string | undefined {
     if (action.type === 'close_block') return 'the pane';
     if (action.type !== 'close_window') return undefined;
-    const session = tree().sessions.find((item) => item.id === sessionId);
+    const session = tree.value.sessions.find((item) => item.id === sessionId);
     return `“${session?.tabs.find((tab) => tab.id === action.window_id)?.label ?? 'the tab'}”`;
   }
 
@@ -181,10 +182,10 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
       const opens = action.type === 'focus_window' || action.type === 'new_window';
       const next = await api.act(id, action);
       if (isDisposed()) return;
-      if (opens || id === selected) open(next);
+      if (opens || id === selected.value) open(next);
       if (closed !== undefined) offerUndo(`Closed ${closed}`);
-      if (id !== selected || RENAMES.has(action.type)) await updateList();
-      if (id === selected && TAKES_KEYBOARD.has(action.type)) focusTerminal();
+      if (id !== selected.value || RENAMES.has(action.type)) await updateList();
+      if (id === selected.value && TAKES_KEYBOARD.has(action.type)) focusTerminal();
     });
   }
 
@@ -199,9 +200,8 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   }
 
   async function newSession(): Promise<void> {
-    if (creating) return;
-    creating = true;
-    updateTree();
+    if (creating.value) return;
+    creating.value = true;
     await mutate(async () => {
       createFailed = true;
       const next = await api.create();
@@ -211,23 +211,21 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
       await updateList();
       focusTerminal();
     });
-    creating = false;
+    creating.value = false;
     if (isDisposed()) return;
-    if (createFailed && sessions.length === 0) screen.clear('empty');
-    updateTree();
+    if (createFailed && sessions.value.length === 0) screen.clear('empty');
   }
 
   async function deleteSession(id: string): Promise<void> {
     await mutate(async () => {
-      const session = sessions.find((item) => item.session_id === id);
+      const session = sessions.value.find((item) => item.session_id === id);
       if (session === undefined) return;
-      const name = treeSession(session, view, summaries).label;
+      const name = treeSession(session, view.value, summaries.value).label;
       await api.remove(id);
       if (isDisposed()) return;
-      sessions = sessions.filter((item) => item !== session);
-      if (id === selected) leave(undefined);
+      sessions.value = sessions.value.filter((item) => item !== session);
+      if (id === selected.value) leave(undefined);
       generation += 1;
-      updateTree();
       offerUndo(`Deleted “${name}”`);
       await updateList();
     });
@@ -236,7 +234,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
 
   /** There is always a session to type in: the first visit, and deleting the last one, start one. */
   async function ensureSession(): Promise<void> {
-    if (isDisposed() || sessions.length > 0 || createFailed || pending > 0 || !listed) return;
+    if (isDisposed() || sessions.value.length > 0 || createFailed || pending > 0 || !listed) return;
     await newSession();
   }
 
@@ -245,22 +243,20 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     const list = await api.list();
     if (isDisposed() || stamp !== generation) return;
     listed = true;
-    sessions = list.sessions;
-    const panes = sessions.flatMap((session) => session.tabs ?? []).flatMap((tab) => tab.panes ?? []);
-    const renamed = panes.some((pane) => JSON.stringify(pane) !== JSON.stringify(summaries.get(pane.block_id)));
-    summaries = new Map(panes.map((pane) => [pane.block_id, pane]));
-    if (renamed && view !== undefined && !held) screen.show(view);
-    const known = (id?: string | null): boolean => sessions.some((session) => session.session_id === id);
-    if (selected !== undefined && !known(selected)) leave(undefined);
-    if (selected === undefined && sessions.length > 0) {
-      choose(known(list.active_session_id) ? (list.active_session_id ?? '') : sessions[0].session_id);
-    } else {
-      updateTree();
+    sessions.value = list.sessions;
+    const panes = sessions.value.flatMap((session) => session.tabs ?? []).flatMap((tab) => tab.panes ?? []);
+    const renamed = panes.some((pane) => JSON.stringify(pane) !== JSON.stringify(summaries.value.get(pane.block_id)));
+    summaries.value = new Map(panes.map((pane) => [pane.block_id, pane]));
+    if (renamed && view.value !== undefined && !held) screen.show(view.value);
+    const known = (id?: string | null): boolean => sessions.value.some((session) => session.session_id === id);
+    if (selected.value !== undefined && !known(selected.value)) leave(undefined);
+    if (selected.value === undefined && sessions.value.length > 0) {
+      choose(known(list.active_session_id) ? (list.active_session_id ?? '') : sessions.value[0].session_id);
     }
   }
 
   async function refresh(): Promise<void> {
-    const id = selected;
+    const id = selected.value;
     const stamp = generation;
     if (id === undefined) return;
     const next = await api.view(id);
@@ -299,9 +295,9 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   }
 
   return {
+    tree,
     start(): void {
       screen.clear('loading');
-      updateTree();
       void poll();
     },
     dispose(): void {
@@ -310,17 +306,17 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
       generation += 1;
       clearTimeout(timer);
     },
-    paneTitle: (block) => nameOfPane(block, summaries).label,
-    tabTitle: (win, index) => nameOfTab(win, index, summaries).label,
+    paneTitle: (block) => nameOfPane(block, summaries.value).label,
+    tabTitle: (win, index) => nameOfTab(win, index, summaries.value).label,
     hold(value): void {
       held = value;
     },
-    act(action, sessionId = selected): void {
+    act(action, sessionId = selected.value): void {
       if (sessionId !== undefined) perform(sessionId, action);
     },
     selectSession: choose,
     selectTab(sessionId, id): void {
-      if (sessionId === selected && id === view?.active_window_id) focusTerminal();
+      if (sessionId === selected.value && id === view.value?.active_window_id) focusTerminal();
       else perform(sessionId, { type: 'focus_window', window_id: id });
     },
     newSession(): void {

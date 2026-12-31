@@ -18,7 +18,7 @@ function sourceFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = resolve(directory, entry.name);
     if (entry.isDirectory()) return sourceFiles(path);
-    return entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts') ? [path] : [];
+    return /\.tsx?$/.test(entry.name) && !entry.name.endsWith('.spec.ts') ? [path] : [];
   });
 }
 
@@ -26,7 +26,8 @@ const productionFiles = sourceFiles(sourceRoot);
 const productionFileSet = new Set(productionFiles);
 
 function sourceImports(path: string): SourceImport[] {
-  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const kind = path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, kind);
   const imports: SourceImport[] = [];
 
   function visit(node: ts.Node): void {
@@ -76,9 +77,9 @@ function sourceImports(path: string): SourceImport[] {
 function resolveSourceImport(importer: string, specifier: string): string | undefined {
   if (!specifier.startsWith('.')) return undefined;
 
-  const sourcePath = specifier.endsWith('.js') ? `${specifier.slice(0, -3)}.ts` : `${specifier}.ts`;
-  const candidate = resolve(dirname(importer), sourcePath);
-  if (productionFileSet.has(candidate)) return candidate;
+  const base = resolve(dirname(importer), specifier.replace(/\.js$/, ''));
+  const candidate = [`${base}.ts`, `${base}.tsx`].find((path) => productionFileSet.has(path));
+  if (candidate !== undefined) return candidate;
 
   const indexCandidate = resolve(dirname(importer), specifier, 'index.ts');
   return productionFileSet.has(indexCandidate) ? indexCandidate : undefined;
