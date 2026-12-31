@@ -1,24 +1,24 @@
 import '../assets/scss/styles.scss';
 
+import { mountWorkspace } from './ui/Workspace';
 import { mountAuth, VisitAuth } from './wetty/auth';
 import { disconnect } from './wetty/disconnect';
 import { overlay, terminal as terminalElement } from './wetty/disconnect/elements';
 import { verifyPrompt } from './wetty/disconnect/verify';
-import { iconButton, notice } from './wetty/dom';
+import { iconButton } from './wetty/dom';
 import { FileDownloader } from './wetty/download';
 import { responseError } from './wetty/errors';
 import { FlowControlClient } from './wetty/flowcontrol';
 import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
+import { paneFactory } from './wetty/pane';
 import './wetty/serviceWorker';
 import { createSettingsBar, installResize } from './wetty/sidebar';
 import { terminal, type Term } from './wetty/term/index';
-import { loadOptions } from './wetty/term/load';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
 import { installTooltips } from './wetty/tooltip';
 import { AUTH_REQUIRED, browserEnvironment, connect, transportMode } from './wetty/transport';
-import { mountWorkspace, type WorkspacePane } from './wetty/workspace';
 
 installTooltips();
 
@@ -59,126 +59,6 @@ function clearUI(): void {
 function paint(surround: HTMLElement | null | undefined, term: Term | undefined): void {
   const background = (term?.options.theme?.background ?? '').trim();
   surround?.style.setProperty('--pane', background || null);
-}
-
-function createPane(container: HTMLElement, sessionId: string, blockId: string): WorkspacePane {
-  const retry = document.createElement('button');
-  retry.type = 'button';
-  retry.textContent = 'Reconnect';
-  retry.addEventListener('click', begin);
-  const card = notice('div', retry);
-  card.element.hidden = true;
-  container.after(card.element);
-  let term: Term | undefined;
-  let socket: ReturnType<typeof connect> | undefined;
-  let controller: ReturnType<typeof createSessionController> | undefined;
-  let active = false;
-  let disposed = false;
-  let disconnected = false;
-  let wantsFocus = false;
-  const observer = new ResizeObserver(() => {
-    term?.resizeTerm();
-  });
-  observer.observe(container);
-
-  // Another pane's settings are this one's too.
-  function onOptions(): void {
-    if (term === undefined) return;
-    if (!active) {
-      const { cols: _cols, rows: _rows, ...options } = loadOptions().xterm;
-      term.options = options;
-      term.resizeTerm();
-    }
-    paint(container.parentElement, term);
-  }
-  window.addEventListener('wetty:options', onOptions);
-
-  function lost(reason?: string): void {
-    if (disposed) return;
-    socket?.close?.();
-    if (reason === AUTH_REQUIRED) {
-      auth.expire();
-      return;
-    }
-    disconnected = true;
-    card.show('Disconnected', reason ?? 'The connection was lost. What runs in this pane keeps running.');
-    card.element.hidden = false;
-  }
-
-  function begin(): void {
-    if (disposed || auth.token === undefined) return;
-    controller?.dispose();
-    socket?.close?.();
-    disconnected = false;
-    card.element.hidden = true;
-    const connection = connect(base, mode, browserEnvironment(), { token: auth.token, sessionId, blockId });
-    socket = connection;
-    controller = createSessionController({
-      socket: connection,
-      windowTarget: { addEventListener: () => undefined, removeEventListener: () => undefined },
-      beforeUnloadHandler: () => undefined,
-      createTerminal: () => {
-        term = terminal(connection, notifier, container);
-        paint(container.parentElement, term);
-        if (active && term !== undefined) {
-          term.activate();
-          window.wetty_term = term;
-          if (wantsFocus) term.focus();
-        }
-        wantsFocus = false;
-        return term;
-      },
-      createFileDownloader: () => new FileDownloader(),
-      createFlowControl: () => new FlowControlClient(),
-      enableMobileKeyboard: () => {
-        mobileKeyboard(container);
-      },
-      showConnected: () => {
-        card.element.hidden = true;
-      },
-      showDisconnected: lost,
-      setTerminalReference: () => undefined,
-      clearTerminalReference: (reference) => {
-        if (window.wetty_term === reference) window.wetty_term = undefined;
-        term = undefined;
-      },
-    });
-  }
-
-  begin();
-  return {
-    element: container,
-    activate(value): void {
-      active = value;
-      if (disposed || term === undefined) return;
-      if (active) {
-        term.activate();
-        window.wetty_term = term;
-      } else {
-        term.deactivate();
-        if (window.wetty_term === term) window.wetty_term = undefined;
-      }
-    },
-    fit(): void {
-      term?.resizeTerm();
-    },
-    focus(): void {
-      wantsFocus = term === undefined;
-      term?.focus();
-    },
-    reconnect(): void {
-      if (disconnected) begin();
-    },
-    dispose(): void {
-      if (disposed) return;
-      disposed = true;
-      observer.disconnect();
-      controller?.dispose();
-      socket?.close?.();
-      window.removeEventListener('wetty:options', onOptions);
-      card.element.remove();
-    },
-  };
 }
 
 /** Opens a PTY or SSH terminal; `token` is the visit's, when WeTTY signs visitors in. */
@@ -261,7 +141,7 @@ async function openVisit(): Promise<void> {
   if (backend.backend === 'rex') {
     if (sidebar === null) throw new Error('Sidebar missing');
     // Leaving needs no warning: Rex keeps everything running.
-    const workspace = mountWorkspace(host, auth, createPane, {
+    const workspace = mountWorkspace(host, auth, paneFactory({ base, mode, auth, notifier }), {
       account: backend.username,
       sidebar,
     });

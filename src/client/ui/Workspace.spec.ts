@@ -1,18 +1,14 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- required nodes in the fixed server-view fixture */
+import { signal, type Signal } from '@preact/signals';
 import { expect } from 'chai';
 import { JSDOM } from 'jsdom';
 import 'mocha';
 import * as sinon from 'sinon';
 
-import { VisitAuth } from './auth';
-import {
-  createPaneRegistry,
-  mountWorkspace,
-  type PaneFactory,
-  type SessionView,
-  type WorkspacePane,
-} from './workspace';
-import type { SessionSummary } from './workspace/types';
+import { VisitAuth } from '../wetty/auth';
+import { createPaneRegistry, type PaneFactory, type WorkspacePane } from '../wetty/workspace/registry';
+import { mountWorkspace } from './Workspace';
+import type { RexLayout, SessionSummary, SessionView } from '../wetty/workspace/types';
 
 const flush = async (): Promise<void> =>
   new Promise((resolve) => {
@@ -58,6 +54,8 @@ describe('Rex workspace', () => {
   let activations: Map<string, boolean>;
   let fits: Map<string, number>;
   let reconnects: Map<string, number>;
+  let focuses: string[];
+  let problems: Map<string, Signal<string | undefined>>;
   let workspaceError: Response | undefined;
   let sessions: SessionSummary[] | undefined;
   let listError: boolean;
@@ -78,6 +76,8 @@ describe('Rex workspace', () => {
     activations = new Map();
     fits = new Map();
     reconnects = new Map();
+    focuses = [];
+    problems = new Map();
     workspaceError = undefined;
     sessions = undefined;
     listError = false;
@@ -125,8 +125,14 @@ describe('Rex workspace', () => {
       const output = document.createElement('pre');
       output.textContent = `output for ${blockId}`;
       container.append(output);
+      const problem = signal<string | undefined>(undefined);
+      problems.set(blockId, problem);
       return {
-        element: container,
+        problem,
+        background: signal('#123456'),
+        focus(): void {
+          focuses.push(blockId);
+        },
         activate(active): void {
           activations.set(blockId, active);
         },
@@ -160,7 +166,9 @@ describe('Rex workspace', () => {
     within.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   const tabs = (): HTMLButtonElement[] =>
     Array.from(sidebar.querySelectorAll<HTMLButtonElement>('.tree-tab .tree-label'));
-  const panels = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.workspace-window'));
+  const pane = (id: string): HTMLElement => root.querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+  const hidden = (): boolean[] =>
+    Array.from(root.querySelectorAll<HTMLElement>('.workspace-pane'), (node) => node.hidden !== false);
   const posts = (): unknown[] =>
     requests
       .filter(({ path, init }) => init?.method === 'POST' && path.startsWith('/wetty/workspace/'))
@@ -181,7 +189,7 @@ describe('Rex workspace', () => {
     }
     expect(tabs().map((tab) => tab.querySelector('.tree-name')?.textContent)).to.deep.equal(['Window 1', 'Window 2']);
     expect(tabs().map((tab) => tab.getAttribute('aria-current'))).to.deep.equal(['page', null]);
-    expect(panels().map((panel) => panel.hidden)).to.deep.equal([false, true]);
+    expect(hidden()).to.deep.equal([false, true]);
     for (const button of document.querySelectorAll('.icon-button')) {
       expect(button.getAttribute('aria-label'))
         .to.be.a('string')
@@ -244,22 +252,20 @@ describe('Rex workspace', () => {
     expect(first?.querySelector('pre')).to.equal(output);
     expect(creations.get('b1')).to.equal(1);
     expect(creations.get('b3')).to.equal(1);
-    expect(root.querySelector<HTMLElement>('[data-direction="horizontal"] > .workspace-pane')?.style.flexGrow).to.equal(
-      '0.6',
-    );
+    expect(pane('b1').style.width).to.equal('calc(60% - 4.8px)');
     // Closing its sibling gives the pane the whole tab again.
     current.revision += 1;
     current.windows![0].layers![0].layout = { block_id: 'b1' };
     current.windows![0].layers![0].blocks!.pop();
     await refresh();
     expect(root.querySelector('[data-block-id="b1"]')).to.equal(first);
-    expect((first as HTMLElement).style.flex).to.equal('');
+    expect(pane('b1').style.width).to.equal('100%');
     tabs()[1].click();
     await flush();
     expect(activations.get('b1')).to.equal(false);
     expect(activations.get('b2')).to.equal(true);
     expect(creations.get('b2')).to.equal(1);
-    expect(panels()[0].hidden).to.equal(true);
+    expect(hidden()).to.deep.equal([true, false]);
     expect(fits.get('b2')).to.be.greaterThan(0);
   });
 
@@ -281,6 +287,7 @@ describe('Rex workspace', () => {
     for (let step = 0; step < 3; step += 1) {
       divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     }
+    await flush();
     expect(divider.getAttribute('aria-valuenow')).to.equal('65');
     clock.tick(250);
     await flush();
@@ -392,13 +399,14 @@ describe('Rex workspace', () => {
     pointer('pointerdown', 500);
     pointer('pointermove', 600);
     pointer('pointermove', 700);
-    const pane = root.querySelector<HTMLElement>('[data-block-id="b1"]')!;
-    expect(pane.style.flexGrow).to.equal('0.7');
+    await flush();
+    expect(divider.getAttribute('aria-valuenow')).to.equal('70');
+    expect(pane('b1').style.width).to.equal('calc(70% - 5.6px)');
     // A poll meanwhile doesn't take the border out of the visitor's hand.
     current = structuredClone(current);
     current.revision += 1;
     await refresh();
-    expect(pane.style.flexGrow).to.equal('0.7');
+    expect(divider.getAttribute('aria-valuenow')).to.equal('70');
     expect(posts()).to.deep.equal([]);
     pointer('pointerup', 700);
     await flush();
@@ -407,9 +415,132 @@ describe('Rex workspace', () => {
     ]);
   });
 
+  it('never moves a terminal in the document, whatever becomes of the layout', async () => {
+    const terminal = 'com.superlogical.terminal';
+    const moved: Node[] = [];
+    const layer = current.windows![0].layers![0];
+    current.revision += 1;
+    layer.blocks = ['b1', 'b3', 'b4'].map((id) => ({ block_id: id, creator_name: terminal }));
+    const three = (a: string, b: string, c: string): RexLayout => ({
+      split: {
+        split_id: `s-${a}`,
+        direction: 'horizontal',
+        ratio: 0.5,
+        before: { block_id: a },
+        after: { split: { direction: 'vertical', ratio: 0.5, before: { block_id: b }, after: { block_id: c } } },
+      },
+    });
+    layer.layout = three('b1', 'b3', 'b4');
+    await refresh();
+    const nodes = ['b1', 'b2', 'b3', 'b4'].map(pane);
+    const observer = new dom.window.MutationObserver((records) => {
+      for (const record of records) moved.push(...Array.from(record.removedNodes));
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    const next = async (change: () => void): Promise<void> => {
+      current = structuredClone(current);
+      current.revision += 1;
+      change();
+      await refresh();
+    };
+    await next(() => {
+      current.windows![0].layers![0].layout = three('b4', 'b1', 'b3');
+    });
+    await next(() => {
+      current.windows!.reverse();
+    });
+    await next(() => {
+      // Another client takes a pane to the other tab.
+      const [second, first] = current.windows!;
+      first.layers![0].layout = { block_id: 'b1' };
+      second.layers![0].blocks!.push({ block_id: 'b3', creator_name: terminal });
+      second.layers![0].layout = three('b2', 'b3', 'b4');
+      second.layers![0].blocks!.push({ block_id: 'b4', creator_name: terminal });
+    });
+    observer.disconnect();
+    expect(['b1', 'b2', 'b3', 'b4'].map(pane)).to.deep.equal(nodes);
+    expect(moved.filter((node) => nodes.some((kept) => kept === node || kept.contains(node)))).to.deep.equal([]);
+    expect(disposals.size).to.equal(0);
+    expect(hidden()).to.deep.equal([false, true, true, true]);
+  });
+
+  it('gives the keyboard to the pane of a tab once that is on show', async () => {
+    tabs()[1].click();
+    await flush();
+    expect(focuses).to.deep.equal(['b2']);
+    expect(activations.get('b2')).to.equal(true);
+  });
+
+  it('puts a dragged split back when the server refuses it', async () => {
+    current.revision += 1;
+    current.windows![0].layers![0].layout = {
+      split: { direction: 'horizontal', ratio: 0.5, before: { block_id: 'b1' }, after: { block_id: 'b3' } },
+    };
+    current.windows![0].layers![0].blocks!.push({ block_id: 'b3', creator_name: 'com.superlogical.terminal' });
+    await refresh();
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    workspaceError = new Response('', { status: 503 });
+    divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await flush();
+    expect(divider.getAttribute('aria-valuenow')).to.equal('55');
+    clock.tick(250);
+    await flush();
+    expect(divider.getAttribute('aria-valuenow')).to.equal('50');
+  });
+
+  it('goes on after a split is closed while it is held', async () => {
+    current.revision += 1;
+    const layer = current.windows![0].layers![0];
+    layer.layout = {
+      split: { direction: 'horizontal', ratio: 0.5, before: { block_id: 'b1' }, after: { block_id: 'b3' } },
+    };
+    layer.blocks!.push({ block_id: 'b3', creator_name: 'com.superlogical.terminal' });
+    await refresh();
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    control('Close pane', pane('b3')).click();
+    current.windows![0].layers![0] = {
+      kind: 'tiled',
+      layout: { block_id: 'b1' },
+      blocks: [{ block_id: 'b1', creator_name: 'com.superlogical.terminal' }],
+    };
+    divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await flush();
+    expect(root.querySelector('[role="separator"]')).to.equal(null);
+    current = structuredClone(current);
+    current.revision += 1;
+    current.windows![0].label = 'After';
+    await refresh();
+    expect(tabs()[0].querySelector('.tree-name')?.textContent).to.equal('After');
+  });
+
+  it('zooms a pane over the rest, which keep their places', async () => {
+    current.revision += 1;
+    const [win] = current.windows!;
+    win.layers![0].layout = {
+      split: { direction: 'horizontal', ratio: 0.5, before: { block_id: 'b1' }, after: { block_id: 'b3' } },
+    };
+    win.layers![0].blocks!.push({ block_id: 'b3', creator_name: 'com.superlogical.terminal' });
+    win.zoomed_block_id = 'b3';
+    await refresh();
+    expect(pane('b3').style.width).to.equal('100%');
+    expect(pane('b1').style.width).to.equal('calc(50% - 4px)');
+    expect(pane('b1').classList.contains('behind')).to.equal(true);
+    control('Restore pane').click();
+    await flush();
+    expect(posts()).to.deep.equal([{ type: 'zoom_block', block_id: 'b3', zoom: false }]);
+  });
+
+  it('offers to connect a pane again where it was lost', async () => {
+    problems.get('b1')!.value = 'Gone';
+    await flush();
+    expect(pane('b1').querySelector('.notice-message')?.textContent).to.equal('Gone');
+    pane('b1').querySelector<HTMLElement>('.notice-action')!.click();
+    expect(reconnects.get('b1')).to.equal(1);
+    expect(pane('b1').style.getPropertyValue('--pane')).to.equal('#123456');
+  });
+
   it('closes a pane without asking, and offers to undo it', async () => {
-    const pane = root.querySelector('[data-block-id="b1"]')!;
-    control('Close pane', pane).click();
+    control('Close pane', pane('b1')).click();
     await flush();
     expect(posts()).to.deep.equal([{ type: 'close_block', block_id: 'b1' }]);
     const undo = root.querySelector<HTMLButtonElement>('.toast-action')!;
@@ -619,20 +750,31 @@ describe('Rex workspace', () => {
   it('isolates stable keyed pane activation and disposal', () => {
     const created: WorkspacePane[] = [];
     const registry = createPaneRegistry((container) => {
-      const pane = { element: container, activate: sinon.spy(), fit: sinon.spy(), dispose: sinon.spy() };
-      created.push(pane);
-      return pane;
+      expect(container.isConnected).to.equal(false);
+      const made = {
+        problem: signal(undefined),
+        background: signal(undefined),
+        activate: sinon.spy(),
+        fit: sinon.spy(),
+        focus: sinon.spy(),
+        reconnect: sinon.spy(),
+        dispose: sinon.spy(),
+      };
+      created.push(made);
+      return made;
     });
     const a = registry.get('a', 'session', document.createElement('div'));
     const b = registry.get('b', 'session', document.createElement('div'));
     expect(registry.get('a', 'session', document.createElement('div'))).to.equal(a);
-    expect(a.element).not.to.equal(b.element);
+    expect(a).not.to.equal(b);
     registry.activate('a');
-    registry.retain(new Set(['a']));
-    registry.dispose();
-    registry.dispose();
+    expect((a.activate as sinon.SinonSpy).lastCall.args).to.deep.equal([true]);
+    expect((b.activate as sinon.SinonSpy).lastCall.args).to.deep.equal([false]);
+    registry.remove('b');
+    registry.remove('b');
     expect(created).to.have.length(2);
     expect((b.dispose as sinon.SinonSpy).calledOnce).to.equal(true);
-    expect((a.dispose as sinon.SinonSpy).calledOnce).to.equal(true);
+    expect((a.dispose as sinon.SinonSpy).called).to.equal(false);
+    expect(registry.find('b')).to.equal(undefined);
   });
 });

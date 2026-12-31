@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import 'mocha';
 import * as sinon from 'sinon';
 
-import { createWorkspace, type Workspace, type WorkspaceScreen } from './workspace';
+import { createWorkspace, type Workspace } from './workspace';
 import type { WorkspaceApi } from '../api/workspace';
 import type { SessionView } from '../wetty/workspace/types';
 import type { Tree } from './tree';
@@ -29,7 +29,7 @@ const session = (id: string, revision = 1, windows = ['w1', 'w2']): SessionView 
 describe('workspace state', () => {
   let clock: sinon.SinonFakeTimers;
   let api: sinon.SinonStubbedInstance<WorkspaceApi>;
-  let screen: sinon.SinonStubbedInstance<WorkspaceScreen>;
+  let reconnect: sinon.SinonSpy;
   let workspace: Workspace;
 
   const tree = (): Tree => workspace.tree.value;
@@ -57,14 +57,8 @@ describe('workspace state', () => {
       remove: sinon.stub<[string], Promise<void>>().resolves(),
       undo: sinon.stub<[], Promise<SessionView>>().resolves(session('two', 3)),
     };
-    screen = {
-      show: sinon.stub(),
-      clear: sinon.stub(),
-      notify: sinon.stub(),
-      reconnected: sinon.stub(),
-      focus: sinon.stub(),
-    };
-    workspace = createWorkspace(api, screen);
+    reconnect = sinon.spy();
+    workspace = createWorkspace(api, reconnect);
   });
 
   afterEach(() => {
@@ -75,7 +69,7 @@ describe('workspace state', () => {
   it('opens the session Rex has active', async () => {
     await start();
     expect(tree().selected).to.equal('two');
-    expect(screen.show.lastCall.args[0].session_id).to.equal('two');
+    expect(workspace.view.value?.session_id).to.equal('two');
   });
 
   it('starts a session when there is none', async () => {
@@ -90,10 +84,10 @@ describe('workspace state', () => {
   it('ignores a view older than the one on show', async () => {
     api.view.resolves(session('two', 5));
     await start();
-    const shown = screen.show.callCount;
+    const shown = workspace.view.value;
     api.view.resolves(session('two', 4));
     await poll();
-    expect(screen.show.callCount).to.equal(shown);
+    expect(workspace.view.value).to.equal(shown);
   });
 
   it('ignores the answer for a session the visitor has left', async () => {
@@ -109,7 +103,7 @@ describe('workspace state', () => {
     await flush();
     answer(session('one', 9));
     await flush();
-    expect(screen.show.lastCall.args[0].session_id).to.equal('two');
+    expect(workspace.view.value?.session_id).to.equal('two');
   });
 
   it('asks for nothing while a split is held', async () => {
@@ -138,38 +132,63 @@ describe('workspace state', () => {
     answer(session('two', 2, ['w2']));
     await flush();
     expect(api.act.callCount).to.equal(1);
-    expect(screen.notify.lastCall.args[0]).to.equal('Closed “w1”');
-    expect(screen.focus.lastCall.args[0]).to.equal('w2-b');
+    expect(workspace.message.value?.text).to.equal('Closed “w1”');
+    expect(workspace.focusRequest.value).to.deep.equal({ blockId: 'w2-b' });
   });
 
   it('undoes a close', async () => {
     await start();
     workspace.act({ type: 'close_window', window_id: 'w1' });
     await flush();
-    screen.notify.lastCall.args[1]?.undo?.();
+    workspace.message.value?.undo?.();
     await flush();
     expect(api.undo.callCount).to.equal(1);
-    expect(screen.show.lastCall.args[0].revision).to.equal(3);
+    expect(workspace.view.value?.revision).to.equal(3);
   });
 
   it('puts the last view back when a change fails', async () => {
     await start();
-    const shown = screen.show.callCount;
+    const shown = workspace.view.value;
     api.act.rejects(new Error('No'));
     workspace.act({ type: 'new_window' });
     await flush();
-    expect(screen.notify.lastCall.args[0]).to.equal('No');
-    expect(screen.show.callCount).to.equal(shown + 1);
+    expect(workspace.message.value?.text).to.equal('No');
+    expect(workspace.view.value).to.deep.equal(shown);
+    expect(workspace.view.value).not.to.equal(shown);
   });
 
   it('says once that the server is back', async () => {
     await start();
     api.list.onCall(api.list.callCount).rejects(new Error('Gone'));
     await poll();
-    expect(screen.notify.lastCall.args[0]).to.equal('Gone');
+    expect(workspace.message.value?.text).to.equal('Gone');
     await poll();
     await poll();
-    expect(screen.reconnected.callCount).to.equal(1);
+    expect(reconnect.callCount).to.equal(1);
+  });
+
+  it('says a session could not be created only once that is so', async () => {
+    api.list.resolves({ sessions: [] });
+    let refuse: (error: Error) => void = () => undefined;
+    api.create.returns(
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    await start();
+    expect([tree().creating, workspace.createFailed.value]).to.deep.equal([true, false]);
+    refuse(new Error('No'));
+    await flush();
+    expect([tree().creating, workspace.createFailed.value]).to.deep.equal([false, true]);
+  });
+
+  it('forgets an error after a while', async () => {
+    await start();
+    api.act.rejects(new Error('No'));
+    workspace.act({ type: 'new_window' });
+    await flush();
+    clock.tick(10_000);
+    expect(workspace.message.value).to.equal(undefined);
   });
 
   it('is silent once disposed', async () => {
