@@ -4,8 +4,10 @@ import type { Direction, RexBlock, RexLayout, RexWindow } from '../wetty/workspa
 const TERMINAL = 'com.superlogical.terminal';
 /** Pixels between two panes, which their divider fills. */
 export const GAP = 8;
-/** Pixels for a line about panes that can't be shown, below those that can. */
-const NOTE = 72;
+/** The share of the height for a line about panes that can't be shown, below those that can. */
+const NOTE = 0.12;
+/** The most that such lines take together, however many there are. */
+const MAX_NOTES = 0.5;
 export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
 
@@ -149,8 +151,9 @@ export function arrange(win: RexWindow, ratios: ReadonlyMap<string, number> = ne
   const tiled = layers.filter(({ layer }) => layer.kind === 'tiled');
   const others = layers.filter(({ layer }) => layer.kind !== 'tiled');
   // Side by side is for splits: layers go one above the other, with the notes last.
-  const noteHeight = tiled.length > 0 ? length(0, NOTE) : length(1 / others.length);
-  const tiledHeight = part(length(1, -NOTE * others.length), 1 / Math.max(tiled.length, 1));
+  const notes = tiled.length > 0 ? Math.min(NOTE * others.length, MAX_NOTES) : 1;
+  const noteHeight = length(notes / Math.max(others.length, 1));
+  const tiledHeight = length((1 - notes) / Math.max(tiled.length, 1));
   tiled.forEach(({ layer, key }, index) => {
     place(
       layer.layout ?? undefined,

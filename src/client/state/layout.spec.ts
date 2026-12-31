@@ -75,8 +75,20 @@ describe('pane layout', () => {
     const win = tab({ block_id: 'a' }, ['a']);
     win.layers?.push({ kind: 'floating' });
     const { panes, notes } = arrange(win);
-    expect(pixels(panes[0].rect)).to.deep.equal([0, 0, 1008, 736]);
-    expect(pixels(notes[0].rect)).to.deep.equal([0, 736, 1008, 72]);
+    expect(pixels(panes[0].rect)).to.deep.equal([0, 0, 1008, 711]);
+    expect(pixels(notes[0].rect)).to.deep.equal([0, 711, 1008, 97]);
+  });
+
+  it('leaves the panes half of the tab, whatever its height and however many notes there are', () => {
+    const win = tab({ block_id: 'a' }, ['a']);
+    win.layers?.push(...Array.from({ length: 20 }, () => ({ kind: 'floating' })));
+    const { panes, notes } = arrange(win);
+    expect(panes[0].rect.height).to.deep.equal({ share: 0.5, pixels: 0 });
+    for (const { rect } of notes) {
+      expect(rect.top.pixels).to.equal(0);
+      expect(rect.top.share).to.be.within(0.5, 1);
+      expect(rect.height).to.deep.equal({ share: 0.025, pixels: 0 });
+    }
   });
 
   it('zooms only a pane that is there', () => {

@@ -353,6 +353,7 @@
 
 .workspace-note {
   display: flex;
+  overflow: auto;
 }
 
 .workspace-placeholder,
@@ -361,7 +362,7 @@
   line-height: 1.5;
   margin: auto;
   max-width: 340px;
-  padding: 16px;
+  padding: 8px 16px;
 }
 
 .toast {
