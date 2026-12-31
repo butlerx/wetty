@@ -489,6 +489,44 @@ describe('Rex workspace', () => {
     ]);
   });
 
+  it('takes a border over from the arrow keys, and ignores them while it is dragged', async () => {
+    const layer = current.windows![0].layers![0];
+    current.revision += 1;
+    layer.blocks!.push({ block_id: 'b3', creator_name: 'com.superlogical.terminal' });
+    layer.layout = {
+      split: {
+        split_id: 'sp1',
+        direction: 'horizontal',
+        ratio: 0.5,
+        before: { block_id: 'b1' },
+        after: { block_id: 'b3' },
+      },
+    };
+    await refresh();
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    divider.setPointerCapture = () => undefined;
+    divider.parentElement!.getBoundingClientRect = () => ({ width: 1008, height: 100 }) as DOMRect;
+    const press = (): void => {
+      divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    };
+    const pointer = async (type: string, clientX: number): Promise<void> => {
+      divider.dispatchEvent(new dom.window.MouseEvent(type, { clientX, button: 0, bubbles: true }));
+      await flush();
+    };
+    press();
+    await flush();
+    await pointer('pointerdown', 500);
+    press();
+    clock.tick(300);
+    await pointer('pointermove', 600);
+    expect(posts()).to.deep.equal([]);
+    await pointer('pointerup', 600);
+    expect(posts()).to.deep.equal([
+      { type: 'resize_pane', before_block_id: 'b1', after_block_id: 'b3', direction: 'horizontal', ratio: 0.65 },
+    ]);
+    expect(divider.className).to.equal('workspace-divider');
+  });
+
   it('never moves a terminal in the document, whatever becomes of the layout', async () => {
     const terminal = 'com.superlogical.terminal';
     const moved: Node[] = [];

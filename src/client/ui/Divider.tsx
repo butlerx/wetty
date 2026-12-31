@@ -59,6 +59,8 @@ export function Divider(props: DividerProps): JSX.Element {
   const press = (event: TargetedPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 || fixed) return;
     event.preventDefault();
+    // What the arrow keys did last is sent with the drag, not in the middle of it.
+    clearTimeout(settle.current);
     const node = event.currentTarget;
     node.setPointerCapture(event.pointerId);
     setDragging(true);
@@ -111,7 +113,7 @@ export function Divider(props: DividerProps): JSX.Element {
       }}
       onKeyDown={(event) => {
         const [less, more] = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-        if (fixed || (event.key !== less && event.key !== more)) return;
+        if (fixed || dragging || (event.key !== less && event.key !== more)) return;
         event.preventDefault();
         hold(true);
         show(ratio.current + (event.key === more ? KEY_STEP : -KEY_STEP));
