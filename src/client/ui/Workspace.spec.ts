@@ -60,6 +60,7 @@ describe('Rex workspace', () => {
   let workspaceError: Response | undefined;
   let sessions: SessionSummary[] | undefined;
   let listError: boolean;
+  let listDelay: Promise<void>;
   let clock: sinon.SinonFakeTimers;
 
   beforeEach(async () => {
@@ -82,6 +83,7 @@ describe('Rex workspace', () => {
     workspaceError = undefined;
     sessions = undefined;
     listError = false;
+    listDelay = Promise.resolve();
     const fetcher: typeof fetch = (input, init) => {
       if (typeof input !== 'string') throw new Error('Expected relative URL');
       requests.push({ path: input, init });
@@ -90,9 +92,8 @@ describe('Rex workspace', () => {
       }
       if (input === '/wetty/workspace' && init?.method !== 'POST') {
         if (listError) return Promise.resolve(new Response('', { status: 503 }));
-        return Promise.resolve(
-          reply({ sessions: sessions ?? [{ session_id: current.session_id, label: current.label }] }),
-        );
+        const list = reply({ sessions: sessions ?? [{ session_id: current.session_id, label: current.label }] });
+        return listDelay.then(() => list);
       }
       if (init?.method === 'DELETE') {
         sessions = [];
@@ -673,6 +674,28 @@ describe('Rex workspace', () => {
     expect(disposals.get('b1')).to.equal(1);
     expect(creations.get('b1')).to.equal(2);
     expect(cards).to.deep.equal([]);
+  });
+
+  it('waits for news from after a pane was lost, not for a poll that began before', async () => {
+    let answer = (): void => undefined;
+    listDelay = new Promise((resolve) => {
+      answer = resolve;
+    });
+    clock.tick(2000);
+    await flush();
+    problems.get('b1')!.value = 'Session ended';
+    sessions = [];
+    current = { ...fixture(), revision: 9 };
+    await flush();
+    clock.tick(500);
+    await flush();
+    expect(root.querySelector('.workspace-pane .notice')).to.equal(null);
+    listDelay = Promise.resolve();
+    answer();
+    await flush();
+    await flush();
+    expect(root.querySelector('.workspace-pane .notice')).to.equal(null);
+    expect(creations.get('b1')).to.equal(2);
   });
 
   it('says that a pane is lost even if the server does not answer', async () => {

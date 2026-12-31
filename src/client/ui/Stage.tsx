@@ -36,10 +36,11 @@ function Panes({ workspace, registry, view }: StageProps & { view: SessionView }
   const [dragged, setDragged] = useState<ReadonlyMap<string, Dragged>>(new Map());
   const held = useRef(new Set<string>());
   // One in hand stays where the visitor has it; one let go, until the server answers with another view.
-  const inUse = [...dragged].filter(([key, drag]) => held.current.has(key) || drag.view === view);
-  const ratios = new Map(inUse.map(([key, { ratio }]) => [key, ratio]));
+  const isInUse = ([key, drag]: [string, Dragged]): boolean => held.current.has(key) || drag.view === view;
+  const ratios = new Map([...dragged].filter(isInUse).map(([key, { ratio }]) => [key, ratio]));
   const show = (key: string, ratio: number): void => {
-    setDragged((all) => new Map(all).set(key, { view, ratio }));
+    // Without those no longer in use, each of which holds on to a whole view.
+    setDragged((all) => new Map([...all].filter(isInUse)).set(key, { view, ratio }));
   };
   const hold = (key: string, value: boolean): void => {
     if (value) held.current.add(key);

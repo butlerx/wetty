@@ -45,8 +45,8 @@ export interface Workspace {
   dispose(): void;
   paneTitle(block: RexBlock): string;
   tabTitle(win: RexWindow, index: number): string;
-  /** Asks the server for what there is now, after any change still under way. */
-  check: () => Promise<void>;
+  /** Asks the server for what there is now, after anything still under way. Resolves to whether it could ask. */
+  check: () => Promise<boolean>;
   /** While held, such as during a drag, nothing the server sends is shown. */
   hold: (held: boolean) => void;
   /** Changes a session, or the open one. */
@@ -68,7 +68,7 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
   const selected = signal<string | undefined>(undefined);
   const view = signal<SessionView | undefined>(undefined);
   let generation = 0;
-  let polling = false;
+  let polling: Promise<boolean> | undefined;
   let offline = false;
   let pending = 0;
   let queue: Promise<void> = Promise.resolve();
@@ -283,12 +283,12 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
     reconcile(next);
   }
 
-  async function poll(): Promise<void> {
-    if (isDisposed() || polling) return;
-    polling = true;
+  /** Resolves to whether it asked: a change under way or a drag comes first. */
+  async function pollOnce(): Promise<boolean> {
     clearTimeout(timer);
+    const free = pending === 0 && !held;
     try {
-      if (pending === 0 && !held) {
+      if (free) {
         await updateList();
         await refresh();
         if (offline && !isDisposed()) {
@@ -305,13 +305,22 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
         notify(text);
       }
     } finally {
-      polling = false;
       if (!isDisposed()) {
         timer = setTimeout(() => {
           void poll();
         }, POLL);
       }
     }
+    return free;
+  }
+
+  /** One at a time: asking during a poll waits for that one. */
+  async function poll(): Promise<boolean> {
+    if (isDisposed()) return false;
+    polling ??= pollOnce().finally(() => {
+      polling = undefined;
+    });
+    return polling;
   }
 
   return {
@@ -332,9 +341,11 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
     },
     paneTitle: (block) => nameOfPane(block, summaries.value).label,
     tabTitle: (win, index) => nameOfTab(win, index, summaries.value).label,
-    async check(): Promise<void> {
+    async check(): Promise<boolean> {
       await queue;
-      await poll();
+      // One already under way may have asked too early to know.
+      await polling;
+      return poll();
     },
     hold(value): void {
       held = value;

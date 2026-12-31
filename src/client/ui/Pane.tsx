@@ -27,15 +27,15 @@ export interface PaneProps {
   /** Whether it has the tab to itself. */
   alone: boolean;
   act: (action: Action) => void;
-  /** Brings what the server has now. */
-  check: () => Promise<void>;
+  /** Brings what the server has now, and resolves to whether it could. */
+  check: () => Promise<boolean>;
 }
 
 /**
  * Why a pane lost its connection, once it is known to be more than that the pane is closing:
  * its connection ends before the server says that it is gone.
  */
-function useProblem(problem: string | undefined, check: () => Promise<void>): string | undefined {
+function useProblem(problem: string | undefined, check: () => Promise<boolean>): string | undefined {
   const [confirmed, setConfirmed] = useState<string>();
   useLayoutEffect(() => {
     setConfirmed(undefined);
@@ -47,7 +47,9 @@ function useProblem(problem: string | undefined, check: () => Promise<void>): st
     };
     const limit = setTimeout(confirm, SETTLE + CHECK_LIMIT);
     const timer = setTimeout(() => {
-      void check().then(confirm);
+      void check().then((asked) => {
+        if (asked) confirm();
+      });
     }, SETTLE);
     return () => {
       settled = true;
