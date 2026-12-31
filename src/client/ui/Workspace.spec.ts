@@ -607,10 +607,43 @@ describe('Rex workspace', () => {
   it('offers to connect a pane again where it was lost', async () => {
     problems.get('b1')!.value = 'Gone';
     await flush();
+    expect(pane('b1').querySelector('.notice')).to.equal(null);
+    clock.tick(500);
+    await flush();
     expect(pane('b1').querySelector('.notice-message')?.textContent).to.equal('Gone');
     pane('b1').querySelector<HTMLElement>('.notice-action')!.click();
     expect(reconnects.get('b1')).to.equal(1);
     expect(pane('b1').style.getPropertyValue('--pane')).to.equal('#123456');
+  });
+
+  it('does not call a pane lost when its session is over, which brings a new one', async () => {
+    const cards: Node[] = [];
+    const observer = new dom.window.MutationObserver(() => {
+      cards.push(...Array.from(root.querySelectorAll('.workspace-pane .notice')));
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    // The shell of the last session ends: its connection goes first.
+    problems.get('b1')!.value = 'Session ended';
+    sessions = [];
+    await flush();
+    current = { ...fixture(), revision: 9 };
+    clock.tick(500);
+    await flush();
+    await flush();
+    observer.disconnect();
+    expect(requests.some(({ path, init }) => path === '/wetty/workspace' && init?.method === 'POST')).to.equal(true);
+    expect(disposals.get('b1')).to.equal(1);
+    expect(creations.get('b1')).to.equal(2);
+    expect(cards).to.deep.equal([]);
+  });
+
+  it('says that a pane is lost even if the server does not answer', async () => {
+    problems.get('b1')!.value = 'Gone';
+    listError = true;
+    await flush();
+    clock.tick(500);
+    await flush();
+    expect(pane('b1').querySelector('.notice-message')?.textContent).to.equal('Gone');
   });
 
   it('closes a pane without asking, and offers to undo it', async () => {

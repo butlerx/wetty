@@ -8,6 +8,10 @@ import type { PaneRegistry, WorkspacePane } from '../wetty/workspace/registry';
 import type { Action } from '../wetty/workspace/types';
 import type { JSX } from 'preact';
 
+/** How long the server gets to say that a pane was closed, before and at most after it is asked. */
+const SETTLE = 500;
+const CHECK_LIMIT = 3000;
+
 export interface PaneProps {
   id: string;
   sessionId: string;
@@ -23,11 +27,40 @@ export interface PaneProps {
   /** Whether it has the tab to itself. */
   alone: boolean;
   act: (action: Action) => void;
+  /** Brings what the server has now. */
+  check: () => Promise<void>;
+}
+
+/**
+ * Why a pane lost its connection, once it is known to be more than that the pane is closing:
+ * its connection ends before the server says that it is gone.
+ */
+function useProblem(problem: string | undefined, check: () => Promise<void>): string | undefined {
+  const [confirmed, setConfirmed] = useState<string>();
+  useLayoutEffect(() => {
+    setConfirmed(undefined);
+    if (problem === undefined) return undefined;
+    let settled = false;
+    const confirm = (): void => {
+      if (!settled) setConfirmed(problem);
+      settled = true;
+    };
+    const limit = setTimeout(confirm, SETTLE + CHECK_LIMIT);
+    const timer = setTimeout(() => {
+      void check().then(confirm);
+    }, SETTLE);
+    return () => {
+      settled = true;
+      clearTimeout(limit);
+      clearTimeout(timer);
+    };
+  }, [problem, check]);
+  return problem === undefined ? undefined : confirmed;
 }
 
 /** A terminal and its header. The terminal lives as long as this does, and never moves in the document. */
 export function Pane(props: PaneProps): JSX.Element {
-  const { id, sessionId, registry, title, rect, shown, focused, zoomed, behind, alone, act } = props;
+  const { id, sessionId, registry, title, rect, shown, focused, zoomed, behind, alone, act, check } = props;
   const container = useRef<HTMLDivElement>(null);
   const [terminal, setTerminal] = useState<WorkspacePane>();
 
@@ -45,7 +78,7 @@ export function Pane(props: PaneProps): JSX.Element {
     if ((event.target as Element).closest('button') !== null) return;
     if (!focused) act({ type: 'focus_block', block_id: id });
   };
-  const problem = terminal?.problem.value;
+  const problem = useProblem(terminal?.problem.value, check);
   const { left, top, width, height } = zoomed ? FULL : rect;
 
   return (

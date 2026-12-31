@@ -98,7 +98,14 @@ function Panes({ workspace, registry, view }: StageProps & { view: SessionView }
       aria-label={active === undefined ? undefined : workspace.tabTitle(active, activeIndex)}
     >
       {panes.map((pane) => (
-        <Pane key={pane.id} {...pane} sessionId={view.session_id} registry={registry} act={act} />
+        <Pane
+          key={pane.id}
+          {...pane}
+          sessionId={view.session_id}
+          registry={registry}
+          act={act}
+          check={workspace.check}
+        />
       ))}
       {dividers.map(({ divider, hidden }) => (
         <Divider

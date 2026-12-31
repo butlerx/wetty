@@ -45,6 +45,8 @@ export interface Workspace {
   dispose(): void;
   paneTitle(block: RexBlock): string;
   tabTitle(win: RexWindow, index: number): string;
+  /** Asks the server for what there is now, after any change still under way. */
+  check: () => Promise<void>;
   /** While held, such as during a drag, nothing the server sends is shown. */
   hold: (held: boolean) => void;
   /** Changes a session, or the open one. */
@@ -330,6 +332,10 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
     },
     paneTitle: (block) => nameOfPane(block, summaries.value).label,
     tabTitle: (win, index) => nameOfTab(win, index, summaries.value).label,
+    async check(): Promise<void> {
+      await queue;
+      await poll();
+    },
     hold(value): void {
       held = value;
     },
