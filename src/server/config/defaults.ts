@@ -44,12 +44,26 @@ export const positiveIntOr = (value: string | number | undefined, fallback: numb
 export const numberOr = (value: string | undefined, fallback: number): number =>
   value === undefined || value.trim() === '' ? fallback : Number(value);
 
+/**
+ * Resolve the port to listen on from an environment variable
+ *
+ * Only a missing variable falls back. `NaN` stands for anything that isn't a
+ * number, blank included, so that the server refuses it when it starts
+ *
+ * @param value - raw value to parse
+ * @param fallback - port to use when `value` is missing
+ * @returns the number as written
+ *
+ */
+export const portOr = (value: string | undefined, fallback: number): number =>
+  value?.trim() === '' ? NaN : Number(value ?? fallback);
+
 export const defaultPingInterval = positiveIntOr(process.env.PINGINTERVAL, 3000);
 export const defaultPingTimeout = positiveIntOr(process.env.PINGTIMEOUT, 7000);
 
 export const serverDefault: Server = {
   base: process.env.BASE ?? '/',
-  port: parseInt(process.env.PORT ?? '3000', 10),
+  port: portOr(process.env.PORT, 3000),
   host: '0.0.0.0',
   socket: false,
   title: process.env.TITLE ?? 'WeTTY - The Web Terminal Emulator',
@@ -77,6 +91,7 @@ export const serverDefault: Server = {
       .split(',')
       .map((peer) => peer.trim())
       .filter(Boolean),
+    header: process.env.AUTHHEADER,
     sessionTimeout: numberOr(process.env.AUTHSESSIONTIMEOUT, 3600),
     allowSharedCommand: process.env.ALLOWSHAREDCOMMAND === 'true',
   },

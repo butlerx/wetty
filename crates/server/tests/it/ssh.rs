@@ -4,7 +4,9 @@
 mod server;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -15,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::time::timeout;
 use wetty_server::config::{CommandConfig, Secret, SshConfig};
-use wetty_server::models::SessionEnd;
+use wetty_server::models::{Dimensions, SessionEnd};
 use wetty_server::services::backends::ssh::{SshBackendError, spawn};
 use wetty_server::services::backends::{BackendError, Prompter, Spawned};
 use wetty_server::services::commands;
@@ -27,6 +29,8 @@ struct Fixture {
     folder: PathBuf,
     config: CommandConfig,
     connections: Arc<AtomicUsize>,
+    /// The size of the visitor's terminal.
+    size: Option<Dimensions>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -81,6 +85,7 @@ impl Fixture {
             folder,
             config,
             connections,
+            size: None,
             task,
         }
     }
@@ -114,7 +119,7 @@ impl Fixture {
             .expect("encrypts")
             .to_openssh(LineEnding::LF)
             .expect("encodes");
-        std::fs::write(&path, encrypted.as_bytes()).expect("key file");
+        write_key(&path, &encrypted);
         self.config.ssh.key = Some(path.to_string_lossy().into_owned());
         path
     }
@@ -132,6 +137,7 @@ impl Fixture {
         let mut script = Script {
             answers: answers.iter().map(|answer| (*answer).to_owned()).collect(),
             screen: String::new(),
+            size: self.size,
         };
         let result = timeout(
             Duration::from_secs(20),
@@ -147,14 +153,25 @@ impl Fixture {
     }
 }
 
+/// Saves a private key as `ssh-keygen` does, for its owner only.
+fn write_key(path: &Path, contents: &str) {
+    std::fs::write(path, contents).expect("key file");
+    std::fs::set_permissions(path, Permissions::from_mode(0o600)).expect("permissions");
+}
+
 /// Answers prompts in order, keeping what the visitor would see. An answer is
 /// shown as `<visible>` or `<hidden>`, whichever the prompt asked for.
 struct Script {
     answers: VecDeque<String>,
     screen: String,
+    size: Option<Dimensions>,
 }
 
 impl Prompter for Script {
+    fn size(&self) -> Option<Dimensions> {
+        self.size
+    }
+
     fn show(&mut self, text: &str) -> Result<(), SessionEnd> {
         self.screen.push_str(text);
         Ok(())
@@ -598,6 +615,52 @@ async fn a_key_that_cannot_be_used_is_reported_and_the_password_asked_for() {
     );
 }
 
+#[tokio::test]
+async fn a_key_other_accounts_can_read_is_not_used() {
+    let mut server = Fixture::new(
+        "publickey,password",
+        Rules {
+            methods: vec![MethodKind::PublicKey, MethodKind::Password],
+            key: Some(key(2).public_key().clone()),
+            ..Rules::default()
+        },
+    )
+    .await;
+    let path = server.encrypted_key(2, "open sesame");
+    std::fs::set_permissions(&path, Permissions::from_mode(0o644)).expect("permissions");
+    let (result, screen) = server.login(&[PASSWORD]).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert!(!screen.contains("passphrase"), "{screen}");
+    assert!(
+        screen.contains(&format!(
+            "Permissions 0644 for '{}' are too open",
+            path.display()
+        )),
+        "{screen}"
+    );
+}
+
+#[tokio::test]
+async fn the_remote_terminal_starts_at_the_size_of_the_browsers() {
+    for (size, expected) in [
+        (
+            Some(Dimensions {
+                cols: 132,
+                rows: 43,
+            }),
+            "132x43",
+        ),
+        (None, "80x30"),
+    ] {
+        let mut server = Fixture::password(Rules::default()).await;
+        server.config.command = "size".into();
+        server.size = size;
+        let (result, _) = server.login(&[PASSWORD]).await;
+        let mut terminal = result.expect("signs in");
+        assert_eq!(shown(&mut terminal, expected).await, expected);
+    }
+}
+
 /// An SSH agent that lists `key` but refuses to sign with it.
 async fn refusing_agent(listener: UnixListener, key: keys::PublicKey) {
     const FAILURE: u8 = 5;
@@ -640,7 +703,7 @@ async fn a_key_the_agent_will_not_sign_with_is_used_from_its_file() {
     .await;
     let path = server.folder.join("id");
     let private = key(2).to_openssh(LineEnding::LF).expect("encodes");
-    std::fs::write(&path, private.as_bytes()).expect("key file");
+    write_key(&path, &private);
     server.config.ssh.key = Some(path.to_string_lossy().into_owned());
     let socket = server.folder.join("agent");
     let listener = UnixListener::bind(&socket).expect("agent socket");

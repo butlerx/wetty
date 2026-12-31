@@ -7,6 +7,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use http::header::{self, HeaderName, HeaderValue};
 
+use super::browser_host::browser_host;
 use crate::config::Framing;
 use crate::state::AppState;
 
@@ -118,10 +119,7 @@ impl SecurityHeaders {
 
 /// Adds the security headers to the response.
 pub async fn apply(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
+    let host = browser_host(state.auth().config(), request.headers())
         .unwrap_or_default()
         .to_owned();
     let mut response = next.run(request).await;

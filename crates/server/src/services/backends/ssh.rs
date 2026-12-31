@@ -149,7 +149,7 @@ pub async fn spawn(
         return Err(SshBackendError::ConnectionClosed.into());
     };
     let command = command.or_else(|| target.command.clone());
-    terminal::open(ssh, target, command).await
+    terminal::open(ssh, target, command, prompter.size()).await
 }
 
 /// Says so at once when `ssh.key` isn't there, whether or not it is needed,

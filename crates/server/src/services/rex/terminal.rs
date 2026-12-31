@@ -142,7 +142,7 @@ pub(super) async fn run_terminal(
                         if matches!(mode, SnapshotMode::Ghostty) { dirty = true; render_at = Some(tokio::time::Instant::now()); }
                     }
                     Ok(Some(TerminalChunk::ChildExited { exit_code })) => {
-                        let text = decoder.finish();
+                        let text = decoder.decode(&mode.finish()) + &decoder.finish();
                         if !text.is_empty() { output = Some(text); }
                         exited = Some(u32::try_from(exit_code).unwrap_or(1));
                         if matches!(mode, SnapshotMode::Ghostty) { dirty = true; render_at = Some(tokio::time::Instant::now()); }
@@ -150,7 +150,7 @@ pub(super) async fn run_terminal(
                     }
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        let text = decoder.finish();
+                        let text = decoder.decode(&mode.finish()) + &decoder.finish();
                         if !text.is_empty() { output = Some(text); }
                         ended = true;
                         if io.exit.is_some() { exited = Some(1); }
@@ -238,6 +238,42 @@ mod tests {
                 .all(|request| request.payload["args"]["format"] == "vt")
         );
         drop(spawned.terminal);
+    }
+
+    #[tokio::test]
+    async fn output_that_only_starts_like_a_snapshot_is_shown_when_the_program_ends() {
+        let (mock, service) = fixture().await;
+        assign(&service, "alice", "session:alice").await;
+        mock.reply(
+            "session.view",
+            shell_view("session:alice", Some("client:wetty")),
+        );
+        mock.reply(
+            "session.own_block",
+            json!({"blocks":[{"block_id":"block:one","owner":"client:wetty"}]}),
+        );
+        let (ticket, stream) = mock.data_stream(rex::data::TERMINAL_SUBPROTOCOL);
+        stream.push(b"GHO");
+        stream.push_rex_message(json!({"type":"child_exited","exit_code":0}));
+        mock.reply(
+            "data.connect",
+            json!({"ticket":ticket,"expires_in_ms":60000}),
+        );
+        let mut spawned = service
+            .terminal("alice", "session:alice", "block:one")
+            .await
+            .expect("terminal");
+        let output = tokio::time::timeout(Duration::from_secs(2), spawned.output.recv())
+            .await
+            .expect("output in time");
+        assert_eq!(output.as_deref(), Some("GHO"));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), &mut spawned.exit)
+                .await
+                .expect("exit")
+                .expect("status"),
+            0
+        );
     }
 
     #[tokio::test]

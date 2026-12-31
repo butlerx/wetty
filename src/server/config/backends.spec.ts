@@ -55,6 +55,7 @@ describe('backend and authentication configuration', () => {
       ...config.server.auth,
       allowSharedCommand: false,
       trustedProxies: undefined,
+      users: undefined,
     });
     expect(merged.server.rex).to.deep.equal({
       ...config.server.rex,
@@ -62,6 +63,17 @@ describe('backend and authentication configuration', () => {
       shell: '/bin/zsh',
     });
     expect(config.server.auth.allowSharedCommand).to.equal(true);
+  });
+
+  it('takes the identity header from a flag and clones the user list', async () => {
+    const config = await loadConfigFile();
+    expect(config.server.auth?.header).to.equal(undefined);
+    expect(config.server.auth?.users).to.equal(undefined);
+    config.server.auth = { ...config.server.auth, users: { 'alice@example.com': 'alice' } };
+    const merged = mergeCliConf({ _: [], $0: 'wetty', 'auth-header': 'Tailscale-User-Login' }, config);
+    expect(merged.server.auth?.header).to.equal('Tailscale-User-Login');
+    expect(merged.server.auth?.users).to.deep.equal({ 'alice@example.com': 'alice' });
+    expect(merged.server.auth?.users).not.to.equal(config.server.auth.users);
   });
 
   it('merges partial nested JSON settings with defaults without sharing mutable state', async () => {

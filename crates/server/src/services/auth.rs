@@ -28,7 +28,6 @@ use self::visit::Lease;
 use crate::config::auth::{AuthConfig, AuthMode};
 
 pub use self::error::AuthError;
-pub use self::proxy::PROXY_IDENTITY_HEADER;
 pub use self::visit::{Authorized, Identity, LoginResult};
 
 /// Clones share the same bounded token registry.

@@ -107,6 +107,10 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         Listen::Unix(_) => ProxyPeers::UnixSocket,
     };
     check_auth(backend, &auth, &commands).map_err(config::ConfigError::from)?;
+    if backend == BackendKind::Rex {
+        auth.check_rex_users(&rex.user_sockets)
+            .map_err(config::ConfigError::from)?;
+    }
     let page = routes::pages::Page::new(
         &server.base,
         &server.title,
@@ -193,6 +197,7 @@ fn check_auth(
     {
         return Err(AuthConfigError::SharedCommand(commands.command.clone()));
     }
+    auth.check_users()?;
     AuthConfig::check_session_timeout(auth.session_timeout)?;
     if backend == BackendKind::Ssh && auth.mode == AuthMode::Disabled {
         if let Some(key) = &commands.ssh.key {

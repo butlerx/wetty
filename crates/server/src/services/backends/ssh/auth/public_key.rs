@@ -92,7 +92,13 @@ impl<P: Prompter> SignIn<'_, P> {
                         None => continue,
                     }
                 }
-                (None, None) => continue,
+                (None, None) => {
+                    if let Some(refused) = &identity.refused {
+                        self.notices.add(refused);
+                        self.notices.show(self.prompter)?;
+                    }
+                    continue;
+                }
             };
             last = Some(self.offer(private, &certificates, hash).await?);
             if last.as_ref().is_some_and(finishes_public_key) {

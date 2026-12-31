@@ -1,6 +1,7 @@
 //! Request-scoped policies, as `from_fn` middleware.
 
 pub mod auth_guard;
+mod browser_host;
 pub mod origin_guard;
 pub mod security_headers;
 pub mod trailing_slash;

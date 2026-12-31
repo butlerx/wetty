@@ -12,13 +12,17 @@ use tokio::time::timeout;
 use super::config::Resolved;
 use super::route::{Connected, DISCONNECT_TIMEOUT};
 use super::{BackendError, SshBackendError, SshTimeoutStage, WINDOW_SIZE};
+use crate::models::Dimensions;
 use crate::services::backends::{RemoteInput, RemoteIo, Spawned};
 use crate::services::terminals::Utf8Decoder;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const FAILED_EXIT: u32 = 255;
+/// The size of a terminal until the browser says what it has.
+const USUAL_SIZE: Dimensions = Dimensions { cols: 80, rows: 30 };
 
 /// Starts `command`, or a shell, once the server has accepted both a PTY and it.
+/// The PTY has the browser's `size` from the start: the command may read it at once.
 ///
 /// # Errors
 /// Returns why the server didn't, after disconnecting from it.
@@ -26,8 +30,10 @@ pub(super) async fn open(
     ssh: Connected,
     target: &Resolved,
     command: Option<String>,
+    size: Option<Dimensions>,
 ) -> Result<Spawned, BackendError> {
-    let setup = timeout(REQUEST_TIMEOUT, request(&ssh, target, command))
+    let size = size.unwrap_or(USUAL_SIZE);
+    let setup = timeout(REQUEST_TIMEOUT, request(&ssh, target, command, size))
         .await
         .map_err(|_| {
             BackendError::from(SshBackendError::Timeout {
@@ -52,11 +58,20 @@ async fn request(
     ssh: &Connected,
     target: &Resolved,
     command: Option<String>,
+    size: Dimensions,
 ) -> Result<(Channel<Msg>, VecDeque<ChannelMsg>), BackendError> {
     let mut channel = ssh.handle.channel_open_session().await?;
     let mut pending = VecDeque::new();
     channel
-        .request_pty(true, "xterm-256color", 80, 30, 0, 0, &[])
+        .request_pty(
+            true,
+            "xterm-256color",
+            u32::from(size.cols),
+            u32::from(size.rows),
+            0,
+            0,
+            &[],
+        )
         .await?;
     wait_reply(&mut channel, &mut pending, "PTY").await?;
     for (name, value) in &target.environment {

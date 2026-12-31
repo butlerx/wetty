@@ -38,6 +38,8 @@ CLI flags and environment variables map to these nested fields:
 | `server.auth.sessionTimeout`     | `--auth-session-timeout`       | `AUTHSESSIONTIMEOUT`               |
 | `server.auth.allowSharedCommand` | `--allow-shared-command`       | `ALLOWSHAREDCOMMAND`               |
 | `server.auth.trustedProxies`     | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
+| `server.auth.header`             | `--auth-header`                | `AUTHHEADER`                       |
+| `server.auth.users`              | Configure in the file          | Configure in the file              |
 | `server.rex.ownershipFile`       | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
 | `server.rex.shell`               | `--rex-shell`                  | `REXSHELL`                         |
 | `server.rex.userSockets`         | Configure in the file          | Configure in the file              |
@@ -59,7 +61,9 @@ startup. Put an authenticating proxy in front of such a deployment.
 [Signing in through a proxy](proxy-auth.md) has the full rules and examples for nginx, Apache, Traefik and oauth2-proxy.
 
 Set `server.auth.mode` to `proxy` and list actual proxy peer IPs in `server.auth.trustedProxies`. WeTTY accepts
-`Remote-User` only from those peers and does not trust `X-Forwarded-For`.
+`Remote-User` only from those peers and does not trust `X-Forwarded-For`. `server.auth.header` names another header, and
+`server.auth.users` maps the names in it to usernames and refuses everyone else. With Rex, each of those usernames needs
+an entry in `server.rex.userSockets`.
 
 For a proxy on the same machine, listen on a Unix socket with `--socket` instead; `trustedProxies` is then not needed.
 Anyone who can open the socket can claim any identity, so give only the proxy's account write access to it. Loopback
@@ -103,6 +107,9 @@ which servers use for one-time codes and expired passwords. `ssh.auth` lists the
 the choice to the OpenSSH configuration. Prompts and messages follow the OpenSSH client: up to three attempts at a
 password on one connection, a passphrase for an encrypted key once the server wants that key, and the server's own
 questions and banner. `ssh.pass` answers a password prompt once, and a server that refuses it ends the login.
+
+A private key that belongs to WeTTY's account must be readable by that account alone (`chmod 600`). Like the OpenSSH
+client, WeTTY ignores one that others can access, and says so in the terminal.
 
 The username comes from a `Remote-User` header, then a `/ssh/<user>` page, then `ssh.user`, and otherwise the visitor is
 asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing. A

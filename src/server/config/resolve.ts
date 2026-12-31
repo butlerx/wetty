@@ -19,6 +19,7 @@ const cloneServer = (server: Server): Server => ({
       : {
           ...server.auth,
           trustedProxies: server.auth.trustedProxies === undefined ? undefined : [...server.auth.trustedProxies],
+          users: server.auth.users === undefined ? undefined : { ...server.auth.users },
         },
   rex:
     server.rex === undefined
@@ -156,6 +157,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       auth: objectAssign<Authentication>(config.server.auth ?? {}, {
         mode: opts['auth-mode'],
         trustedProxies: opts['trusted-proxy'],
+        header: opts['auth-header'],
         sessionTimeout: opts['auth-session-timeout'],
         allowSharedCommand: opts['allow-shared-command'],
       } as Record<string, confValue>),
