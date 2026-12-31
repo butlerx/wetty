@@ -50,7 +50,6 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 
 [dev-dependencies]
 http-body-util    = "0.1"
-json5             = "1"
 reqwest           = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rex-rs            = { version = "0.1", features = ["testing"] }
 tokio             = { version = "1", features = ["full"] }

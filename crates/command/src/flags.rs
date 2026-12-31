@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{ArgAction, ArgMatches, Command, CommandFactory as _, FromArgMatches as _, Parser};
+use heck::ToLowerCamelCase as _;
 use wetty_server::settings::{Auth, Rex, Server, Settings, Ssh, Ssl};
 
 /// Terminal access in a browser, over HTTP or HTTPS.
@@ -184,7 +185,7 @@ impl Flags {
         let mut command = Self::command().version(version).mut_args(|arg| {
             match arg.get_long().filter(|name| name.contains('-')) {
                 Some(name) => {
-                    let alias = camel_case(name);
+                    let alias = name.to_lower_camel_case();
                     arg.alias(alias)
                 }
                 None => arg,
@@ -258,17 +259,6 @@ fn is_flag(arg: &OsString, flag: &str) -> bool {
     arg.to_str()
         .and_then(|arg| arg.strip_prefix(flag))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('=') || !flag.starts_with("--"))
-}
-
-/// `ssh-host` as `sshHost`.
-fn camel_case(name: &str) -> String {
-    name.split('-')
-        .enumerate()
-        .map(|(index, word)| match word.split_at_checked(1) {
-            Some((first, rest)) if index > 0 => first.to_ascii_uppercase() + rest,
-            _ => word.to_owned(),
-        })
-        .collect()
 }
 
 impl From<Flags> for Settings {

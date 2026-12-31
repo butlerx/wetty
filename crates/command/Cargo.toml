@@ -10,6 +10,7 @@ publish                = false
 
 [dependencies]
 clap         = { version = "4", features = ["derive", "string", "wrap_help"] }
+heck         = "0.5"
 json5        = "1"
 thiserror    = "2"
 tokio        = { version = "1", features = ["macros", "rt", "signal"] }

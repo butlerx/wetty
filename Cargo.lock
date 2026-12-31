@@ -4441,6 +4441,7 @@ name = "wetty-command"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "heck",
  "json5",
  "thiserror 2.0.21",
  "tokio",
@@ -4477,7 +4478,6 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
- "json5",
  "libc",
  "metrics",
  "metrics-exporter-prometheus",

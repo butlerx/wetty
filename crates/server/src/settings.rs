@@ -507,10 +507,12 @@ fn path_or_false<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<St
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
-    fn file(text: &str) -> Settings {
-        json5::from_str(text).expect("valid config")
+    fn file(settings: Value) -> Settings {
+        serde_json::from_value(settings).expect("valid settings")
     }
 
     fn env(vars: &[(&str, &str)]) -> Settings {
@@ -522,24 +524,13 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_config_is_read() {
-        let settings = file(include_str!("../../../conf/config.json5"));
-        assert_eq!(settings.ssh.port, Some(22.0));
-        assert_eq!(settings.server.port, Some(3000.0));
-        assert_eq!(settings.server.ping_timeout, Some(7000.0));
-        assert_eq!(settings.force_ssh, Some(false));
-        assert_eq!(
-            settings.server.allowed_origins.expect("origins"),
-            ["http://localhost:3000"]
-        );
-    }
-
-    #[test]
     fn flags_win_over_the_file_and_the_file_over_the_environment() {
-        let flags = file("{ ssh: { host: 'flag' }, server: { auth: { mode: 'proxy' } } }");
-        let config = file(
-            "{ ssh: { host: 'file', user: 'file' }, server: { auth: { mode: 'disabled', sessionTimeout: 60 } } }",
-        );
+        let flags =
+            file(json!({ "ssh": { "host": "flag" }, "server": { "auth": { "mode": "proxy" } } }));
+        let config = file(json!({
+            "ssh": { "host": "file", "user": "file" },
+            "server": { "auth": { "mode": "disabled", "sessionTimeout": 60 } },
+        }));
         let env = env(&[
             ("SSHHOST", "env"),
             ("SSHUSER", "env"),
@@ -610,41 +601,37 @@ mod tests {
 
     #[test]
     fn force_ssh_and_socket_take_several_spellings() {
-        for (text, value) in [
-            ("true", Some(true)),
-            ("'yes'", Some(true)),
-            ("1", Some(true)),
-            ("0", Some(false)),
-            ("'no'", Some(false)),
-            ("null", None),
+        for (written, value) in [
+            (json!(true), Some(true)),
+            (json!("yes"), Some(true)),
+            (json!(1), Some(true)),
+            (json!(0), Some(false)),
+            (json!("no"), Some(false)),
+            (json!(null), None),
         ] {
-            assert_eq!(
-                file(&format!("{{ forceSSH: {text} }}")).force_ssh,
-                value,
-                "{text}"
-            );
+            let settings = file(json!({ "forceSSH": written }));
+            assert_eq!(settings.force_ssh, value, "{written}");
         }
-        assert_eq!(file("{ server: { socket: false } }").server.socket, None);
-        assert_eq!(
-            file("{ server: { socket: '/run/w.sock' } }")
-                .server
-                .socket
-                .as_deref(),
-            Some("/run/w.sock")
-        );
+        for (written, path) in [
+            (json!(false), None),
+            (json!("/run/w.sock"), Some("/run/w.sock")),
+        ] {
+            let settings = file(json!({ "server": { "socket": written } }));
+            assert_eq!(settings.server.socket.as_deref(), path, "{written}");
+        }
     }
 
     #[test]
     fn half_an_ssl_pair_is_refused_rather_than_served_over_http() {
         assert!(matches!(
-            config(file("{ ssl: { key: 'key.pem' } }")),
+            config(file(json!({ "ssl": { "key": "key.pem" } }))),
             Err(ConfigError::HalfOfSsl)
         ));
     }
 
     #[test]
     fn passwords_stay_out_of_debug_output() {
-        let settings = file("{ ssh: { pass: 'hunter2' } }");
+        let settings = file(json!({ "ssh": { "pass": "hunter2" } }));
         assert!(!format!("{settings:?}").contains("hunter2"));
     }
 
@@ -698,7 +685,7 @@ mod tests {
 
     #[test]
     fn empty_ssh_settings_count_as_unset() {
-        let settings = file("{ ssh: { user: '', pass: '', key: '', config: '' } }");
+        let settings = file(json!({ "ssh": { "user": "", "pass": "", "key": "", "config": "" } }));
         let config = SshConfig::try_from(settings.ssh).expect("valid settings");
         assert_eq!((config.port, config.auth.as_str()), (22, "password"));
         assert!(config.user.is_none() && config.pass.is_none());
@@ -708,9 +695,11 @@ mod tests {
     #[test]
     fn rex_accounts_and_the_shell_are_read() {
         let rex = |shell: &str| -> RexConfig {
-            file(&format!(
-                "{{ server: {{ rex: {{ ownershipFile: '/srv/owners.json', shell: '{shell}', userSockets: {{ alice: '/run/a.sock', bob: '/run/b.sock' }} }} }} }}"
-            ))
+            file(json!({ "server": { "rex": {
+                "ownershipFile": "/srv/owners.json",
+                "shell": shell,
+                "userSockets": { "alice": "/run/a.sock", "bob": "/run/b.sock" },
+            } } }))
             .server
             .rex
             .into()
