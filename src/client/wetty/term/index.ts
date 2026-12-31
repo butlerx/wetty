@@ -8,7 +8,7 @@ import { terminal as termElement } from '../disconnect/elements';
 import { Notifier } from '../notifications';
 import { setTitle } from '../title';
 import { configureTerm } from './configuration';
-import { setOptions } from './configuration/settings';
+import { restoreOptions } from './configuration/settings';
 import { createTerminalControls } from './controls';
 import { loadOptions } from './load';
 import type { Transport } from '../transport.js';
@@ -50,7 +50,7 @@ export class Term extends Terminal {
       this.terminalTitle = title;
       if (this.active) setTitle(title);
     });
-    setOptions(this, loadOptions());
+    restoreOptions(this);
   }
 
   /** Only the focused pane owns the shared editor and page title. */
