@@ -5,7 +5,7 @@ import * as sinon from 'sinon';
 
 import { panel, togglePanel } from '../state/page';
 import { settingsTarget } from '../state/settings';
-import { mountSettings } from './Settings';
+import { mountControls } from './Controls';
 import type { Options } from '../wetty/term/options';
 
 const flush = async (): Promise<void> =>
@@ -27,7 +27,7 @@ describe('settings panel', () => {
     settingsTarget.value = { apply };
     const sidebar = document.getElementById('sidebar');
     if (sidebar === null) throw new Error('Missing sidebar');
-    unmount = mountSettings(sidebar);
+    unmount = mountControls(sidebar);
     togglePanel('settings');
     await flush();
   });

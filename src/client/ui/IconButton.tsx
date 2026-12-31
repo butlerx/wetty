@@ -1,4 +1,4 @@
-import { ICONS, type IconName } from '../wetty/dom';
+import { ICONS, type IconName } from './icons';
 import type { JSX } from 'preact';
 
 export function Icon({ name }: { name: IconName }): JSX.Element {
@@ -14,15 +14,18 @@ export interface IconButtonProps {
   /** Names it for screen readers and in its hover tip. */
   label: string;
   onClick: () => void;
+  id?: string;
   class?: string;
   disabled?: boolean;
   /** Whether what it opens is open. */
   expanded?: boolean;
 }
 
-export function IconButton({ icon, label, onClick, class: extra, disabled, expanded }: IconButtonProps): JSX.Element {
+export function IconButton(props: IconButtonProps): JSX.Element {
+  const { icon, label, onClick, id, class: extra, disabled, expanded } = props;
   return (
     <button
+      id={id}
       type="button"
       class={extra === undefined ? 'icon-button' : `icon-button ${extra}`}
       aria-label={label}

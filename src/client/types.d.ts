@@ -11,12 +11,4 @@ interface WettyTerminalControlTarget {
 interface Window {
   wetty_term?: WettyTerminalControlTarget;
   clipboardData: DataTransfer;
-  toggleFunctions?: () => void;
-  toggleCTRL?: () => void;
-  pressESC?: () => void;
-  pressUP?: () => void;
-  pressDOWN?: () => void;
-  pressTAB?: () => void;
-  pressLEFT?: () => void;
-  pressRIGHT?: () => void;
 }

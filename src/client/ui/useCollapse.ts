@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks';
 
 import { closeSettings, panel } from '../state/page';
-import { recall, remember } from '../wetty/sidebar';
+import { recall, remember } from './storage';
 
 const NARROW = 700;
 const COLLAPSED_KEY = 'wetty:sidebar-collapsed';

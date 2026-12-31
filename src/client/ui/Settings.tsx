@@ -1,7 +1,5 @@
-import { render } from 'preact';
 import { useState } from 'preact/hooks';
 
-import { panel } from '../state/page';
 import { groups, keyOf, settingsTarget, toDraft, toOptions, type Draft, type Field } from '../state/settings';
 import { loadOptions } from '../wetty/term/load';
 import type { JSX } from 'preact';
@@ -59,7 +57,7 @@ function Control({ field, value, change }: FieldProps): JSX.Element {
 }
 
 /** Every setting. Each change is used at once, and kept for later visits. */
-function Settings(): JSX.Element {
+export function Settings(): JSX.Element {
   const [draft, setDraft] = useState<Draft>(() => toDraft(loadOptions()));
   const [refused, setRefused] = useState(false);
 
@@ -96,26 +94,4 @@ function Settings(): JSX.Element {
       ))}
     </div>
   );
-}
-
-/** Where the settings open, in place of whatever else the sidebar has. */
-function SettingsPanel(): JSX.Element {
-  const open = panel.value === 'settings';
-  return (
-    <div id="options" class={open ? 'opened' : undefined}>
-      {open && <Settings />}
-    </div>
-  );
-}
-
-/** Puts the settings in the page's sidebar, above WeTTY's own controls. */
-export function mountSettings(aside: HTMLElement): () => void {
-  const mount = document.createElement('div');
-  mount.className = 'sidebar-mount';
-  aside.prepend(mount);
-  render(<SettingsPanel />, mount);
-  return () => {
-    render(null, mount);
-    mount.remove();
-  };
 }

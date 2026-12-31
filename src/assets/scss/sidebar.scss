@@ -26,8 +26,8 @@
   }
 }
 
-/* Where Preact draws, so that its own children are the sidebar's. */
-.sidebar-mount {
+/* Where Preact draws, so that its own children are the sidebar's or the page's. */
+.mount {
   display: contents;
 }
 
@@ -201,7 +201,7 @@
 }
 
 /* A plain terminal has no border of its own to tell the two apart. */
-.sidebar:has(+ .page #terminal:not([hidden])) {
+.sidebar:has(+ .page #terminal) {
   border-right: 1px solid var(--line);
   padding-right: 8px;
 

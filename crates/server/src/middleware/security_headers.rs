@@ -93,7 +93,7 @@ impl SecurityHeaders {
         HeaderValue::try_from(format!(
             "default-src 'self';base-uri 'self';font-src 'self' data:;form-action 'self';{frame_ancestors}\
              img-src 'self' data:;object-src 'none';script-src 'self' 'unsafe-inline' 'unsafe-eval';\
-             script-src-attr 'unsafe-inline';style-src 'self' 'unsafe-inline';upgrade-insecure-requests;\
+             script-src-attr 'none';style-src 'self' 'unsafe-inline';upgrade-insecure-requests;\
              connect-src 'self' {}{host}",
             self.websocket_scheme
         ))
@@ -162,6 +162,17 @@ mod tests {
                 .to_str()
                 .expect("ascii")
                 .contains("wss://example.com")
+        );
+    }
+
+    #[test]
+    fn scripts_in_attributes_never_run() {
+        let headers = headers(&SecurityHeaders::new(&Framing::SameOrigin, false), "h");
+        assert!(
+            headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .expect("ascii")
+                .contains("script-src-attr 'none';")
         );
     }
 

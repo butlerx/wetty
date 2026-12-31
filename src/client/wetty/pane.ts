@@ -74,7 +74,7 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
         createTerminal: () => {
           term = terminal(connection, notifier, container);
           background.value = backgroundOf(term);
-          if (active && term !== undefined) {
+          if (active) {
             term.activate();
             window.wetty_term = term;
             if (wantsFocus) term.focus();
