@@ -10,6 +10,8 @@ is and passes the username to WeTTY in a `Remote-User` header.
 4. Configure the proxy with one of the examples below.
 5. [Check it](#check-it), above all that a forged `Remote-User` is ignored.
 
+With Tailscale, WeTTY needs no other proxy: see [Running WeTTY on a tailnet](tailscale.md#sign-in-with-tailscale).
+
 Without `--auth-mode proxy`, `Remote-User` only fills in the SSH username. It protects nothing.
 
 ## What the proxy must do
@@ -19,27 +21,51 @@ Without `--auth-mode proxy`, `Remote-User` only fills in the SSH username. It pr
 - **Send a plain username**: at most 256 bytes of printable ASCII, with no spaces around it. It may become the SSH
   username, and it selects the Rex account, so send `alice` rather than `alice@example.com` if that's the account's
   name.
+- **Or use the two settings below**, if the proxy can't send that name or that header.
 - **Leave `Authorization: Bearer` alone.** WeTTY uses that header for its own token. Don't let the proxy add its own
   `Authorization` header, such as an OAuth access token or the visitor's Basic credentials.
 - **Pass WebSocket upgrades** on `/ws`, keep connections open for hours, and keep the browser's `Host` header.
 
 Use HTTPS between the browser and the proxy. The examples leave out the TLS settings.
 
+## Another header, or other names
+
+`--auth-header`, `AUTHHEADER` or `server.auth.header` names the header to read instead of `Remote-User`. The proxy must
+replace whatever the browser sent in it. WeTTY doesn't start if the name is set but empty. The rest of this page says
+`Remote-User`: read it, in the examples and the check too, as the header you named.
+
+`server.auth.users`, in the config file, turns the names the proxy sends into usernames:
+
+```json5
+{
+  server: {
+    auth: {
+      mode: 'proxy',
+      header: 'X-Auth-Request-Email',
+      users: { 'alice@example.com': 'alice' },
+    },
+  },
+}
+```
+
+Once `users` is set, nobody else may sign in, and an empty list lets no one in. Names must match exactly.
+
 ## How it works
 
-1. The page sends `POST /auth/login`. This is the only request where WeTTY reads `Remote-User`.
+1. The page sends `POST /auth/login`. This is the only request where WeTTY reads `Remote-User`, or the header you named
+   instead.
 2. WeTTY answers with a random token, which the page keeps in memory. There is no WeTTY cookie.
 3. Every other request carries the token: in `Authorization: Bearer <token>`, or for the WebSocket, as the subprotocol
    `wetty-auth.<token>`.
 
-| Path, after the base path                | What it needs                      |
-| ---------------------------------------- | ---------------------------------- |
-| `/auth/login`                            | `Remote-User` from a trusted proxy |
-| `/ws`                                    | the token, as a subprotocol        |
-| `/events`, `/input`, `/control`          | the token, as `Bearer`             |
-| `/backend`, `/workspace`, `/auth/logout` | the token, as `Bearer`             |
-| the page and its assets, `/ssh/<user>`   | nothing                            |
-| `/metrics`                               | nothing: restrict it in the proxy  |
+| Path, after the base path                | What it needs                                                |
+| ---------------------------------------- | ------------------------------------------------------------ |
+| `/auth/login`                            | `Remote-User`, or the header you named, from a trusted proxy |
+| `/ws`                                    | the token, as a subprotocol                                  |
+| `/events`, `/input`, `/control`          | the token, as `Bearer`                                       |
+| `/backend`, `/workspace`, `/auth/logout` | the token, as `Bearer`                                       |
+| the page and its assets, `/ssh/<user>`   | nothing                                                      |
+| `/metrics`                               | nothing: restrict it in the proxy                            |
 
 A proxy that signs people in with a cookie can protect every path. With HTTP Basic, the paths that need a token must
 skip the proxy's password check, because one `Authorization` header can't carry both. They stay protected: WeTTY refuses
@@ -68,6 +94,9 @@ Anyone who can open the socket can claim to be anyone, so let only the proxy's a
 outside its owner and group, whatever the umask, so give the proxy access through the group. WeTTY refuses to trust
 loopback addresses such as `127.0.0.1`, because every local user can connect from them. The Rex backend works only with
 a socket.
+
+Some proxies send `Host: localhost` to every Unix socket. With sign-in on, WeTTY then takes the browser's host from
+`X-Forwarded-Host`, so such a proxy must set that itself.
 
 ### Another machine or container: an IP address
 
@@ -388,10 +417,10 @@ Then list oauth2-proxy's own address in `--trusted-proxy`.
 
 WeTTY's log says why it refused a sign-in: look for `refused a sign-in` and its `reason`. The browser is never told.
 
-| What you see                                       | Cause and fix                                                                                                                                     |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "No trusted identity was provided"                 | `Remote-User` is missing, repeated or not a valid name, or the proxy isn't trusted. Check the address in `--trusted-proxy`                        |
-| The page signs in, then asks to connect again      | Something changes `Authorization`. With HTTP Basic, let the token paths skip the password check; with OAuth, stop the proxy sending its own token |
-| `403` with `origin-not-allowed`                    | Add the address in the browser to `--allowed-origin`                                                                                              |
-| WeTTY won't start: "cannot trust loopback address" | Use `--socket`                                                                                                                                    |
-| The terminal closes after an hour                  | The visit ended. Raise `--auth-session-timeout`                                                                                                   |
+| What you see                                       | Cause and fix                                                                                                                                                                   |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "No trusted identity was provided"                 | `Remote-User`, or the header you named, is missing, repeated or not a valid name, the name isn't in `users`, or the proxy isn't trusted. Check the address in `--trusted-proxy` |
+| The page signs in, then asks to connect again      | Something changes `Authorization`. With HTTP Basic, let the token paths skip the password check; with OAuth, stop the proxy sending its own token                               |
+| `403` with `origin-not-allowed`                    | Add the address in the browser to `--allowed-origin`                                                                                                                            |
+| WeTTY won't start: "cannot trust loopback address" | Use `--socket`                                                                                                                                                                  |
+| The terminal closes after an hour                  | The visit ended. Raise `--auth-session-timeout`                                                                                                                                 |

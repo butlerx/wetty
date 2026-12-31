@@ -2,18 +2,13 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName};
 
 use super::visit::Identity;
-use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
-
-const MAX_USERNAME_BYTES: usize = 256;
-/// Only this header carries proxy identity, and only at login from a trusted
-/// peer or over a Unix socket. `X-Forwarded-For` is never consulted.
-pub const PROXY_IDENTITY_HEADER: &str = "remote-user";
+use crate::config::auth::{AuthConfig, AuthMode, MAX_USERNAME_BYTES, ProxyPeers, valid_username};
 
 /// Why a sign-in was refused. For the log only: the browser learns nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(super) enum LoginRefusal {
     #[error("sign-in is turned off (server.auth.mode is disabled)")]
     Disabled,
@@ -25,17 +20,21 @@ pub(super) enum LoginRefusal {
     LoopbackPeer(IpAddr),
     #[error("the connection's address is unknown, so its proxy can't be trusted")]
     UnknownPeer,
-    #[error("the proxy sent no Remote-User header")]
-    MissingIdentity,
-    #[error("the proxy sent more than one Remote-User header: it must replace the browser's own")]
-    RepeatedIdentity,
+    #[error("the proxy sent no {0} header")]
+    MissingIdentity(HeaderName),
+    #[error("the proxy sent more than one {0} header: it must replace the browser's own")]
+    RepeatedIdentity(HeaderName),
     #[error(
-        "the proxy's Remote-User header isn't a usable name: send 1 to {MAX_USERNAME_BYTES} bytes of printable ASCII without spaces around it"
+        "the proxy's {0} header isn't a usable name: send 1 to {MAX_USERNAME_BYTES} bytes of printable ASCII without spaces around it"
     )]
-    InvalidIdentity,
+    InvalidIdentity(HeaderName),
+    #[error("{0:?} is not listed in server.auth.users")]
+    UnlistedUser(String),
 }
 
 /// Who the proxy at `peer` says is signing in, if that proxy is trusted.
+///
+/// Only the configured header is read. `X-Forwarded-For` is never consulted.
 pub(super) fn proxy_identity(
     config: &AuthConfig,
     headers: &HeaderMap,
@@ -59,30 +58,33 @@ pub(super) fn proxy_identity(
                 .any(|proxy| proxy.to_canonical() == ip) => {}
         Some(ip) => return Err(LoginRefusal::UntrustedPeer(ip)),
     }
-    let mut identities = headers.get_all(PROXY_IDENTITY_HEADER).iter();
-    let identity = identities.next().ok_or(LoginRefusal::MissingIdentity)?;
+    let header = &config.identity_header;
+    let mut identities = headers.get_all(header).iter();
+    let identity = identities
+        .next()
+        .ok_or_else(|| LoginRefusal::MissingIdentity(header.clone()))?;
     if identities.next().is_some() {
-        return Err(LoginRefusal::RepeatedIdentity);
+        return Err(LoginRefusal::RepeatedIdentity(header.clone()));
     }
-    identity
+    let name = identity
         .to_str()
         .ok()
-        .filter(|username| valid_username(username))
-        .map(|username| Identity {
-            username: username.to_owned(),
-        })
-        .ok_or(LoginRefusal::InvalidIdentity)
-}
-
-fn valid_username(username: &str) -> bool {
-    !username.is_empty()
-        && username.len() <= MAX_USERNAME_BYTES
-        && username.trim() == username
-        && !username.chars().any(char::is_control)
+        .filter(|name| valid_username(name))
+        .ok_or_else(|| LoginRefusal::InvalidIdentity(header.clone()))?;
+    let username = match &config.users {
+        None => name,
+        Some(users) => users
+            .get(name)
+            .ok_or_else(|| LoginRefusal::UnlistedUser(name.to_owned()))?,
+    };
+    Ok(Identity {
+        username: username.to_owned(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use http::HeaderValue;
@@ -90,6 +92,9 @@ mod tests {
     use super::*;
     use crate::services::auth::testing::{bearer, named, service, with_config};
     use crate::services::auth::{AuthError, AuthService};
+
+    const REMOTE_USER: HeaderName = HeaderName::from_static("remote-user");
+    const TAILSCALE: HeaderName = HeaderName::from_static("tailscale-user-login");
 
     fn peer(ip: Ipv4Addr, port: u16) -> SocketAddr {
         SocketAddr::from((ip, port))
@@ -105,10 +110,7 @@ mod tests {
             ..AuthConfig::default()
         });
         let mut headers = HeaderMap::new();
-        headers.insert(
-            PROXY_IDENTITY_HEADER,
-            HeaderValue::from_static("proxy-alice"),
-        );
+        headers.insert(REMOTE_USER, HeaderValue::from_static("proxy-alice"));
         headers.insert("x-forwarded-for", HeaderValue::from_static("10.1.2.3"));
         for socket in [None, Some(peer(untrusted, 42))] {
             assert_eq!(
@@ -169,10 +171,7 @@ mod tests {
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             IpAddr::V6(mapped),
         ];
-        let headers = HeaderMap::from_iter([(
-            http::HeaderName::from_static(PROXY_IDENTITY_HEADER),
-            HeaderValue::from_static("root"),
-        )]);
+        let headers = HeaderMap::from_iter([(REMOTE_USER, HeaderValue::from_static("root"))]);
         let tcp = AuthService::new(AuthConfig {
             mode: AuthMode::Proxy,
             trusted_proxies: loopback.to_vec(),
@@ -204,12 +203,59 @@ mod tests {
             service.login(&headers, None).expect_err("no identity"),
             AuthError::Unauthorized
         );
-        headers.append(PROXY_IDENTITY_HEADER, HeaderValue::from_static("alice"));
-        headers.append(PROXY_IDENTITY_HEADER, HeaderValue::from_static("root"));
+        headers.append(REMOTE_USER, HeaderValue::from_static("alice"));
+        headers.append(REMOTE_USER, HeaderValue::from_static("root"));
         assert_eq!(
             service.login(&headers, None).expect_err("two identities"),
             AuthError::Unauthorized
         );
+    }
+
+    #[test]
+    fn listed_users_sign_in_under_their_own_username_and_no_one_else_does() {
+        let service = with_config(AuthConfig {
+            identity_header: TAILSCALE,
+            users: Some(BTreeMap::from([(
+                "alice@example.com".to_owned(),
+                "alice".to_owned(),
+            )])),
+            ..AuthConfig::default()
+        });
+        let sent = |name: &'static str| {
+            HeaderMap::from_iter([(TAILSCALE, HeaderValue::from_static(name))])
+        };
+        let mut forged = sent("alice@example.com");
+        forged.insert(REMOTE_USER, HeaderValue::from_static("root"));
+        for headers in [sent("alice@example.com"), forged] {
+            let login = service.login(&headers, None).expect("listed");
+            assert_eq!(login.username, "alice");
+        }
+        for (headers, refusal) in [
+            (
+                sent("eve@example.com"),
+                LoginRefusal::UnlistedUser("eve@example.com".to_owned()),
+            ),
+            // The username is not itself a name the proxy sends.
+            (
+                sent("alice"),
+                LoginRefusal::UnlistedUser("alice".to_owned()),
+            ),
+            (named("alice"), LoginRefusal::MissingIdentity(TAILSCALE)),
+        ] {
+            assert_eq!(
+                proxy_identity(service.config(), &headers, None).expect_err("refused"),
+                refusal
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_user_list_lets_no_one_in() {
+        let service = with_config(AuthConfig {
+            users: Some(BTreeMap::new()),
+            ..AuthConfig::default()
+        });
+        assert!(service.login(&named("alice"), None).is_err());
     }
 
     #[test]
@@ -223,7 +269,7 @@ mod tests {
         let stranger: IpAddr = Ipv4Addr::new(192, 0, 2, 9).into();
         let local: IpAddr = Ipv4Addr::LOCALHOST.into();
         let mut twice = named("alice");
-        twice.append(PROXY_IDENTITY_HEADER, HeaderValue::from_static("root"));
+        twice.append(REMOTE_USER, HeaderValue::from_static("root"));
         for (headers, from, refusal) in [
             (
                 named("alice"),
@@ -239,10 +285,18 @@ mod tests {
             (
                 HeaderMap::new(),
                 Some(trusted),
-                LoginRefusal::MissingIdentity,
+                LoginRefusal::MissingIdentity(REMOTE_USER),
             ),
-            (twice, Some(trusted), LoginRefusal::RepeatedIdentity),
-            (named(""), Some(trusted), LoginRefusal::InvalidIdentity),
+            (
+                twice,
+                Some(trusted),
+                LoginRefusal::RepeatedIdentity(REMOTE_USER),
+            ),
+            (
+                named(""),
+                Some(trusted),
+                LoginRefusal::InvalidIdentity(REMOTE_USER),
+            ),
         ] {
             let peer = from.map(|ip| SocketAddr::new(ip, 4000));
             assert_eq!(

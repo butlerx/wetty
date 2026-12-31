@@ -3,7 +3,7 @@
 use http::header::AUTHORIZATION;
 use http::{HeaderMap, HeaderName};
 
-use super::{AuthService, Authorized, LoginResult, PROXY_IDENTITY_HEADER};
+use super::{AuthService, Authorized, LoginResult};
 use crate::config::auth::{AuthConfig, AuthMode, ProxyPeers};
 
 /// A visit signed in as `username`, through a proxy on a Unix socket.
@@ -31,7 +31,7 @@ pub(super) fn with_config(config: AuthConfig) -> AuthService {
 /// What the proxy sends for `user`.
 pub(super) fn named(user: &str) -> HeaderMap {
     HeaderMap::from_iter([(
-        HeaderName::from_static(PROXY_IDENTITY_HEADER),
+        HeaderName::from_static("remote-user"),
         user.parse().expect("header value"),
     )])
 }

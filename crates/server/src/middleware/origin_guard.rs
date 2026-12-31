@@ -6,8 +6,9 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use http::StatusCode;
-use http::header::{HOST, ORIGIN};
+use http::header::ORIGIN;
 
+use super::browser_host::browser_host;
 use crate::config::server::OriginRefusal;
 use crate::config::{BasePath, OriginPolicy};
 use crate::routes::problem::problem;
@@ -58,7 +59,7 @@ pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: N
     match guard.policy.check(
         header(ORIGIN.as_str()),
         header(SEC_FETCH_SITE),
-        header(HOST.as_str()),
+        browser_host(state.auth().config(), headers),
     ) {
         Ok(()) => next.run(request).await,
         Err(refusal) => {

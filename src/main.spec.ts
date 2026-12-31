@@ -49,6 +49,18 @@ describe('CLI origin configuration', () => {
     });
   }
 
+  for (const [name, args, env] of [
+    ['--auth-header=', ['--auth-header='], {}],
+    ['AUTHHEADER=""', [], { AUTHHEADER: '' }],
+  ] as const) {
+    it(`refuses ${name} rather than trusting Remote-User`, () => {
+      const result = runCli(['--port', '0', '--allowed-origin', 'http://localhost:3000', ...args], env);
+      expect(result.error).to.equal(undefined);
+      expect(result.status).to.equal(1);
+      expect(result.stdout).to.include('is not a header name');
+    });
+  }
+
   it('prints help without requiring an origin', () => {
     const result = runCli(['--help']);
     expect(result.error).to.equal(undefined);

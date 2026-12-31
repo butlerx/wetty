@@ -29,6 +29,10 @@ export interface Authentication {
   /** Unset means `proxy` for Rex, and `disabled` otherwise. */
   mode?: 'proxy' | 'disabled';
   trustedProxies?: string[];
+  /** The header the proxy names the visitor in. `Remote-User` when unset. */
+  header?: string;
+  /** The username for each name the proxy sends. When set, nobody else may sign in. */
+  users?: Record<string, string>;
   /** Absolute browser-visit lifetime, in seconds. */
   sessionTimeout?: number;
   /** Let every signed-in user run a custom PTY command as WeTTY's own account. */

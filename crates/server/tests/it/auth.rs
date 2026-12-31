@@ -8,7 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
-use wetty_server::config::{AuthMode, Backend, Listen};
+use wetty_server::config::server::MissingOrigin;
+use wetty_server::config::{AuthMode, Backend, Listen, OriginPolicy};
 use wetty_server::error::Error;
 use wetty_server::{Running, StartConfig};
 
@@ -442,4 +443,64 @@ async fn shared_account_rex_is_refused_before_serving_untrusted_users() {
         mock.requests().is_empty(),
         "unsafe topology must be rejected before any Rex calls"
     );
+}
+
+/// Tailscale Serve straight in front of the socket: it hides the browser's
+/// `Host`, and names visitors by their Tailscale login.
+#[tokio::test]
+async fn tailscale_serve_signs_in_listed_users_without_another_proxy() {
+    const SERVED: &str = "https://wetty.example.ts.net";
+    let mut commands = command_config(None);
+    commands.command = "/bin/cat".into();
+    let mut config = StartConfig::new(server_config("/"), commands);
+    let socket = socket_path();
+    config.backend = Backend::Pty;
+    config.server.listen = Listen::Unix(socket.clone());
+    config.server.origins =
+        OriginPolicy::new([SERVED], MissingOrigin::SameOriginOnly).expect("valid origin");
+    config.auth.mode = AuthMode::Proxy;
+    config.auth.allow_shared_command = true;
+    config.auth.identity_header = "tailscale-user-login".parse().expect("header name");
+    config.auth.users = Some([("alice@example.com".into(), "alice".into())].into());
+    let running = wetty_server::start(config).await.expect("server starts");
+    let base = format!("http://{}", proxy(socket).await);
+    let client = reqwest::Client::new();
+    let sign_in = |name: &'static str, value: &'static str| {
+        client
+            .post(format!("{base}/auth/login"))
+            .header("host", "localhost")
+            .header("x-forwarded-host", "wetty.example.ts.net")
+            .header("origin", SERVED)
+            .header(name, value)
+            .json(&json!({}))
+            .send()
+    };
+    for (name, value) in [
+        ("tailscale-user-login", "eve@example.com"),
+        ("remote-user", "alice"),
+    ] {
+        let refused = sign_in(name, value).await.expect("response");
+        assert_eq!(refused.status(), 401, "{name}: {value}");
+    }
+    let login: Value = sign_in("tailscale-user-login", "alice@example.com")
+        .await
+        .expect("response")
+        .json()
+        .await
+        .expect("login JSON");
+    assert_eq!(login["username"], "alice");
+    // Browsers leave Origin out of same-origin GETs, so only the host vouches for these.
+    for (host, status) in [("wetty.example.ts.net", 200), ("evil.example", 403)] {
+        let response = client
+            .get(format!("{base}/backend"))
+            .header("host", "localhost")
+            .header("x-forwarded-host", host)
+            .header("sec-fetch-site", "same-origin")
+            .bearer_auth(login["token"].as_str().expect("visit token"))
+            .send()
+            .await
+            .expect("response");
+        assert_eq!(response.status(), status, "{host}");
+    }
+    running.trigger.fire();
 }
