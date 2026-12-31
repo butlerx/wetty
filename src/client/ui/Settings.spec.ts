@@ -90,6 +90,18 @@ describe('settings panel', () => {
     expect(field('Font Size').value).to.equal('31');
   });
 
+  it('closes when its terminal goes, but not while another pane takes over', async () => {
+    const other = { apply };
+    settingsTarget.value = undefined;
+    settingsTarget.value = other;
+    await flush();
+    expect(panel.value).to.equal('settings');
+    settingsTarget.value = undefined;
+    await flush();
+    expect(panel.value).to.equal(undefined);
+    expect(document.querySelector('#options')?.children).to.have.length(0);
+  });
+
   it('opens only with a terminal to try the settings, and closes without one', () => {
     settingsTarget.value = undefined;
     togglePanel('settings');

@@ -27,6 +27,14 @@ const labels = (list: HTMLElement | null): HTMLElement[] =>
 export function useReorder(workspace: Workspace, sessionId: string, list: RefObject<HTMLElement | null>): Reorder {
   const [drag, setDrag] = useState<Drag>();
   const nudged = useRef<string | undefined>(undefined);
+  const release = useRef<() => void>(() => undefined);
+  // The session may go, or the visit end, in the middle of a drag.
+  useLayoutEffect(
+    () => () => {
+      release.current();
+    },
+    [],
+  );
 
   // As they are now, not as they were when a drag began.
   const tabs = (): TreeTab[] => workspace.tree.peek().sessions.find((session) => session.id === sessionId)?.tabs ?? [];
@@ -65,6 +73,7 @@ export function useReorder(workspace: Workspace, sessionId: string, list: RefObj
       const follow = (next: PointerEvent): void => {
         if (current === undefined && Math.abs(next.clientY - from) < DRAG_START) return;
         const rows = labels(list.current);
+        if (rows.length === 0) return;
         const below = rows.find((row) => {
           const box = row.getBoundingClientRect();
           return next.clientY < box.top + box.height / 2;
@@ -74,9 +83,7 @@ export function useReorder(workspace: Workspace, sessionId: string, list: RefObj
         setDrag(current);
       };
       const stop = (end: Event): void => {
-        window.removeEventListener('pointermove', follow);
-        window.removeEventListener('pointerup', stop);
-        window.removeEventListener('pointercancel', stop);
+        release.current();
         if (current === undefined) return;
         setDrag(undefined);
         // The click that ends a drag doesn't open the tab.
@@ -92,6 +99,11 @@ export function useReorder(workspace: Workspace, sessionId: string, list: RefObj
         if (end.type === 'pointercancel' || index < 0) return;
         const before = current.target?.side === 'before' ? current.target.id : undefined;
         if (before !== id && before !== all[index + 1]?.id) move(id, before);
+      };
+      release.current = () => {
+        window.removeEventListener('pointermove', follow);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
       };
       window.addEventListener('pointermove', follow);
       window.addEventListener('pointerup', stop);

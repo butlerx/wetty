@@ -100,7 +100,9 @@ export function toOptions(draft: Draft): Options | undefined {
         return undefined;
       }
     }
-    const omitted = field.nullable === true && (value === '' || (typeof value === 'number' && value < 0));
+    // By what was typed: a blank number reads as zero.
+    const blank = String(shown).trim() === '';
+    const omitted = field.nullable === true && (blank || (typeof value === 'number' && value < 0));
     if (!omitted) write(options, field.path, value);
   }
   const opacity = Math.round(Math.min(Math.max(Number(draft[OPACITY]) || 0, 0), 1) * 255);

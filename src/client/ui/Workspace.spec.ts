@@ -351,6 +351,79 @@ describe('Rex workspace', () => {
     expect(document.activeElement).to.equal(divider);
   });
 
+  it('resizes two splits one straight after the other', async () => {
+    const layer = current.windows![0].layers![0];
+    current.revision += 1;
+    layer.blocks = ['b1', 'b3', 'b4'].map((id) => ({ block_id: id, creator_name: 'com.superlogical.terminal' }));
+    layer.layout = {
+      split: {
+        split_id: 'outer',
+        direction: 'horizontal',
+        ratio: 0.5,
+        before: { block_id: 'b1' },
+        after: {
+          split: {
+            split_id: 'inner',
+            direction: 'vertical',
+            ratio: 0.5,
+            before: { block_id: 'b3' },
+            after: { block_id: 'b4' },
+          },
+        },
+      },
+    };
+    await refresh();
+    const [outer, inner] = Array.from(root.querySelectorAll<HTMLElement>('[role="separator"]'));
+    const values = (): (string | null)[] => [outer, inner].map((divider) => divider.getAttribute('aria-valuenow'));
+    outer.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    clock.tick(100);
+    await flush();
+    inner.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await flush();
+    expect(values()).to.deep.equal(['55', '55']);
+    // The answer to the first comes while the second is still in hand.
+    clock.tick(150);
+    await flush();
+    expect(values()[1]).to.equal('55');
+    clock.tick(100);
+    await flush();
+    expect(posts()).to.deep.equal([
+      { type: 'resize_pane', before_block_id: 'b1', after_block_id: 'b3', direction: 'horizontal', ratio: 0.55 },
+      { type: 'resize_pane', before_block_id: 'b3', after_block_id: 'b4', direction: 'vertical', ratio: 0.55 },
+    ]);
+  });
+
+  it('keeps keyboard focus on the border of a split when the tabs change places', async () => {
+    current.revision += 1;
+    for (const [index, win] of current.windows!.entries()) {
+      const [own, extra] = [`b${String(index + 1)}`, `x${String(index + 1)}`];
+      win.layers![0].layout = {
+        split: {
+          split_id: `sp${String(index)}`,
+          direction: 'horizontal',
+          ratio: 0.5,
+          before: { block_id: own },
+          after: { block_id: extra },
+        },
+      };
+      win.layers![0].blocks!.push({ block_id: extra, creator_name: 'com.superlogical.terminal' });
+    }
+    await refresh();
+    // Whichever of the two Preact would move, each has the focus for both orders.
+    const dividers = Array.from(root.querySelectorAll<HTMLElement>('[role="separator"]'));
+    expect(dividers).to.have.length(2);
+    for (const divider of dividers.flatMap((each) => [each, each])) {
+      divider.hidden = false;
+      divider.focus();
+      current = structuredClone(current);
+      current.revision += 1;
+      current.windows!.reverse();
+      // eslint-disable-next-line no-await-in-loop -- one after the other
+      await refresh();
+      expect(document.activeElement).to.equal(divider);
+    }
+  });
+
   it('disposes only removed panes, renders unsupported blocks/floating layers safely, and never closes remote panes on teardown', async () => {
     current.revision += 1;
     current.windows![0].layers = [
@@ -678,6 +751,23 @@ describe('Rex workspace', () => {
     await flush();
     expect(posts()).to.deep.equal([{ type: 'move_window', window_id: 'w2', before_window_id: 'w1' }]);
     expect(sidebar.querySelector('.dragging, .drop-before')).to.equal(null);
+  });
+
+  it('lets go of a dragged tab when its session goes', async () => {
+    const [first] = tabs();
+    const errors: unknown[] = [];
+    dom.window.addEventListener('error', (event) => errors.push(event.error));
+    const move = (clientY: number): void => {
+      dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientY }));
+    };
+    first.dispatchEvent(new dom.window.MouseEvent('pointerdown', { clientY: 5, button: 0, bubbles: true }));
+    move(30);
+    await flush();
+    workspace!.dispose();
+    move(40);
+    dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup'));
+    expect(errors).to.deep.equal([]);
+    expect(posts()).to.deep.equal([]);
   });
 
   it('folds a session, and unfolds it for a new tab', async () => {

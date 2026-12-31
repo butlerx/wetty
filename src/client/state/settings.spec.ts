@@ -40,6 +40,13 @@ describe('settings', () => {
     expect(toOptions({ ...draft, 'xterm.scrollback': 'x' })?.xterm.scrollback).to.equal(0);
   });
 
+  it('leaves out a number that was cleared, where the terminal can do without', () => {
+    const draft = toDraft({ ...minimal, xterm: { fontSize: 22, cols: 80, rows: 24 } });
+    const saved = toOptions({ ...draft, 'xterm.cols': '', 'xterm.rows': ' ' });
+    expect(saved?.xterm).not.to.have.any.keys('cols', 'rows');
+    expect(toOptions({ ...draft, 'xterm.cols': '' })?.xterm.rows).to.equal(24);
+  });
+
   it('puts the opacity of a selection in its colour, always as two digits', () => {
     const draft = toDraft(minimal);
     for (const [opacity, digits] of [

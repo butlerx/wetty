@@ -14,11 +14,18 @@ interface StageProps {
   registry: PaneRegistry;
 }
 
-/** What a split is dragged to, until the server answers with another view. */
+/** What a split was dragged to, and the view on show then. */
 interface Dragged {
   view: SessionView;
-  key: string;
   ratio: number;
+}
+
+/** Where each of `keys` comes in the order they first appeared, whatever order they are in now. */
+function useArrival(keys: ReadonlySet<string>): (key: string) => number {
+  const order = useRef<string[]>([]);
+  const known = order.current.filter((key) => keys.has(key));
+  order.current = [...known, ...[...keys].filter((key) => !known.includes(key))];
+  return (key) => order.current.indexOf(key);
 }
 
 /**
@@ -26,8 +33,19 @@ interface Dragged {
  * Nothing moves a terminal from one element to another, whatever becomes of the layout.
  */
 function Panes({ workspace, registry, view }: StageProps & { view: SessionView }): JSX.Element {
-  const [dragged, setDragged] = useState<Dragged>();
-  const ratios = new Map(dragged?.view === view ? [[dragged.key, dragged.ratio]] : []);
+  const [dragged, setDragged] = useState<ReadonlyMap<string, Dragged>>(new Map());
+  const held = useRef(new Set<string>());
+  // One in hand stays where the visitor has it; one let go, until the server answers with another view.
+  const inUse = [...dragged].filter(([key, drag]) => held.current.has(key) || drag.view === view);
+  const ratios = new Map(inUse.map(([key, { ratio }]) => [key, ratio]));
+  const show = (key: string, ratio: number): void => {
+    setDragged((all) => new Map(all).set(key, { view, ratio }));
+  };
+  const hold = (key: string, value: boolean): void => {
+    if (value) held.current.add(key);
+    else held.current.delete(key);
+    workspace.hold(held.current.size > 0);
+  };
   const windows = view.windows ?? [];
   const activeIndex = windows.findIndex((win) => win.window_id === view.active_window_id);
   const active = activeIndex < 0 ? undefined : windows[activeIndex];
@@ -53,13 +71,15 @@ function Panes({ workspace, registry, view }: StageProps & { view: SessionView }
       alone: own.length === 1,
     })),
   );
-  // In the order they came, so that a new layout doesn't reorder them in the document either.
-  const order = useRef<string[]>([]);
-  order.current = [
-    ...order.current.filter((id) => seen.has(id)),
-    ...[...seen].filter((id) => !order.current.includes(id)),
-  ];
-  panes.sort((a, b) => order.current.indexOf(a.id) - order.current.indexOf(b.id));
+  const dividers = tabs.flatMap(({ shown, zoomed, dividers: own }) =>
+    own.map((divider) => ({ divider, hidden: !shown || zoomed !== undefined })),
+  );
+  // In the order they came, so that a new layout doesn't reorder them in the document either:
+  // moving an element there can take the keyboard from it.
+  const paneArrival = useArrival(seen);
+  panes.sort((a, b) => paneArrival(a.id) - paneArrival(b.id));
+  const dividerArrival = useArrival(new Set(dividers.map(({ divider }) => divider.key)));
+  dividers.sort((a, b) => dividerArrival(a.divider.key) - dividerArrival(b.divider.key));
 
   useLayoutEffect(() => {
     registry.activate(active?.focused_block_id);
@@ -80,29 +100,30 @@ function Panes({ workspace, registry, view }: StageProps & { view: SessionView }
       {panes.map((pane) => (
         <Pane key={pane.id} {...pane} sessionId={view.session_id} registry={registry} act={act} />
       ))}
-      {tabs.flatMap(({ shown, dividers, zoomed }) =>
-        dividers.map((divider) => (
-          <Divider
-            key={divider.key}
-            divider={divider}
-            hidden={!shown || zoomed !== undefined}
-            hold={workspace.hold}
-            show={(ratio) => {
-              setDragged({ view, key: divider.key, ratio });
-            }}
-            resize={(ratio) => {
-              if (divider.sides === undefined) return;
-              act({
-                type: 'resize_pane',
-                before_block_id: divider.sides.before,
-                after_block_id: divider.sides.after,
-                direction: divider.direction,
-                ratio,
-              });
-            }}
-          />
-        )),
-      )}
+      {dividers.map(({ divider, hidden }) => (
+        <Divider
+          key={divider.key}
+          divider={divider}
+          hidden={hidden}
+          hold={(value) => {
+            hold(divider.key, value);
+          }}
+          show={(ratio) => {
+            show(divider.key, ratio);
+          }}
+          resize={(ratio) => {
+            show(divider.key, ratio);
+            if (divider.sides === undefined) return;
+            act({
+              type: 'resize_pane',
+              before_block_id: divider.sides.before,
+              after_block_id: divider.sides.after,
+              direction: divider.direction,
+              ratio,
+            });
+          }}
+        />
+      ))}
       {tabs.flatMap(({ shown, notes, zoomed }) =>
         notes.map(({ key, text, rect }) => (
           <div

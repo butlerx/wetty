@@ -1,6 +1,6 @@
 import { useLayoutEffect } from 'preact/hooks';
 
-import { panel, plainTerminal, togglePanel, visitor } from '../state/page';
+import { closeSettings, panel, plainTerminal, togglePanel, visitor } from '../state/page';
 import { settingsTarget } from '../state/settings';
 import { ctrlArmed, listenForCtrl, pressKey, toggleCtrl } from '../wetty/term/controls';
 import { IconButton } from './IconButton';
@@ -82,6 +82,11 @@ function Keys(): JSX.Element {
 function Controls({ aside }: { aside: HTMLElement }): JSX.Element {
   const settings = panel.value === 'settings';
   const signedIn = visitor.value;
+  // Without a terminal a change would be neither used nor kept.
+  const ready = settingsTarget.value !== undefined;
+  useLayoutEffect(() => {
+    if (!ready) closeSettings();
+  }, [ready]);
   return (
     <>
       {plainTerminal.value && <SettingsBar />}
@@ -95,7 +100,7 @@ function Controls({ aside }: { aside: HTMLElement }): JSX.Element {
           icon="settings"
           label="Settings"
           expanded={settings}
-          disabled={!settings && settingsTarget.value === undefined}
+          disabled={!settings && !ready}
           onClick={toggleSettings}
         />
         <IconButton
