@@ -31,7 +31,8 @@ Use HTTPS between the browser and the proxy. The examples leave out the TLS sett
 ## Another header, or other names
 
 `--auth-header`, `AUTHHEADER` or `server.auth.header` names the header to read instead of `Remote-User`. The proxy must
-replace whatever the browser sent in it. WeTTY doesn't start if the name is set but empty.
+replace whatever the browser sent in it. WeTTY doesn't start if the name is set but empty. The rest of this page says
+`Remote-User`: read it, in the examples and the check too, as the header you named.
 
 `server.auth.users`, in the config file, turns the names the proxy sends into usernames:
 
@@ -51,19 +52,20 @@ Once `users` is set, nobody else may sign in, and an empty list lets no one in. 
 
 ## How it works
 
-1. The page sends `POST /auth/login`. This is the only request where WeTTY reads `Remote-User`.
+1. The page sends `POST /auth/login`. This is the only request where WeTTY reads `Remote-User`, or the header you named
+   instead.
 2. WeTTY answers with a random token, which the page keeps in memory. There is no WeTTY cookie.
 3. Every other request carries the token: in `Authorization: Bearer <token>`, or for the WebSocket, as the subprotocol
    `wetty-auth.<token>`.
 
-| Path, after the base path                | What it needs                      |
-| ---------------------------------------- | ---------------------------------- |
-| `/auth/login`                            | `Remote-User` from a trusted proxy |
-| `/ws`                                    | the token, as a subprotocol        |
-| `/events`, `/input`, `/control`          | the token, as `Bearer`             |
-| `/backend`, `/workspace`, `/auth/logout` | the token, as `Bearer`             |
-| the page and its assets, `/ssh/<user>`   | nothing                            |
-| `/metrics`                               | nothing: restrict it in the proxy  |
+| Path, after the base path                | What it needs                                                |
+| ---------------------------------------- | ------------------------------------------------------------ |
+| `/auth/login`                            | `Remote-User`, or the header you named, from a trusted proxy |
+| `/ws`                                    | the token, as a subprotocol                                  |
+| `/events`, `/input`, `/control`          | the token, as `Bearer`                                       |
+| `/backend`, `/workspace`, `/auth/logout` | the token, as `Bearer`                                       |
+| the page and its assets, `/ssh/<user>`   | nothing                                                      |
+| `/metrics`                               | nothing: restrict it in the proxy                            |
 
 A proxy that signs people in with a cookie can protect every path. With HTTP Basic, the paths that need a token must
 skip the proxy's password check, because one `Authorization` header can't carry both. They stay protected: WeTTY refuses
@@ -415,10 +417,10 @@ Then list oauth2-proxy's own address in `--trusted-proxy`.
 
 WeTTY's log says why it refused a sign-in: look for `refused a sign-in` and its `reason`. The browser is never told.
 
-| What you see                                       | Cause and fix                                                                                                                                         |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "No trusted identity was provided"                 | `Remote-User` is missing, repeated or not a valid name, the name isn't in `users`, or the proxy isn't trusted. Check the address in `--trusted-proxy` |
-| The page signs in, then asks to connect again      | Something changes `Authorization`. With HTTP Basic, let the token paths skip the password check; with OAuth, stop the proxy sending its own token     |
-| `403` with `origin-not-allowed`                    | Add the address in the browser to `--allowed-origin`                                                                                                  |
-| WeTTY won't start: "cannot trust loopback address" | Use `--socket`                                                                                                                                        |
-| The terminal closes after an hour                  | The visit ended. Raise `--auth-session-timeout`                                                                                                       |
+| What you see                                       | Cause and fix                                                                                                                                                                   |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "No trusted identity was provided"                 | `Remote-User`, or the header you named, is missing, repeated or not a valid name, the name isn't in `users`, or the proxy isn't trusted. Check the address in `--trusted-proxy` |
+| The page signs in, then asks to connect again      | Something changes `Authorization`. With HTTP Basic, let the token paths skip the password check; with OAuth, stop the proxy sending its own token                               |
+| `403` with `origin-not-allowed`                    | Add the address in the browser to `--allowed-origin`                                                                                                                            |
+| WeTTY won't start: "cannot trust loopback address" | Use `--socket`                                                                                                                                                                  |
+| The terminal closes after an hour                  | The visit ended. Raise `--auth-session-timeout`                                                                                                                                 |
