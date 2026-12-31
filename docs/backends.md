@@ -39,6 +39,7 @@ CLI flags and environment variables map to these nested fields:
 | `server.auth.allowSharedCommand` | `--allow-shared-command`       | `ALLOWSHAREDCOMMAND`               |
 | `server.auth.trustedProxies`     | `--trusted-proxy` (repeatable) | `TRUSTEDPROXIES` (comma-separated) |
 | `server.rex.ownershipFile`       | `--rex-ownership-file`         | `REXOWNERSHIPFILE`                 |
+| `server.rex.shell`               | `--rex-shell`                  | `REXSHELL`                         |
 | `server.rex.userSockets`         | Configure in the file          | Configure in the file              |
 
 ## Authentication
@@ -139,7 +140,8 @@ file with `--ssh-config` or `ssh.config`, or none with `none`. The files are rea
   refused when a host or username with characters special to a shell would go into `Match exec`, `ProxyCommand` or
   `RemoteCommand`.
 - `Ciphers`, `MACs`, `KexAlgorithms` and `HostKeyAlgorithms` skip algorithms WeTTY doesn't have. A connection is refused
-  when none are left.
+  when none are left. `HostKeyAlgorithms` names certificate algorithms separately, such as
+  `ssh-ed25519-cert-v01@openssh.com`, so list those too for a `@cert-authority`.
 - Connections can go through `ProxyJump` and `ProxyCommand`. Each jump host is looked up in the files on its own, and
   the visitor is asked for its password.
 - Without a key in the settings or files, the usual `~/.ssh/id_*` keys are offered when `publickey` is allowed.
@@ -156,13 +158,26 @@ The Rex backend uses `rex-rs` to reach configured account-specific local Unix so
 distinct non-root OS execution account, different from the WeTTY service account. Rex's login server may provision these
 servers; WeTTY does not impersonate browser users on a shared login-server connection.
 
-The workspace supports session creation, selection, renaming, and deletion; tab creation, selection, renaming,
-reordering, and closing; and pane splitting, resizing, focus, and closing. It reconciles native-client layout changes.
-Unsupported blocks and layers remain visible as placeholders and are not destroyed.
+The sidebar lists the user's sessions with their tabs. WeTTY starts a session when there is none. Sessions and tabs can
+be created, renamed (double-click, or F2) and closed, and tabs reordered by dragging them (or with Alt and the up and
+down arrows). Panes can be split, zoomed and closed, and resized by dragging the border between them, or with the arrow
+keys while it has focus. Changes made in a native client show up too. Unsupported blocks and layers remain visible as
+placeholders and are not destroyed.
 
-Closing the browser detaches without terminating Rex programs. Use a pane's Reconnect action or workspace Refresh after
-a transport interruption. Explicitly closing a pane, tab, or session is destructive. WeTTY does not silently take
-control from a native client.
+Collapsed, the sidebar shows an icon for each tab, grouped by session; hover one for its name, or click to open it.
+
+Names follow what runs. A tab has the title or name of the program in its focused pane, and the folder it runs in. A
+session has the name of the first folder open in it that isn't the home folder, and until then the one Rex chose. A name
+given by hand stays; clear it to go back to the automatic one. These names are only WeTTY's: Rex isn't told of them.
+
+Closing a pane, tab, or session does not ask first. Undo brings it back, with its programs still running, for as long as
+Rex keeps it: about a minute. After that they are gone.
+
+New tabs and panes run the account's own shell, or `server.rex.shell` when it is set: a path such as `/bin/zsh`, or a
+name on the account's `PATH`.
+
+Closing the browser detaches without terminating Rex programs. Panes reconnect by themselves once WeTTY can be reached
+again; a pane's Reconnect button does it at once. WeTTY does not silently take control from a native client.
 
 Ghostty binary snapshots are detected before any bytes reach xterm.js. Those streams use coalesced authoritative VT
 redraws; ANSI-compatible streams retain incremental output. Formatted redraws are bounded to 1 MiB and fail explicitly

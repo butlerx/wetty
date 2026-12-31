@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file -- credential owner and its typed authentication error */
+import { notice } from './dom';
 import { responseError } from './errors';
 
 export interface LoginResult {
@@ -25,6 +26,7 @@ export class VisitAuth {
     readonly base: string,
     private readonly fetcher: typeof fetch = window.fetch.bind(window),
     private readonly onExpired: () => void = () => undefined,
+    private readonly forgetProxy: (url: string) => Promise<void> = forgetPassword,
   ) {}
 
   get token(): string | undefined {
@@ -114,10 +116,19 @@ export class VisitAuth {
     this.#requests.clear();
   }
 
+  /** Ends the visit here and on the server, and has the browser forget the proxy's password. */
   async logout(): Promise<void> {
     const token = this.#token;
     this.expire();
     if (token === undefined) return;
+    try {
+      await this.#revoke(token);
+    } finally {
+      await this.forgetProxy(`${this.base}/auth/login`);
+    }
+  }
+
+  async #revoke(token: string): Promise<void> {
     const response = await this.fetcher(`${this.base}/auth/logout`, {
       method: 'POST',
       cache: 'no-store',
@@ -130,6 +141,22 @@ export class VisitAuth {
   }
 }
 
+/**
+ * Replaces the HTTP Basic password the browser holds for the proxy with one that is wrong, so the
+ * next sign-in asks for it. Browsers offer no other way, and only `XMLHttpRequest` takes a password
+ * without prompting. A proxy that signs visitors in some other way ignores it.
+ */
+async function forgetPassword(url: string): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const request = new XMLHttpRequest();
+    request.open('GET', url, true, 'signed-out', 'signed-out');
+    request.onloadend = () => {
+      resolve();
+    };
+    request.send();
+  });
+}
+
 /** Signs in through the authenticating proxy, which already knows who the visitor is. */
 export function mountAuth(
   root: HTMLElement,
@@ -140,36 +167,36 @@ export function mountAuth(
   let disposed = false;
   const isDisposed = (): boolean => disposed;
   let busy = false;
-  const form = document.createElement('form');
-  form.className = 'auth-form';
-  const heading = document.createElement('h1');
-  heading.textContent = 'WeTTY';
-  const status = document.createElement('p');
-  status.setAttribute('role', 'status');
-  status.textContent = 'Signed out. Connect to start a new visit.';
   const submit = document.createElement('button');
   submit.type = 'submit';
-  submit.textContent = 'Connect';
-  form.append(heading, status, submit);
+  submit.textContent = 'Sign in';
+  const card = notice('form', submit);
+  const form = card.element;
+  card.show('Signed out', 'Sign in to open your terminal again.');
   root.replaceChildren(form);
 
   async function login(): Promise<void> {
     if (busy || isDisposed()) return;
     busy = true;
     submit.disabled = true;
-    status.textContent = 'Connecting…';
+    card.show('Signing in', 'Connecting…');
     try {
       const result = await auth.login();
       if (isDisposed()) return;
-      status.textContent = 'Opening terminal…';
+      card.show('Signing in', 'Opening terminal…');
       await onAuthenticated(result);
     } catch (error) {
       if (isDisposed()) return;
       if (error instanceof AuthenticationRequired) {
-        status.textContent = 'No trusted identity was provided. Sign in through the configured authentication gateway.';
+        card.show(
+          "Can't sign in",
+          'No trusted identity was provided. Sign in through the configured authentication gateway.',
+        );
       } else {
-        status.textContent =
-          error instanceof Error ? error.message : 'Cannot connect. Check your network connection and retry.';
+        card.show(
+          "Can't sign in",
+          error instanceof Error ? error.message : 'Cannot connect. Check your network connection and retry.',
+        );
       }
     } finally {
       busy = false;

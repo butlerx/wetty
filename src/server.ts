@@ -59,6 +59,7 @@ export const start = (
       backend: serverConf.backend ?? 'auto',
       rex: {
         ownershipFile: serverConf.rex?.ownershipFile,
+        shell: serverConf.rex?.shell,
         userSockets: Object.entries(serverConf.rex?.userSockets ?? {}).map(([username, socket]) => ({
           username,
           socket,

@@ -262,8 +262,7 @@ export function initializeEditor(): void {
   window.addEventListener('input', saveConfig);
   window.closeConfig = closeConfig;
 
-  if (window.top === window) {
-    // eslint-disable-next-line no-alert -- Preserve the existing iframe-only warning.
-    alert('Error: Page is top level. This page is supposed to be accessed from inside WeTTY.');
+  if (window.parent === window) {
+    document.body.textContent = 'These settings only work inside WeTTY. Open a terminal and choose Settings there.';
   }
 }

@@ -151,6 +151,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       backend: opts.backend,
       rex: objectAssign<Rex>(config.server.rex ?? {}, {
         ownershipFile: opts['rex-ownership-file'],
+        shell: opts['rex-shell'],
       } as Record<string, confValue>),
       auth: objectAssign<Authentication>(config.server.auth ?? {}, {
         mode: opts['auth-mode'],

@@ -61,6 +61,7 @@ pub struct AuthOptions {
 #[napi(object)]
 pub struct RexOptions {
     pub ownership_file: Option<String>,
+    pub shell: Option<String>,
     pub user_sockets: Option<Vec<RexUserSocket>>,
 }
 
@@ -318,6 +319,7 @@ impl TryFrom<RexOptions> for RexConfig {
                 .ownership_file
                 .map_or_else(|| Self::default().ownership_file, PathBuf::from),
             user_sockets,
+            shell: rex.shell.filter(|shell| !shell.trim().is_empty()),
         })
     }
 }
@@ -452,8 +454,9 @@ mod tests {
 
     #[test]
     fn a_rex_account_has_one_socket() {
-        let options = |names: [&str; 2]| RexOptions {
+        let options = |names: [&str; 2], shell: &str| RexOptions {
             ownership_file: Some("/srv/owners.json".into()),
+            shell: Some(shell.into()),
             user_sockets: Some(
                 names
                     .map(|name| RexUserSocket {
@@ -463,11 +466,15 @@ mod tests {
                     .into(),
             ),
         };
-        let config = RexConfig::try_from(options(["alice", "bob"])).expect("valid options");
+        let config =
+            RexConfig::try_from(options(["alice", "bob"], "/bin/zsh")).expect("valid options");
         assert_eq!(config.ownership_file, PathBuf::from("/srv/owners.json"));
         assert_eq!(config.user_sockets["bob"], PathBuf::from("/run/bob.sock"));
+        assert_eq!(config.shell.as_deref(), Some("/bin/zsh"));
+        let blank = RexConfig::try_from(options(["alice", "bob"], " ")).expect("valid options");
+        assert_eq!(blank.shell, None, "the account's own shell");
         assert!(matches!(
-            RexConfig::try_from(options(["alice", "alice"])),
+            RexConfig::try_from(options(["alice", "alice"], "")),
             Err(ConfigError::DuplicateRexUser(name)) if name == "alice"
         ));
     }

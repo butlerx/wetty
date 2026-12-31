@@ -51,6 +51,10 @@ pub enum WorkspaceAction {
     FocusBlock {
         block_id: String,
     },
+    ZoomBlock {
+        block_id: String,
+        zoom: bool,
+    },
     FocusWindow {
         window_id: String,
     },
@@ -84,7 +88,8 @@ impl WorkspaceAction {
             }
             Self::NewSplit { block_id, .. }
             | Self::CloseBlock { block_id }
-            | Self::FocusBlock { block_id } => validate_id(block_id),
+            | Self::FocusBlock { block_id }
+            | Self::ZoomBlock { block_id, .. } => validate_id(block_id),
             Self::MoveWindow {
                 window_id,
                 before_window_id,
@@ -127,7 +132,8 @@ impl WorkspaceAction {
             }
             Self::NewSplit { block_id, .. }
             | Self::CloseBlock { block_id }
-            | Self::FocusBlock { block_id } => {
+            | Self::FocusBlock { block_id }
+            | Self::ZoomBlock { block_id, .. } => {
                 find_block(view, block_id)?;
             }
             Self::MoveWindow {

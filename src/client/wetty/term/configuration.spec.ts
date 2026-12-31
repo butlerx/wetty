@@ -39,8 +39,8 @@ describe('terminal configuration lifecycle', () => {
 
   before(async () => {
     dom = new JSDOM(
-      `<div id="options" class="opened">
-        <button class="toggler"></button>
+      `<button id="options-toggle"></button>
+      <div id="options" class="opened">
         <iframe class="editor"></iframe>
       </div>
       <div id="functions"><div class="onscreen-buttons active"></div></div>`,
@@ -85,7 +85,7 @@ describe('terminal configuration lifecycle', () => {
         config: {
           wettyFitTerminal: true,
           wettyVoid: 0,
-          xterm: { fontSize: 14 },
+          xterm: { fontSize: 14, theme: { background: '#0a0d14' } },
         },
       },
       applicationOrigin,

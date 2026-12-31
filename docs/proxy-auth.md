@@ -49,7 +49,9 @@ them without a token, and only a signed-in visitor can get one.
 
 - A visit lasts an hour, or as long as `--auth-session-timeout` says (1 to 86400 seconds). Its terminals then close, and
   the visitor can connect again.
-- Signing out of WeTTY doesn't sign out of the proxy, so Connect signs the same person straight back in.
+- Signing out of WeTTY also makes the browser forget an HTTP Basic password, by sending a wrong one as `signed-out`, so
+  the proxy logs one failed sign-in and asks for the password next time. It doesn't end any other kind of sign-in, such
+  as an oauth2-proxy session: Sign in then signs the same person straight back in.
 - Signing out of the proxy, or disabling the account there, doesn't close terminals that are already open. They last
   until the visit ends, so choose a short timeout if that matters.
 

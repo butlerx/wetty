@@ -15,6 +15,7 @@ const json = (data: unknown, status = 200): Response => new Response(JSON.string
 describe('visit authentication', () => {
   let dom: JSDOM;
   let auth: VisitAuth;
+  let forgotten: string[];
   let dispose: (() => void) | undefined;
   let calls: { path: string; init?: RequestInit }[];
   let backendStatus: number;
@@ -41,7 +42,11 @@ describe('visit authentication', () => {
       if (path.endsWith('/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }));
       return Promise.resolve(json({ backend: 'rex', username: 'alice' }, backendStatus));
     };
-    auth = new VisitAuth('/wetty', fetcher, expired);
+    forgotten = [];
+    auth = new VisitAuth('/wetty', fetcher, expired, (url) => {
+      forgotten.push(url);
+      return Promise.resolve();
+    });
   });
 
   afterEach(() => {
@@ -118,6 +123,7 @@ describe('visit authentication', () => {
     await flush();
     await auth.logout();
     expect(auth.token).to.equal(undefined);
+    expect(forgotten).to.deep.equal(['/wetty/auth/login']);
     expect(expired.calledOnce).to.equal(true);
     const logout = calls.find(({ path }) => path.endsWith('/auth/logout'))!;
     expect(new Headers(logout.init?.headers).get('Authorization')).to.equal('Bearer memory-only');
@@ -126,7 +132,7 @@ describe('visit authentication', () => {
     dispose = mountAuth(root, auth, open, false);
     await flush();
     expect(calls).to.have.length(0);
-    expect(root.textContent).to.contain('Signed out.');
+    expect(root.textContent).to.contain('Signed out');
     root.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
     await flush();
     expect(calls.map(({ path }) => path)).to.deep.equal(['/wetty/auth/login', '/wetty/backend']);
@@ -147,6 +153,8 @@ describe('visit authentication', () => {
       if (error instanceof AuthenticationRequired) errors += 1;
     }
     expect(errors).to.equal(2);
+    // Only signing out does that: here the proxy's sign-in may still be good.
+    expect(forgotten).to.deep.equal([]);
     expect(expired.calledOnce).to.equal(true);
     expect(auth.token).to.equal(undefined);
     expect(calls.filter(({ path }) => path.endsWith('/backend'))).to.have.length(1);

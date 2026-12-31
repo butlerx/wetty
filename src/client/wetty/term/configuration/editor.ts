@@ -13,6 +13,7 @@ export const onInput = (term: Term, updated: Options) => {
     term.resizeTerm();
     editor?.classList.remove('error');
     localStorage.options = updatedConf;
+    window.dispatchEvent(new window.Event('wetty:options'));
   } catch (e) {
     console.error('Configuration Error', e); // eslint-disable-line no-console
     editor?.classList.add('error');

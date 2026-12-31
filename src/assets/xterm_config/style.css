@@ -1,5 +1,5 @@
 html {
-  background-color: black;
+  background-color: var(--raised);
 }
 html,
 body {
@@ -8,32 +8,25 @@ body {
 body {
   display: flex;
   flex-flow: column nowrap;
-  font-family:
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
+  font-family: var(--font);
   font-size: 0.85rem;
-  color: #e0e0e0;
-  padding: 0 1em 1em;
+  color: var(--text);
+  margin: 0;
+  padding: 4px 12px 12px;
 }
 .templ {
   display: none;
 }
 h1 {
-  font-size: 1.2rem;
+  font-size: 15px;
   font-weight: 600;
   margin: 0.8em 0 0.4em;
 }
 h2 {
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   font-weight: 600;
-  text-align: left;
-  text-decoration: none;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #888;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--line);
   padding-bottom: 0.4em;
   margin: 1.2em 0 0.6em;
 }
@@ -43,21 +36,6 @@ header {
   flex-flow: row nowrap;
   align-items: center;
 }
-header button {
-  padding: 0.4em 0.8em;
-  font-size: 0.8em;
-  margin: 0.5em;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: #e0e0e0;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-header button:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
 .boolean_option,
 .number_option,
 .color_option,
@@ -83,7 +61,7 @@ header button:hover {
 .enum_option .title,
 .text_option .title {
   font-size: 0.85rem;
-  color: #e0e0e0;
+  color: var(--text);
 }
 .boolean_option .desc,
 .number_option .desc,
@@ -91,7 +69,7 @@ header button:hover {
 .enum_option .desc,
 .text_option .desc {
   font-size: 0.75rem;
-  color: #888;
+  color: var(--text-dim);
 }
 
 /* Text, number, select inputs */
@@ -100,10 +78,10 @@ header button:hover {
 .enum_option select {
   padding: 0.35em 0.5em;
   font-size: 0.8rem;
-  background-color: rgba(255, 255, 255, 0.08);
-  color: white;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
+  background-color: var(--hover);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
   outline: none;
   transition: border-color 0.2s ease;
   min-width: 100px;
@@ -112,7 +90,26 @@ header button:hover {
 .number_option input:focus,
 .text_option input:focus,
 .enum_option select:focus {
-  border-color: rgba(100, 160, 240, 0.6);
+  border-color: var(--accent);
+}
+
+/* In the sidebar there is no room beside a text field for what it does. */
+@media (width < 320px) {
+  .number_option,
+  .text_option {
+    grid-template-columns: 1fr;
+    gap: 0.4em;
+  }
+  .number_option input,
+  .text_option input {
+    box-sizing: border-box;
+    max-width: none;
+    width: 100%;
+  }
+  .enum_option select {
+    max-width: 110px;
+    min-width: 0;
+  }
 }
 
 /* Toggle switch for boolean checkboxes */
@@ -143,7 +140,7 @@ header button:hover {
     background 0.2s ease;
 }
 .boolean_option input[type='checkbox']:checked {
-  background: rgba(60, 130, 220, 0.8);
+  background: var(--accent);
 }
 .boolean_option input[type='checkbox']:checked::after {
   transform: translateX(16px);
@@ -155,8 +152,8 @@ header button:hover {
   width: 36px;
   height: 24px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
   background: transparent;
   cursor: pointer;
   justify-self: end;
@@ -171,13 +168,13 @@ header button:hover {
 }
 
 .unbounded .title::before {
-  content: 'UNBOUND ';
-  color: #ff6b6b;
+  content: 'Not loaded ';
+  color: var(--danger);
   font-weight: bold;
   font-size: 0.7rem;
 }
 
 .error_reporting {
   font-size: 0.75rem;
-  color: #ff6b6b;
+  color: var(--danger);
 }

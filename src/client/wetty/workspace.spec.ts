@@ -5,7 +5,14 @@ import 'mocha';
 import * as sinon from 'sinon';
 
 import { VisitAuth } from './auth';
-import { createPaneRegistry, mountWorkspace, type SessionView, type WorkspacePane } from './workspace';
+import {
+  createPaneRegistry,
+  mountWorkspace,
+  type PaneFactory,
+  type SessionView,
+  type WorkspacePane,
+} from './workspace';
+import type { SessionSummary } from './workspace/types';
 
 const flush = async (): Promise<void> =>
   new Promise((resolve) => {
@@ -41,6 +48,7 @@ function fixture(): SessionView {
 describe('Rex workspace', () => {
   let dom: JSDOM;
   let root: HTMLElement;
+  let sidebar: HTMLElement;
   let auth: VisitAuth;
   let workspace: ReturnType<typeof mountWorkspace> | undefined;
   let current: SessionView;
@@ -51,13 +59,16 @@ describe('Rex workspace', () => {
   let fits: Map<string, number>;
   let reconnects: Map<string, number>;
   let workspaceError: Response | undefined;
+  let sessions: SessionSummary[] | undefined;
+  let listError: boolean;
   let clock: sinon.SinonFakeTimers;
 
   beforeEach(async () => {
-    dom = new JSDOM('<main id="app"></main>', { url: 'https://wetty.test/wetty' });
+    dom = new JSDOM('<aside id="sidebar"></aside><main id="app"></main>', { url: 'https://wetty.test/wetty' });
     global.window = dom.window as unknown as Window & typeof globalThis;
     global.document = dom.window.document;
     root = document.getElementById('app')!;
+    sidebar = document.getElementById('sidebar')!;
     current = fixture();
     requests = [];
     creations = new Map();
@@ -66,17 +77,28 @@ describe('Rex workspace', () => {
     fits = new Map();
     reconnects = new Map();
     workspaceError = undefined;
+    sessions = undefined;
+    listError = false;
     const fetcher: typeof fetch = (input, init) => {
       if (typeof input !== 'string') throw new Error('Expected relative URL');
       requests.push({ path: input, init });
       if (input.endsWith('/auth/login')) {
         return Promise.resolve(reply({ token: 'visit', username: 'alice', expires_in: 3600 }));
       }
-      if (input === '/wetty/workspace') {
-        return Promise.resolve(reply({ sessions: [{ session_id: current.session_id, label: current.label }] }));
+      if (input === '/wetty/workspace' && init?.method !== 'POST') {
+        if (listError) return Promise.resolve(new Response('', { status: 503 }));
+        return Promise.resolve(
+          reply({ sessions: sessions ?? [{ session_id: current.session_id, label: current.label }] }),
+        );
+      }
+      if (init?.method === 'DELETE') {
+        sessions = [];
+        return Promise.resolve(new Response(null, { status: 204 }));
       }
       if (init?.method === 'POST') {
         if (workspaceError !== undefined) return Promise.resolve(workspaceError.clone());
+        sessions = undefined;
+        if (input === '/wetty/workspace' || input === '/wetty/workspace/undo') return Promise.resolve(reply(current));
         const action = JSON.parse(body(init)) as {
           type: string;
           window_id?: string;
@@ -95,7 +117,7 @@ describe('Rex workspace', () => {
     });
     clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await auth.login();
-    workspace = mountWorkspace(root, auth, (container, sessionId, blockId) => {
+    const create: PaneFactory = (container, sessionId, blockId) => {
       expect(sessionId).to.equal('s /1');
       creations.set(blockId, (creations.get(blockId) ?? 0) + 1);
       const output = document.createElement('pre');
@@ -116,7 +138,8 @@ describe('Rex workspace', () => {
           disposals.set(blockId, (disposals.get(blockId) ?? 0) + 1);
         },
       };
-    });
+    };
+    workspace = mountWorkspace(root, auth, create, { sidebar });
     await flush();
   });
 
@@ -131,9 +154,19 @@ describe('Rex workspace', () => {
     Reflect.deleteProperty(globalThis, 'document');
   });
 
+  const control = (label: string, within: ParentNode = document): HTMLButtonElement =>
+    within.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const tabs = (): HTMLButtonElement[] =>
+    Array.from(sidebar.querySelectorAll<HTMLButtonElement>('.tree-tab .tree-label'));
+  const panels = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.workspace-window'));
+  const posts = (): unknown[] =>
+    requests
+      .filter(({ path, init }) => init?.method === 'POST' && path.startsWith('/wetty/workspace/'))
+      .map(({ init }) => (body(init) === '' ? 'undo' : (JSON.parse(body(init)) as unknown)));
+
+  /** What a poll brings. */
   async function refresh(): Promise<void> {
-    const control = Array.from(root.querySelectorAll('button')).find((node) => node.textContent === 'Refresh')!;
-    control.click();
+    clock.tick(2000);
     await flush();
   }
 
@@ -144,12 +177,14 @@ describe('Rex workspace', () => {
       expect(request.init?.cache).to.equal('no-store');
       expect(request.path).not.to.contain('visit');
     }
-    const tabs = root.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    expect(tabs).to.have.length(2);
-    expect(tabs[0].getAttribute('aria-selected')).to.equal('true');
-    expect(tabs[0].tabIndex).to.equal(0);
-    expect(tabs[1].tabIndex).to.equal(-1);
-    expect(root.querySelectorAll<HTMLElement>('[role="tabpanel"]')[1].hidden).to.equal(true);
+    expect(tabs().map((tab) => tab.querySelector('.tree-name')?.textContent)).to.deep.equal(['Window 1', 'Window 2']);
+    expect(tabs().map((tab) => tab.getAttribute('aria-current'))).to.deep.equal(['page', null]);
+    expect(panels().map((panel) => panel.hidden)).to.deep.equal([false, true]);
+    for (const button of document.querySelectorAll('.icon-button')) {
+      expect(button.getAttribute('aria-label'))
+        .to.be.a('string')
+        .and.equal((button as HTMLElement).dataset.tip);
+    }
     expect(activations.get('b1')).to.equal(true);
     expect(activations.get('b2')).to.equal(false);
     expect(fits.get('b2')).to.equal(undefined);
@@ -162,8 +197,7 @@ describe('Rex workspace', () => {
       status: 409,
       headers: { 'Content-Type': 'application/json' },
     });
-    const create = Array.from(root.querySelectorAll('button')).find((node) => node.textContent === 'New tab');
-    create?.click();
+    control('New tab').click();
     await flush();
     expect(root.querySelector('[role="status"]')?.textContent).to.equal(detail);
     expect(root.querySelector('script')).to.equal(null);
@@ -171,9 +205,15 @@ describe('Rex workspace', () => {
     expect(creations.get('b1')).to.equal(1);
   });
 
-  it('refresh requests reattachment even when the layout revision is unchanged', async () => {
+  it('reattaches panes once the server answers again, even at the same revision', async () => {
     const first = root.querySelector('[data-block-id="b1"]');
+    listError = true;
     await refresh();
+    expect(root.querySelector('[role="status"]')?.textContent).to.contain('Cannot load');
+    expect(reconnects.get('b1')).to.equal(undefined);
+    listError = false;
+    await refresh();
+    expect(root.querySelector('[role="status"]')?.textContent).to.equal('');
     expect(reconnects.get('b1')).to.equal(1);
     expect(creations.get('b1')).to.equal(1);
     expect(root.querySelector('[data-block-id="b1"]')).to.equal(first);
@@ -205,18 +245,27 @@ describe('Rex workspace', () => {
     expect(root.querySelector<HTMLElement>('[data-direction="horizontal"] > .workspace-pane')?.style.flexGrow).to.equal(
       '0.6',
     );
-    root.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click();
+    // Closing its sibling gives the pane the whole tab again.
+    current.revision += 1;
+    current.windows![0].layers![0].layout = { block_id: 'b1' };
+    current.windows![0].layers![0].blocks!.pop();
+    await refresh();
+    expect(root.querySelector('[data-block-id="b1"]')).to.equal(first);
+    expect((first as HTMLElement).style.flex).to.equal('');
+    tabs()[1].click();
     await flush();
     expect(activations.get('b1')).to.equal(false);
     expect(activations.get('b2')).to.equal(true);
     expect(creations.get('b2')).to.equal(1);
-    expect(root.querySelectorAll<HTMLElement>('[role="tabpanel"]')[0].hidden).to.equal(true);
+    expect(panels()[0].hidden).to.equal(true);
     expect(fits.get('b2')).to.be.greaterThan(0);
   });
 
-  it('sends snake_case focus/resize actions without ownership fields and supports arrow-key tabs', async () => {
-    const tab = root.querySelector<HTMLButtonElement>('[role="tab"]')!;
-    tab.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  it('sends snake_case focus/resize actions without ownership fields and moves through the tree with the arrow keys', async () => {
+    tabs()[0].focus();
+    tabs()[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).to.equal(tabs()[1]);
+    tabs()[1].click();
     await flush();
     const focus = requests.filter(({ init }) => init?.method === 'POST').slice(-1)[0];
     expect(JSON.parse(body(focus.init))).to.deep.equal({ type: 'focus_window', window_id: 'w2' });
@@ -226,9 +275,12 @@ describe('Rex workspace', () => {
     };
     current.windows![1].layers![0].blocks!.push({ block_id: 'b4', creator_name: 'com.superlogical.terminal' });
     await refresh();
-    const ratio = root.querySelector<HTMLInputElement>('input[type="range"]')!;
-    ratio.value = '65';
-    ratio.dispatchEvent(new dom.window.Event('change'));
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    for (let step = 0; step < 3; step += 1) {
+      divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    }
+    expect(divider.getAttribute('aria-valuenow')).to.equal('65');
+    clock.tick(250);
     await flush();
     const resize = requests.filter(({ init }) => init?.method === 'POST').slice(-1)[0];
     expect(JSON.parse(body(resize.init))).to.deep.equal({
@@ -249,14 +301,10 @@ describe('Rex workspace', () => {
     split.focus();
     split.click();
     await flush();
-    const posts = requests.filter(({ init }) => init?.method === 'POST' && body(init) !== '{}');
-    const sent = posts.map(({ init }) => body(init)).filter((text) => text.includes('b1'));
-    expect(sent.map((text) => JSON.parse(text) as unknown)).to.deep.equal([
-      { type: 'new_split', block_id: 'b1', direction: 'horizontal' },
-    ]);
+    expect(posts()).to.deep.equal([{ type: 'new_split', block_id: 'b1', direction: 'horizontal' }]);
   });
 
-  it('keeps keyboard focus on a split slider through resizes and layout changes', async () => {
+  it('keeps keyboard focus on the border of a split through resizes and layout changes', async () => {
     const inner = {
       split: {
         split_id: 'sp1',
@@ -274,12 +322,12 @@ describe('Rex workspace', () => {
       { block_id: 'b4', creator_name: 'com.superlogical.terminal' },
     );
     await refresh();
-    const slider = root.querySelector<HTMLInputElement>('input[type="range"]')!;
-    slider.focus();
-    slider.value = '55';
-    slider.dispatchEvent(new dom.window.Event('change'));
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    divider.focus();
+    divider.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    clock.tick(250);
     await flush();
-    expect(document.activeElement).to.equal(slider);
+    expect(document.activeElement).to.equal(divider);
 
     // Another client splits the window around it.
     current = structuredClone(current);
@@ -289,8 +337,8 @@ describe('Rex workspace', () => {
     };
     clock.tick(2000);
     await flush();
-    expect(root.querySelectorAll('input[type="range"]')).to.have.length(2);
-    expect(document.activeElement).to.equal(slider);
+    expect(root.querySelectorAll('[role="separator"]')).to.have.length(2);
+    expect(document.activeElement).to.equal(divider);
   });
 
   it('disposes only removed panes, renders unsupported blocks/floating layers safely, and never closes remote panes on teardown', async () => {
@@ -312,7 +360,7 @@ describe('Rex workspace', () => {
     expect(disposals.get('b2')).to.equal(undefined);
     expect(creations.has('other') || creations.has('float')).to.equal(false);
     expect(root.querySelector('img')).to.equal(null);
-    expect(root.textContent).to.contain('Unsupported floating layer');
+    expect(root.textContent).to.contain("can't show floating panes");
     workspace!.dispose();
     workspace!.dispose();
     expect(disposals.get('b1')).to.equal(1);
@@ -321,6 +369,149 @@ describe('Rex workspace', () => {
       false,
     );
     expect(root.children).to.have.length(0);
+    expect(sidebar.children).to.have.length(0);
+  });
+
+  it('resizes a split as its border is dragged, and tells the server once, on release', async () => {
+    current.revision += 1;
+    current.windows![0].layers![0].layout = {
+      split: { direction: 'horizontal', ratio: 0.5, before: { block_id: 'b1' }, after: { block_id: 'b3' } },
+    };
+    current.windows![0].layers![0].blocks!.push({ block_id: 'b3', creator_name: 'com.superlogical.terminal' });
+    await refresh();
+    const divider = root.querySelector<HTMLElement>('[role="separator"]')!;
+    const box = (width: number): DOMRect => ({ width, height: 100 }) as DOMRect;
+    divider.setPointerCapture = () => undefined;
+    divider.getBoundingClientRect = () => box(8);
+    divider.parentElement!.getBoundingClientRect = () => box(1008);
+    const pointer = (type: string, clientX: number): void => {
+      divider.dispatchEvent(new dom.window.MouseEvent(type, { clientX, button: 0, bubbles: true }));
+    };
+    pointer('pointerdown', 500);
+    pointer('pointermove', 600);
+    pointer('pointermove', 700);
+    const pane = root.querySelector<HTMLElement>('[data-block-id="b1"]')!;
+    expect(pane.style.flexGrow).to.equal('0.7');
+    // A poll meanwhile doesn't take the border out of the visitor's hand.
+    current = structuredClone(current);
+    current.revision += 1;
+    await refresh();
+    expect(pane.style.flexGrow).to.equal('0.7');
+    expect(posts()).to.deep.equal([]);
+    pointer('pointerup', 700);
+    await flush();
+    expect(posts()).to.deep.equal([
+      { type: 'resize_pane', before_block_id: 'b1', after_block_id: 'b3', direction: 'horizontal', ratio: 0.7 },
+    ]);
+  });
+
+  it('closes a pane without asking, and offers to undo it', async () => {
+    const pane = root.querySelector('[data-block-id="b1"]')!;
+    control('Close pane', pane).click();
+    await flush();
+    expect(posts()).to.deep.equal([{ type: 'close_block', block_id: 'b1' }]);
+    const undo = root.querySelector<HTMLButtonElement>('.toast-action')!;
+    expect(undo.textContent).to.equal('Undo');
+    undo.click();
+    await flush();
+    expect(posts().slice(-1)[0]).to.equal('undo');
+    expect(root.querySelector<HTMLElement>('.toast')?.hidden).to.equal(true);
+  });
+
+  it('renames in place, and Escape leaves the name alone', async () => {
+    const rename = async (text: string, key: string): Promise<void> => {
+      control('Rename tab').click();
+      const input = sidebar.querySelector<HTMLInputElement>('.tree-input')!;
+      expect(document.activeElement).to.equal(input);
+      input.value = text;
+      input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+      await flush();
+      expect(sidebar.querySelector('.tree-input')).to.equal(null);
+    };
+    await rename('Other', 'Escape');
+    expect(posts()).to.deep.equal([]);
+    await rename('Logs', 'Enter');
+    expect(posts()).to.deep.equal([{ type: 'set_window_label', window_id: 'w1', label: 'Logs' }]);
+  });
+
+  it('names tabs, panes and sessions for what runs in them, until somebody names them', async () => {
+    const names = (): (string | null)[] =>
+      Array.from(sidebar.querySelectorAll('.tree-name'), (name) => name.textContent).slice(1);
+    const hints = (): (string | null)[] =>
+      Array.from(sidebar.querySelectorAll('.tree-tab .tree-hint'), (hint) => hint.textContent);
+    current.revision += 1;
+    current.label = 'quiet-meadow';
+    current.windows![0].label = 'Window 89abcdef';
+    const listed = (program: string, folder: string): SessionSummary[] => [
+      {
+        session_id: current.session_id,
+        label: 'quiet-meadow',
+        unnamed: true,
+        tabs: [
+          { window_id: 'w1', focused_block_id: 'b1', panes: [{ block_id: 'b1', program, folder }] },
+          { window_id: 'w2', focused_block_id: 'b2', panes: [{ block_id: 'b2', program: 'bash', folder: '~' }] },
+        ],
+      },
+    ];
+    sessions = listed('bash', '~');
+    await refresh();
+    expect(names()).to.deep.equal(['quiet-meadow', 'bash', 'Window 2']);
+    expect(hints()).to.deep.equal(['~', 'bash']);
+    // The layout hasn't changed, only what runs in it.
+    sessions = listed('vim', '~/code/wetty');
+    await refresh();
+    expect(names()).to.deep.equal(['wetty', 'vim', 'Window 2']);
+    expect(root.querySelector('[data-block-id="b1"] .workspace-pane-title')?.textContent).to.equal('vim');
+
+    // Clearing a name somebody gave makes it automatic again.
+    const second = tabs()[1].closest('.tree-row')!;
+    control('Rename tab', second).click();
+    const input = sidebar.querySelector<HTMLInputElement>('.tree-input')!;
+    expect(input.value).to.equal('Window 2');
+    input.value = '';
+    input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush();
+    expect(posts()).to.deep.equal([{ type: 'set_window_label', window_id: 'w2', label: '' }]);
+  });
+
+  it('still shows every tab, by name on hover, while the sidebar is collapsed', () => {
+    expect(tabs().map((tab) => tab.dataset.tip)).to.deep.equal([undefined, undefined]);
+    control('Hide sidebar').click();
+    expect(tabs().map((tab) => tab.dataset.tip)).to.deep.equal(['Work: Window 1 Terminal', 'Work: Window 2 Terminal']);
+    control('Show sidebar').click();
+    expect(tabs()[0].dataset.tip).to.equal(undefined);
+  });
+
+  it('has one New tab button', () => {
+    expect(document.querySelectorAll('button[aria-label="New tab"]')).to.have.length(1);
+  });
+
+  it('starts a session when the last one is deleted', async () => {
+    const created = (): number =>
+      requests.filter(({ path, init }) => path === '/wetty/workspace' && init?.method === 'POST').length;
+    expect(created()).to.equal(0);
+    control('Delete session').click();
+    await flush();
+    await flush();
+    expect(requests.filter(({ init }) => init?.method === 'DELETE')).to.have.length(1);
+    expect(created()).to.equal(1);
+    expect(tabs()).to.have.length(2);
+  });
+
+  it('asks for a session once when it cannot be created, then leaves it to the visitor', async () => {
+    workspaceError = new Response('', { status: 503 });
+    control('Delete session').click();
+    await flush();
+    await flush();
+    await refresh();
+    await refresh();
+    const created = requests.filter(({ path, init }) => path === '/wetty/workspace' && init?.method === 'POST');
+    expect(created).to.have.length(1);
+    expect(root.querySelector('.notice')?.textContent).to.contain('No session');
+    workspaceError = undefined;
+    root.querySelector<HTMLButtonElement>('.notice-action')!.click();
+    await flush();
+    expect(tabs()).to.have.length(2);
   });
 
   it('stops polling and releases panes after authentication expiry', async () => {
@@ -332,6 +523,7 @@ describe('Rex workspace', () => {
     expect(disposals.get('b1')).to.equal(1);
     expect(disposals.get('b2')).to.equal(1);
     expect(root.children).to.have.length(0);
+    expect(sidebar.children).to.have.length(0);
   });
 
   it('isolates stable keyed pane activation and disposal', () => {

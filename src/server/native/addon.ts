@@ -30,6 +30,7 @@ export interface NativeAuthOptions {
 
 export interface NativeRexOptions {
   ownershipFile?: string;
+  shell?: string;
   userSockets?: { username: string; socket: string }[];
 }
 

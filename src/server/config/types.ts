@@ -37,6 +37,8 @@ export interface Authentication {
 
 export interface Rex {
   ownershipFile?: string;
+  /** The shell new tabs and panes run. Each account's own when unset. */
+  shell?: string;
   userSockets?: Record<string, string>;
 }
 

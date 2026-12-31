@@ -84,6 +84,7 @@ impl Ownership {
                 server_id: None,
                 sessions: BTreeMap::new(),
                 active: BTreeMap::new(),
+                default_labels: BTreeMap::new(),
             },
         };
         if assignments.version != 1 {
@@ -116,10 +117,17 @@ impl Ownership {
             });
         }
         // Persist the canonical socket supplied by the server after validating the stored binding.
-        let assignments = Assignments {
+        let mut assignments = Assignments {
             socket,
             ..assignments
         };
+        // Deleted sessions keep theirs until now, in case the deletion was undone.
+        let Assignments {
+            sessions,
+            default_labels,
+            ..
+        } = &mut assignments;
+        default_labels.retain(|id, _| sessions.contains_key(id));
         let mut store = Self {
             path: path.to_path_buf(),
             _lock: lock,
@@ -209,6 +217,21 @@ impl Ownership {
         let mut next = self.assignments.clone();
         next.active.insert(owner.to_owned(), id.to_owned());
         Ok(self.commit(next)?)
+    }
+
+    /// Records the name Rex chose for a session that nobody has named.
+    pub fn set_default_label(&mut self, id: &str, label: &str) -> Result<(), StorageError> {
+        let mut next = self.assignments.clone();
+        next.default_labels.insert(id.to_owned(), label.to_owned());
+        self.commit(next)
+    }
+
+    /// Whether `label` is the name Rex chose for the session, not one somebody gave it.
+    pub fn is_default_label(&self, id: &str, label: &str) -> bool {
+        self.assignments
+            .default_labels
+            .get(id)
+            .is_some_and(|chosen| chosen == label)
     }
 
     pub fn remove(&mut self, owner: &str, id: &str) -> Result<(), RexError> {

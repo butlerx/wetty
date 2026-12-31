@@ -54,6 +54,8 @@ pub struct RexConfig {
     pub ownership_file: PathBuf,
     /// Operator-selected, account-isolated Rex sockets. No shared-account fallback.
     pub user_sockets: BTreeMap<String, PathBuf>,
+    /// The shell new tabs and panes run, such as `/bin/zsh`. Each account's own when unset.
+    pub shell: Option<String>,
 }
 
 impl Default for RexConfig {
@@ -65,6 +67,7 @@ impl Default for RexConfig {
         Self {
             ownership_file: state_folder(state, &home).join("wetty/rex-owners.json"),
             user_sockets: BTreeMap::new(),
+            shell: None,
         }
     }
 }

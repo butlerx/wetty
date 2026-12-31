@@ -17,6 +17,13 @@ pub(super) async fn fixture() -> (MockServer, SingleAccountService) {
 }
 
 pub(super) async fn fixture_for(owner: &str) -> (MockServer, SingleAccountService) {
+    fixture_with(owner, None).await
+}
+
+pub(super) async fn fixture_with(
+    owner: &str,
+    shell: Option<String>,
+) -> (MockServer, SingleAccountService) {
     let mock = MockServer::start().await;
     let Endpoint::Unix(socket) = mock.endpoint() else {
         panic!("Unix mock");
@@ -63,7 +70,7 @@ pub(super) async fn fixture_for(owner: &str) -> (MockServer, SingleAccountServic
                 .join("private/owners.json"),
         )
         .expect("store path");
-    let service = SingleAccountService::load(account, &path).expect("service");
+    let service = SingleAccountService::load(account, &path, shell).expect("service");
     (mock, service)
 }
 

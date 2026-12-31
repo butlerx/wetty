@@ -6,6 +6,7 @@ mod error;
 mod open_panes;
 mod ownership;
 mod pane;
+mod pane_name;
 mod rpc;
 mod single_account;
 mod terminal;
@@ -58,7 +59,7 @@ impl RexService {
                                 source,
                             })?;
                     let name = account.name.clone();
-                    match SingleAccountService::load(account, &path) {
+                    match SingleAccountService::load(account, &path, config.shell.clone()) {
                         Ok(service) => Ok((name, service)),
                         Err(source) => Err(RexSetupError::OwnershipInitialization {
                             account: name,
@@ -124,6 +125,15 @@ impl RexService {
         self.account(owner)?.destroy(owner, id).await
     }
 
+    /// Brings back what this account closed last, if Rex still holds it.
+    ///
+    /// # Errors
+    /// Returns [`RexError::NotFound`] when there is nothing left to bring back, and [`RexError`]
+    /// for a failed account operation.
+    pub async fn undo_close(&self, owner: &str) -> Result<Value, RexError> {
+        self.account(owner)?.undo_close(owner).await
+    }
+
     /// Opens only a terminal on the mapped account's verified local Rex host.
     ///
     /// # Errors
@@ -161,6 +171,7 @@ mod tests {
         let mut config = RexConfig {
             ownership_file: base,
             user_sockets: BTreeMap::new(),
+            shell: None,
         };
         assert!(RexService::new(config.clone()).await.is_err());
         let current = users::get_user_by_uid(users::get_effective_uid()).expect("service account");
@@ -285,7 +296,8 @@ mod tests {
                 .expect("parent")
                 .join("private/owners.json");
             let path = account.ownership_path(&base).expect("path");
-            let restored = SingleAccountService::load(account.clone(), &path).expect("restore");
+            let restored =
+                SingleAccountService::load(account.clone(), &path, None).expect("restore");
             let store = restored.inner.ownership.lock().await;
             store
                 .require(&account.name, "session:one")

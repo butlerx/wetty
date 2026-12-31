@@ -17,6 +17,10 @@ pub(in crate::services::rex) struct Assignments {
     pub sessions: BTreeMap<String, String>,
     #[serde(deserialize_with = "unique_assignments")]
     pub active: BTreeMap<String, String>,
+    /// The name Rex chose for each session that was created without one. While a session still has
+    /// it, nobody has named the session.
+    #[serde(default, deserialize_with = "unique_assignments")]
+    pub default_labels: BTreeMap<String, String>,
 }
 
 fn unique_assignments<'de, D: Deserializer<'de>>(

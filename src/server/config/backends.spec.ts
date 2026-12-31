@@ -47,6 +47,7 @@ describe('backend and authentication configuration', () => {
         $0: 'wetty',
         'allow-shared-command': false,
         'rex-ownership-file': '/other/owners',
+        'rex-shell': '/bin/zsh',
       },
       config,
     );
@@ -55,7 +56,11 @@ describe('backend and authentication configuration', () => {
       allowSharedCommand: false,
       trustedProxies: undefined,
     });
-    expect(merged.server.rex).to.deep.equal({ ...config.server.rex, ownershipFile: '/other/owners' });
+    expect(merged.server.rex).to.deep.equal({
+      ...config.server.rex,
+      ownershipFile: '/other/owners',
+      shell: '/bin/zsh',
+    });
     expect(config.server.auth.allowSharedCommand).to.equal(true);
   });
 

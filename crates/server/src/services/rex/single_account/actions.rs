@@ -1,7 +1,6 @@
 //! Carrying out what a browser asked of a workspace.
 
 use rex::api::{block, session, types};
-use rex::layout::Layout;
 use serde_json::Value;
 
 use super::SingleAccountService;
@@ -34,12 +33,15 @@ impl SingleAccountService {
         let view = read_view(&client, id, &store).await?;
         action.require_resources(&view)?;
         let session_id = id.to_owned();
+        // Rex gives a session without a name one of its own.
+        let unnames =
+            matches!(&action, WorkspaceAction::SetLabel { label } if label.trim().is_empty());
         match action {
             WorkspaceAction::NewWindow { label } => {
                 timed(client.call(session::NewWindow {
                     session_id,
                     window_label: label,
-                    layout: Layout::shell(),
+                    layout: self.new_terminal(),
                     focus: Some(true),
                     idempotency_key: None,
                 }))
@@ -64,7 +66,7 @@ impl SingleAccountService {
                 timed(client.call(session::CloseWindow {
                     session_id,
                     window_id: Some(window_id),
-                    undoable: Some(false),
+                    undoable: Some(true),
                 }))
                 .await?;
             }
@@ -79,7 +81,7 @@ impl SingleAccountService {
                     direction: direction.into(),
                     side: types::Side::After,
                     ratio: Some(0.5),
-                    layout: Layout::shell(),
+                    layout: self.new_terminal(),
                     focus: Some(true),
                     idempotency_key: None,
                 }))
@@ -89,7 +91,7 @@ impl SingleAccountService {
                 timed(client.call(block::Close {
                     session_id,
                     block_id: Some(block_id),
-                    undoable: Some(false),
+                    undoable: Some(true),
                     ..Default::default()
                 }))
                 .await?;
@@ -98,6 +100,15 @@ impl SingleAccountService {
                 timed(client.call(session::FocusBlock {
                     session_id,
                     block_id: Some(block_id),
+                }))
+                .await?;
+            }
+            WorkspaceAction::ZoomBlock { block_id, zoom } => {
+                timed(client.call(session::ZoomBlock {
+                    session_id,
+                    block_id: Some(block_id),
+                    window_id: None,
+                    zoom: Some(zoom),
                 }))
                 .await?;
             }
@@ -136,6 +147,9 @@ impl SingleAccountService {
             }
         }
         let view = read_view(&client, id, &store).await?;
+        if unnames && let Some(label) = view["label"].as_str() {
+            store.set_default_label(id, label)?;
+        }
         store.select(owner, id)?;
         Ok(view)
     }

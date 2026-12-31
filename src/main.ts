@@ -42,6 +42,10 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
+  .option('rex-shell', {
+    type: 'string',
+    description: "shell that new Rex tabs and panes run, such as /bin/zsh; each account's own by default",
+  })
   .option('auth-mode', {
     choices: ['proxy', 'disabled'] as const,
     type: 'string',

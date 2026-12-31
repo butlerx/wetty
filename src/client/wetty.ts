@@ -1,12 +1,10 @@
-import { dom, library } from '@fortawesome/fontawesome-svg-core';
-import { faCogs, faKeyboard } from '@fortawesome/free-solid-svg-icons';
-
 import '../assets/scss/styles.scss';
 
 import { mountAuth, VisitAuth } from './wetty/auth';
 import { disconnect } from './wetty/disconnect';
 import { overlay, terminal as terminalElement } from './wetty/disconnect/elements';
 import { verifyPrompt } from './wetty/disconnect/verify';
+import { iconButton, notice } from './wetty/dom';
 import { FileDownloader } from './wetty/download';
 import { responseError } from './wetty/errors';
 import { FlowControlClient } from './wetty/flowcontrol';
@@ -14,15 +12,20 @@ import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
 import './wetty/serviceWorker';
 import { terminal, type Term } from './wetty/term/index';
+import { loadOptions } from './wetty/term/load';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
+import { installTooltips } from './wetty/tooltip';
 import { AUTH_REQUIRED, browserEnvironment, connect, transportMode } from './wetty/transport';
 import { mountWorkspace, type WorkspacePane } from './wetty/workspace';
 
-library.add(faCogs, faKeyboard);
-dom.watch();
+installTooltips();
 
 const root = document.getElementById('app');
+/** The page's sidebar: settings, on-screen keys and sign out, and a Rex workspace's sessions. */
+const sidebar = document.getElementById('sidebar');
+const controls = document.getElementById('controls');
+let signOut: HTMLButtonElement | undefined;
 const notifier = new Notifier();
 // From the server: a base path may itself look like `/ssh/<user>`.
 const base = document.body.dataset.base ?? '';
@@ -43,25 +46,49 @@ function clearUI(): void {
   window.wetty_term = undefined;
   document.body.removeAttribute('data-authenticated');
   document.getElementById('options')?.classList.remove('opened');
-  if (overlay !== null) overlay.style.display = 'none';
+  document.querySelector('#functions .onscreen-buttons')?.classList.remove('active');
+  if (overlay !== null) overlay.hidden = true;
+  signOut?.remove();
+  signOut = undefined;
   resetTitle();
 }
 
 function createPane(container: HTMLElement, sessionId: string, blockId: string): WorkspacePane {
-  const status = document.createElement('p');
-  status.className = 'workspace-pane-status';
-  status.setAttribute('role', 'status');
-  container.before(status);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Reconnect';
+  retry.addEventListener('click', begin);
+  const card = notice('div', retry);
+  card.element.hidden = true;
+  container.after(card.element);
   let term: Term | undefined;
   let socket: ReturnType<typeof connect> | undefined;
   let controller: ReturnType<typeof createSessionController> | undefined;
   let active = false;
   let disposed = false;
   let disconnected = false;
+  let wantsFocus = false;
   const observer = new ResizeObserver(() => {
     term?.resizeTerm();
   });
   observer.observe(container);
+
+  function paint(): void {
+    const background = (term?.options.theme?.background ?? '').trim();
+    container.parentElement?.style.setProperty('--pane', background || null);
+  }
+
+  // Another pane's settings are this one's too.
+  function onOptions(): void {
+    if (term === undefined) return;
+    if (!active) {
+      const { cols: _cols, rows: _rows, ...options } = loadOptions().xterm;
+      term.options = options;
+      term.resizeTerm();
+    }
+    paint();
+  }
+  window.addEventListener('wetty:options', onOptions);
 
   function lost(reason?: string): void {
     if (disposed) return;
@@ -71,13 +98,8 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       return;
     }
     disconnected = true;
-    status.textContent = `Terminal disconnected: ${reason ?? 'Connection lost'} `;
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.textContent = 'Reconnect';
-    retry.addEventListener('click', begin);
-    status.append(retry);
-    status.hidden = false;
+    card.show('Disconnected', reason ?? 'The connection was lost. What runs in this pane keeps running.');
+    card.element.hidden = false;
   }
 
   function begin(): void {
@@ -85,8 +107,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
     controller?.dispose();
     socket?.close?.();
     disconnected = false;
-    status.textContent = 'Connecting terminal…';
-    status.hidden = false;
+    card.element.hidden = true;
     const connection = connect(base, mode, browserEnvironment(), { token: auth.token, sessionId, blockId });
     socket = connection;
     controller = createSessionController({
@@ -95,10 +116,13 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       beforeUnloadHandler: () => undefined,
       createTerminal: () => {
         term = terminal(connection, notifier, container);
+        paint();
         if (active && term !== undefined) {
           term.activate();
           window.wetty_term = term;
+          if (wantsFocus) term.focus();
         }
+        wantsFocus = false;
         return term;
       },
       createFileDownloader: () => new FileDownloader(),
@@ -107,7 +131,7 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
         mobileKeyboard(container);
       },
       showConnected: () => {
-        status.hidden = true;
+        card.element.hidden = true;
       },
       showDisconnected: lost,
       setTerminalReference: () => undefined,
@@ -135,6 +159,10 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
     fit(): void {
       term?.resizeTerm();
     },
+    focus(): void {
+      wantsFocus = term === undefined;
+      term?.focus();
+    },
     reconnect(): void {
       if (disconnected) begin();
     },
@@ -144,7 +172,8 @@ function createPane(container: HTMLElement, sessionId: string, blockId: string):
       observer.disconnect();
       controller?.dispose();
       socket?.close?.();
-      status.remove();
+      window.removeEventListener('wetty:options', onOptions);
+      card.element.remove();
     },
   };
 }
@@ -165,7 +194,7 @@ function openTerminal(token?: string): void {
       mobileKeyboard();
     },
     showConnected: () => {
-      if (overlay !== null) overlay.style.display = 'none';
+      if (overlay !== null) overlay.hidden = true;
     },
     showDisconnected: (reason) => {
       socket.close?.();
@@ -179,7 +208,13 @@ function openTerminal(token?: string): void {
       if (window.wetty_term === term) window.wetty_term = undefined;
     },
   });
+  // The sidebar beside it opens and closes too, not only the window.
+  const observer = new ResizeObserver(() => {
+    window.dispatchEvent(new Event('resize'));
+  });
+  if (terminalElement !== null) observer.observe(terminalElement);
   disposeUI = () => {
+    observer.disconnect();
     controller.dispose();
     socket.close?.();
     terminalElement?.replaceChildren();
@@ -193,32 +228,28 @@ async function openVisit(): Promise<void> {
   if (root === null || auth.token === undefined || unloading) return;
   if (!['pty', 'ssh', 'rex'].includes(backend.backend)) throw new Error('Unsupported backend');
   clearUI();
-  const header = document.createElement('header');
-  header.className = 'visit-toolbar';
-  const identity = document.createElement('span');
-  identity.textContent = `${backend.username} · ${backend.backend === 'rex' ? 'Rex workspace' : 'Terminal'}`;
-  const logout = document.createElement('button');
-  logout.type = 'button';
-  logout.textContent = 'Sign out';
-  logout.addEventListener('click', () => {
+  signOut = iconButton('signOut', `Sign out ${backend.username}`, () => {
     void auth.logout().catch(() => {
       const message = root.querySelector('[role="status"]');
       if (message !== null) {
-        message.textContent = 'Signed out locally. Server revocation failed; this visit will expire.';
+        message.textContent = "You are signed out here, but WeTTY couldn't be told. The visit ends by itself.";
       }
     });
   });
-  header.append(identity, logout);
+  controls?.append(signOut);
   const host = document.createElement('div');
   host.className = 'visit-content';
-  root.replaceChildren(header, host);
+  root.replaceChildren(host);
   document.body.setAttribute('data-authenticated', 'true');
   if (backend.backend === 'rex') {
-    const workspace = mountWorkspace(host, auth, createPane);
-    window.addEventListener('beforeunload', beforeUnloadHandler);
+    if (sidebar === null) throw new Error('Sidebar missing');
+    // Leaving needs no warning: Rex keeps everything running.
+    const workspace = mountWorkspace(host, auth, createPane, {
+      account: backend.username,
+      sidebar,
+    });
     disposeUI = () => {
       workspace.dispose();
-      window.removeEventListener('beforeunload', beforeUnloadHandler);
     };
     return;
   }

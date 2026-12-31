@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
     Router::new()
         .route(&base.join("/backend"), get(backend))
         .route(&base.join("/workspace"), get(list).post(create))
+        .route(&base.join("/workspace/undo"), post(undo_close))
         .route(
             &base.join("/workspace/{id}"),
             get(view).post(action).delete(destroy),
@@ -124,6 +125,18 @@ async fn create(
     Ok(Json(
         service(&state)?
             .create(&authorized.identity().username, request.label)
+            .await?,
+    ))
+}
+
+/// Brings back the pane, tab or session this account closed last.
+async fn undo_close(
+    State(state): State<Arc<AppState>>,
+    authorized: Authorized,
+) -> Result<Json<Value>, Error> {
+    Ok(Json(
+        service(&state)?
+            .undo_close(&authorized.identity().username)
             .await?,
     ))
 }

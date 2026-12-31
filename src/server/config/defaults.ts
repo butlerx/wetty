@@ -69,6 +69,7 @@ export const serverDefault: Server = {
   backend: (process.env.BACKEND ?? 'auto') as Server['backend'],
   rex: {
     ownershipFile: process.env.REXOWNERSHIPFILE,
+    shell: process.env.REXSHELL,
   },
   auth: {
     mode: process.env.AUTHMODE as Authentication['mode'],

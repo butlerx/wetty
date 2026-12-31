@@ -13,7 +13,7 @@ export function configureTerm(term: Term): () => void {
     /* Do nothing */
   }
 
-  const foundToggle = document.querySelector('#options .toggler');
+  const foundToggle = document.getElementById('options-toggle');
   const foundOptions = document.getElementById('options');
   if (editor == null || foundToggle == null || foundOptions == null) {
     throw new Error("Couldn't initialize configuration menu");

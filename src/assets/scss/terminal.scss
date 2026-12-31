@@ -1,6 +1,21 @@
-#terminal {
+#app {
   display: flex;
+  flex-direction: column;
   height: 100%;
+  min-height: 0;
+}
+
+.visit-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+#terminal {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
   position: relative;
-  width: 100%;
 }
