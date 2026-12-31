@@ -1,5 +1,4 @@
 /* eslint-disable max-classes-per-file -- credential owner and its typed authentication error */
-import { notice } from './dom';
 import { responseError } from './errors';
 
 export interface LoginResult {
@@ -155,62 +154,4 @@ async function forgetPassword(url: string): Promise<void> {
     };
     request.send();
   });
-}
-
-/** Signs in through the authenticating proxy, which already knows who the visitor is. */
-export function mountAuth(
-  root: HTMLElement,
-  auth: VisitAuth,
-  onAuthenticated: (login: LoginResult) => Promise<void>,
-  autoConnect = true,
-): () => void {
-  let disposed = false;
-  const isDisposed = (): boolean => disposed;
-  let busy = false;
-  const submit = document.createElement('button');
-  submit.type = 'submit';
-  submit.textContent = 'Sign in';
-  const card = notice('form', submit);
-  const form = card.element;
-  card.show('Signed out', 'Sign in to open your terminal again.');
-  root.replaceChildren(form);
-
-  async function login(): Promise<void> {
-    if (busy || isDisposed()) return;
-    busy = true;
-    submit.disabled = true;
-    card.show('Signing in', 'Connecting…');
-    try {
-      const result = await auth.login();
-      if (isDisposed()) return;
-      card.show('Signing in', 'Opening terminal…');
-      await onAuthenticated(result);
-    } catch (error) {
-      if (isDisposed()) return;
-      if (error instanceof AuthenticationRequired) {
-        card.show(
-          "Can't sign in",
-          'No trusted identity was provided. Sign in through the configured authentication gateway.',
-        );
-      } else {
-        card.show(
-          "Can't sign in",
-          error instanceof Error ? error.message : 'Cannot connect. Check your network connection and retry.',
-        );
-      }
-    } finally {
-      busy = false;
-      if (!isDisposed()) submit.disabled = false;
-    }
-  }
-
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    void login();
-  });
-  if (autoConnect) void login();
-  return () => {
-    disposed = true;
-    form.remove();
-  };
 }

@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 
+import { terminalInUse } from '../../state/page';
 import { inSettings } from './configuration';
 
 /** Whether the on-screen Ctrl is held, until the next key. */
@@ -20,27 +21,27 @@ export function resetControls(): void {
 
 export function toggleCtrl(): void {
   ctrlArmed.value = !ctrlArmed.value;
-  window.wetty_term?.focus();
+  terminalInUse.value?.focus();
 }
 
 /** Sends the terminal in use what an on-screen key stands for. */
 export function pressKey(data: string): void {
   ctrlArmed.value = false;
-  window.wetty_term?.input(data, false);
-  window.wetty_term?.focus();
+  terminalInUse.value?.input(data, false);
+  terminalInUse.value?.focus();
 }
 
 function onKeyUp(event: KeyboardEvent): void {
   if (!ctrlArmed.value || inSettings(event)) return;
   ctrlArmed.value = false;
   if (!/^[a-zA-Z0-9]$/.test(event.key)) return;
-  const term = window.wetty_term;
+  const term = terminalInUse.value;
   term?.input(String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64), false);
   // The key itself was typed as well.
   cancelBackspace();
   backspaceTimer = setTimeout(() => {
     backspaceTimer = undefined;
-    if (window.wetty_term === term) term?.input('\x7F', true);
+    if (terminalInUse.value === term) term?.input('\x7F', true);
   }, 100);
 }
 

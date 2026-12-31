@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 
+import { releaseTerminal, terminalInUse } from '../state/page';
 import { FileDownloader } from './download';
 import { FlowControlClient } from './flowcontrol';
 import { mobileKeyboard } from './mobile';
@@ -76,7 +77,7 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
           background.value = backgroundOf(term);
           if (active) {
             term.activate();
-            window.wetty_term = term;
+            terminalInUse.value = term;
             if (wantsFocus) term.focus();
           }
           wantsFocus = false;
@@ -93,7 +94,7 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
         showDisconnected: lost,
         setTerminalReference: () => undefined,
         clearTerminalReference: (reference) => {
-          if (window.wetty_term === reference) window.wetty_term = undefined;
+          releaseTerminal(reference);
           term = undefined;
         },
       });
@@ -108,10 +109,10 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
         if (disposed || term === undefined) return;
         if (active) {
           term.activate();
-          window.wetty_term = term;
+          terminalInUse.value = term;
         } else {
           term.deactivate();
-          if (window.wetty_term === term) window.wetty_term = undefined;
+          releaseTerminal(term);
         }
       },
       fit(): void {

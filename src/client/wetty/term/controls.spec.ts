@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import 'mocha';
 import * as sinon from 'sinon';
 
+import { terminalInUse } from '../../state/page';
 import { ctrlArmed, listenForCtrl, pressKey, resetControls, toggleCtrl } from './controls';
 
 const createTerminal = () => ({ focus: sinon.spy(), input: sinon.spy() });
@@ -19,12 +20,13 @@ describe('terminal controls lifecycle', () => {
     global.window = dom.window as unknown as Window & typeof globalThis;
     global.document = dom.window.document;
     terminal = createTerminal();
-    window.wetty_term = terminal;
+    terminalInUse.value = terminal;
     stop = listenForCtrl();
   });
 
   afterEach(() => {
     stop();
+    terminalInUse.value = undefined;
     clock.restore();
     dom.window.close();
     Reflect.deleteProperty(globalThis, 'window');
@@ -75,7 +77,7 @@ describe('terminal controls lifecycle', () => {
     expect(terminal.input.args).to.deep.equal([['\x01', false]]);
 
     const replacement = createTerminal();
-    window.wetty_term = replacement;
+    terminalInUse.value = replacement;
     release('b');
     expect(replacement.input.called).to.equal(false);
   });
@@ -84,7 +86,7 @@ describe('terminal controls lifecycle', () => {
     toggleCtrl();
     release('a');
     const replacement = createTerminal();
-    window.wetty_term = replacement;
+    terminalInUse.value = replacement;
     clock.tick(100);
     expect(replacement.input.called).to.equal(false);
     expect(terminal.input.calledOnce).to.equal(true);

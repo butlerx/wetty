@@ -1,10 +1,22 @@
 import '../assets/scss/styles.scss';
 
-import { disconnected, plainTerminal, resetPage, visitor } from './state/page';
+import {
+  disconnected,
+  plainTerminal,
+  releaseTerminal,
+  resetPage,
+  signInCard,
+  terminalInUse,
+  visitor,
+} from './state/page';
 import { mountControls } from './ui/Controls';
 import { mountDisconnected } from './ui/Disconnected';
+import { mountDownloads } from './ui/Downloads';
+import { mountTerminal } from './ui/PlainTerminal';
+import { mountSignIn } from './ui/SignIn';
+import { mountTooltip } from './ui/Tooltip';
 import { mountWorkspace } from './ui/Workspace';
-import { mountAuth, VisitAuth } from './wetty/auth';
+import { VisitAuth } from './wetty/auth';
 import { disconnect } from './wetty/disconnect';
 import { verifyPrompt } from './wetty/disconnect/verify';
 import { FileDownloader } from './wetty/download';
@@ -17,10 +29,10 @@ import './wetty/serviceWorker';
 import { terminal, type Term } from './wetty/term/index';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
-import { installTooltips } from './wetty/tooltip';
 import { AUTH_REQUIRED, browserEnvironment, connect, transportMode } from './wetty/transport';
 
-installTooltips();
+mountTooltip(document.body);
+mountDownloads(document.body);
 
 const root = document.getElementById('app');
 /** The page's sidebar: settings, on-screen keys and sign out, and a Rex workspace's sessions. */
@@ -48,17 +60,13 @@ function beforeUnloadHandler(event: BeforeUnloadEvent): void {
 function clearUI(): void {
   disposeUI?.();
   disposeUI = undefined;
-  window.wetty_term = undefined;
   document.body.removeAttribute('data-authenticated');
   resetPage();
   resetTitle();
 }
 
-/** Opens a PTY or SSH terminal in `host`; `token` is the visit's, when WeTTY signs visitors in. */
-function openTerminal(host: HTMLElement, token?: string): void {
-  const container = document.createElement('div');
-  container.id = 'terminal';
-  host.append(container);
+/** Opens a PTY or SSH terminal in `container`; `token` is the visit's, when WeTTY signs visitors in. */
+function openTerminal(container: HTMLElement, token?: string): () => void {
   plainTerminal.value = true;
   document.body.setAttribute('data-authenticated', 'true');
   const socket = connect(base, mode, browserEnvironment(), { token });
@@ -93,24 +101,21 @@ function openTerminal(host: HTMLElement, token?: string): void {
       else disconnect(reason);
     },
     setTerminalReference: (term) => {
-      window.wetty_term = term;
+      terminalInUse.value = term;
     },
-    clearTerminalReference: (term) => {
-      if (window.wetty_term === term) window.wetty_term = undefined;
-    },
+    clearTerminalReference: releaseTerminal,
   });
   // The sidebar beside it opens and closes too, not only the window.
   const observer = new ResizeObserver(() => {
     window.dispatchEvent(new Event('resize'));
   });
   observer.observe(container);
-  disposeUI = () => {
+  return () => {
     window.removeEventListener('wetty:options', onOptions);
     page?.style.removeProperty('--pane');
     observer.disconnect();
     controller.dispose();
     socket.close?.();
-    container.remove();
   };
 }
 
@@ -125,21 +130,19 @@ async function openVisit(): Promise<void> {
     name: backend.username,
     signOut: () => {
       void auth.logout().catch(() => {
-        const message = root.querySelector('[role="status"]');
-        if (message !== null) {
-          message.textContent = "You are signed out here, but WeTTY couldn't be told. The visit ends by itself.";
-        }
+        if (signInCard.value.busy) return;
+        signInCard.value = {
+          ...signInCard.value,
+          message: "You are signed out here, but WeTTY couldn't be told. The visit ends by itself.",
+        };
       });
     },
   };
-  const host = document.createElement('div');
-  host.className = 'visit-content';
-  root.replaceChildren(host);
   document.body.setAttribute('data-authenticated', 'true');
   if (backend.backend === 'rex') {
     if (sidebar === null) throw new Error('Sidebar missing');
     // Leaving needs no warning: Rex keeps everything running.
-    const workspace = mountWorkspace(host, auth, paneFactory({ base, mode, auth, notifier }), {
+    const workspace = mountWorkspace(root, auth, paneFactory({ base, mode, auth, notifier }), {
       account: backend.username,
       sidebar,
     });
@@ -148,12 +151,13 @@ async function openVisit(): Promise<void> {
     };
     return;
   }
-  openTerminal(host, auth.token);
+  const { token } = auth;
+  disposeUI = mountTerminal(root, (container) => openTerminal(container, token));
 }
 
 function showLogin(autoConnect: boolean): void {
   clearUI();
-  if (root !== null && !unloading) disposeUI = mountAuth(root, auth, openVisit, autoConnect);
+  if (root !== null && !unloading) disposeUI = mountSignIn(root, auth, openVisit, autoConnect);
 }
 
 // Without sign-in the terminal opens straight away: its own login asks who the visitor is.
@@ -172,5 +176,5 @@ if (document.body.dataset.auth === 'proxy') {
   });
   showLogin(true);
 } else if (root !== null) {
-  openTerminal(root);
+  disposeUI = mountTerminal(root, openTerminal);
 }

@@ -53,9 +53,6 @@ importers:
       '@types/sinon':
         specifier: ^22.0.2
         version: 22.0.2
-      '@types/toastify-js':
-        specifier: ^1.12.4
-        version: 1.12.4
       '@types/yargs':
         specifier: ^17.0.35
         version: 17.0.35
@@ -143,9 +140,6 @@ importers:
       sinon:
         specifier: ^22.1.0
         version: 22.1.0
-      toastify-js:
-        specifier: ^1.12.0
-        version: 1.12.0
       tsx:
         specifier: ^4.23.15
         version: 4.23.16
@@ -811,9 +805,6 @@ packages:
 
   '@types/sinon@22.0.2':
     resolution: {integrity: sha512-2qLRFlluKkn6mci189eKhlOsHcdFpsn/9+29S4VmwKCpfb+vseKrZSSOSy5259yzIpP/y4gLfqQfIIR/lZn4Ng==}
-
-  '@types/toastify-js@1.12.4':
-    resolution: {integrity: sha512-zfZHU4tKffPCnZRe7pjv/eFKzTVHozKewFCKaCjZ4gFinKgJRz/t0bkZiMCXJxPhv/ZoeDGNOeRD09R0kQZ/nw==}
 
   '@types/tough-cookie@4.0.5':
     resolution: {integrity: sha512-/Ad8+nIOV7Rl++6f1BdKxFSMgmoqEoYbHRpPcx3JEfv8VRsQe9Z4mCXeJBzxs7mbHY/XOZZuXlRNfhpVPbs6ZA==}
@@ -2376,9 +2367,6 @@ packages:
     resolution: {integrity: sha512-65P7iz6X5yEr1cwcgvQxbbIw7Uk3gOy5dIdtZ4rDveLqhrdJP+Li/Hx6tyK0NEb+2GCyneCMJiGqrADCSNk8sQ==}
     engines: {node: '>=8.0'}
 
-  toastify-js@1.12.0:
-    resolution: {integrity: sha512-HeMHCO9yLPvP9k0apGSdPUWrUbLnxUKNFzgUoZp1PHCLploIX/4DSQ7V8H25ef+h4iO9n0he7ImfcndnN6nDrQ==}
-
   token-types@6.2.1:
     resolution: {integrity: sha512-FxXI5//am2o0yQYSKpBU+suNWz6sQOL4Mtx8joVCQ506nnf8V/S/l+9iSH2FwDLK4EyHHf0eVv6U3P6okpKWdw==}
     engines: {node: '>=14.16'}
@@ -3130,8 +3118,6 @@ snapshots:
   '@types/sinon@22.0.2':
     dependencies:
       '@sinonjs/fake-timers': 15.5.0
-
-  '@types/toastify-js@1.12.4': {}
 
   '@types/tough-cookie@4.0.5': {}
 
@@ -4572,8 +4558,6 @@ snapshots:
   to-regex-range@5.0.1:
     dependencies:
       is-number: 7.0.0
-
-  toastify-js@1.12.0: {}
 
   token-types@6.2.1:
     dependencies:

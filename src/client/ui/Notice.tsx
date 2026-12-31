@@ -10,7 +10,7 @@ export interface NoticeProps {
   urgent?: boolean;
 }
 
-/** The one card WeTTY shows in place of a terminal: disconnected or empty. */
+/** The one card WeTTY shows in place of a terminal: signed out, disconnected or empty. */
 export function Notice({ title, message, action, onAction, disabled, urgent = false }: NoticeProps): JSX.Element {
   return (
     <div class="notice">

@@ -465,7 +465,6 @@ export default tseslint.config(
                 'preact',
                 'preact/*',
                 '**/ui/**',
-                '**/dom',
                 '**/sidebar',
                 '**/stage',
                 '**/toast',

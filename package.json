@@ -40,7 +40,6 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.6",
     "@types/sinon": "^22.0.2",
-    "@types/toastify-js": "^1.12.4",
     "@types/yargs": "^17.0.35",
     "@typescript-eslint/parser": "^8.73.0",
     "@typescript/native": "npm:typescript@~7.0.2",
@@ -70,7 +69,6 @@
     "sass": "^2.1.0",
     "sass-embedded": "^1.109.0",
     "sinon": "^22.1.0",
-    "toastify-js": "^1.12.0",
     "tsx": "^4.23.15",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.73.0"

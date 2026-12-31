@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom';
 import 'mocha';
 import * as sinon from 'sinon';
 
-import { panel, plainTerminal, resetPage, visitor } from '../state/page';
+import { panel, plainTerminal, resetPage, terminalInUse, visitor } from '../state/page';
 import { settingsTarget } from '../state/settings';
 import { mountControls } from './Controls';
 
@@ -103,7 +103,7 @@ describe('controls', () => {
 
   it('sends the terminal what each key stands for', async () => {
     const terminal = { focus: sinon.spy(), input: sinon.spy() };
-    window.wetty_term = terminal;
+    terminalInUse.value = terminal;
     for (const key of sidebar.querySelectorAll<HTMLElement>('.onscreen-buttons button:not(#onscreen-ctrl)')) {
       key.click();
     }
