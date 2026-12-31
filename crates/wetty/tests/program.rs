@@ -63,6 +63,14 @@ impl Drop for Server {
     }
 }
 
+fn signal(server: &Server, signal: libc::c_int) {
+    let pid = server.0.id().try_into().expect("a pid");
+    #[expect(unsafe_code, reason = "kill(2) has no safe wrapper in std")]
+    // SAFETY: kill takes no pointers, and the child hasn't been waited for.
+    let sent = unsafe { libc::kill(pid, signal) };
+    assert_eq!(sent, 0);
+}
+
 #[test]
 fn it_serves_the_page_until_sigterm_and_removes_its_socket() {
     let socket: PathBuf =
@@ -95,11 +103,30 @@ fn it_serves_the_page_until_sigterm_and_removes_its_socket() {
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(page.contains("<title>One program</title>"), "{page}");
 
-    let pid = server.0.id().try_into().expect("a pid");
-    #[expect(unsafe_code, reason = "kill(2) has no safe wrapper in std")]
-    // SAFETY: kill takes no pointers, and the child hasn't been waited for.
-    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-    assert_eq!(sent, 0);
+    signal(&server, libc::SIGTERM);
     assert!(server.0.wait().expect("exits").success());
     assert!(!socket.exists(), "the socket file is left behind");
+}
+
+#[test]
+fn a_signal_during_startup_stops_it() {
+    let conf = std::env::temp_dir().join(format!("wetty-cli-{}.conf", std::process::id()));
+    let made = Command::new("mkfifo").arg(&conf).status().expect("mkfifo");
+    assert!(made.success());
+    let mut server = Server(
+        wetty(&["--host", "127.0.0.1", "--port", "0"])
+            .args(["--allowed-origin", "http://localhost:3000", "--conf"])
+            .arg(&conf)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("wetty starts"),
+    );
+    // Opens once wetty is reading its config file, which waits for the rest.
+    let mut writer = std::fs::File::create(&conf).expect("opened");
+    signal(&server, libc::SIGTERM);
+    writer.write_all(b"{}").expect("written");
+    drop(writer);
+    let status = server.0.wait().expect("exits");
+    std::fs::remove_file(&conf).expect("removed");
+    assert!(status.success(), "{status}");
 }

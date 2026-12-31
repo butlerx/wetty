@@ -198,7 +198,7 @@ impl Flags {
             .map(|name| (format!("--no-{name}"), format!("--{name}=false")))
             .collect();
         let args: Vec<_> = std::iter::once("wetty".into())
-            .chain(args.into_iter().map(|arg| {
+            .chain(join_password(args).map(|arg| {
                 switches
                     .iter()
                     .find(|(negated, _)| arg == negated.as_str())
@@ -214,6 +214,22 @@ impl Flags {
         flags.unknown = unknown;
         Ok(flags)
     }
+}
+
+/// Joins `--ssh-pass` and the argument after it with `=`. A password may look
+/// like any flag, and this keeps it from being rewritten as one.
+fn join_password(args: impl IntoIterator<Item = OsString>) -> impl Iterator<Item = OsString> {
+    let mut args = args.into_iter();
+    std::iter::from_fn(move || {
+        let mut arg = args.next()?;
+        if (arg == "--ssh-pass" || arg == "--sshPass")
+            && let Some(password) = args.next()
+        {
+            arg.push("=");
+            arg.push(password);
+        }
+        Some(arg)
+    })
 }
 
 /// Parses `args`, replacing each unknown flag with [`UNKNOWN`] until there are
@@ -354,6 +370,20 @@ mod tests {
         ] {
             assert_eq!(settings(args).expect("valid flags").force_ssh, value);
         }
+    }
+
+    #[test]
+    fn a_password_that_looks_like_a_flag_is_kept() {
+        for flag in ["--ssh-pass", "--sshPass"] {
+            for password in ["--no-force-ssh", "--nope", "-x", "--ssh-pass", "a=b", ""] {
+                let (settings, unknown) = unknown(&[flag, password, "--nope", "--port", "1"]);
+                assert_eq!(settings.ssh.pass.as_deref(), Some(password));
+                assert_eq!(settings.force_ssh, None);
+                assert_eq!(settings.server.port, Some(1.0));
+                assert_eq!(unknown, [("--nope".to_owned(), None)]);
+            }
+        }
+        assert!(settings(&["--ssh-pass"]).is_err());
     }
 
     #[test]

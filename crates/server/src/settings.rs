@@ -28,11 +28,14 @@ const LOG_LEVELS: [&str; 7] = ["error", "warn", "info", "http", "verbose", "debu
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(deserialize_with = "null_as_default")]
     pub ssh: Ssh,
+    #[serde(deserialize_with = "null_as_default")]
     pub server: Server,
     pub command: Option<String>,
     #[serde(rename = "forceSSH", deserialize_with = "lenient_bool")]
     pub force_ssh: Option<bool>,
+    #[serde(deserialize_with = "null_as_default")]
     pub ssl: Ssl,
     pub log_level: Option<String>,
 }
@@ -80,7 +83,9 @@ pub struct Server {
     pub allowed_origins: Option<Vec<String>>,
     pub allow_missing_origin: Option<bool>,
     pub backend: Option<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub rex: Rex,
+    #[serde(deserialize_with = "null_as_default")]
     pub auth: Auth,
 }
 
@@ -451,12 +456,17 @@ fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfig
     })
 }
 
+/// The longest heartbeat, in milliseconds: some 30,000 years, which a clock can
+/// still add to the time.
+const MAX_HEARTBEAT: f64 = 1e15;
+
 /// A heartbeat in milliseconds. A non-positive or fractional value would
-/// make a tight ping loop, so those fall back to the default.
+/// make a tight ping loop, so those fall back to the default, as does one past
+/// [`MAX_HEARTBEAT`].
 fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Duration {
     match value {
         None => default,
-        Some(ms) if ms.is_finite() && ms >= 1.0 && ms.fract() == 0.0 => {
+        Some(ms) if (1.0..=MAX_HEARTBEAT).contains(&ms) && ms.fract() == 0.0 => {
             Duration::from_secs_f64(ms / 1000.0)
         }
         Some(ms) => {
@@ -469,6 +479,16 @@ fn heartbeat(value: Option<f64>, default: Duration, option: &'static str) -> Dur
             default
         }
     }
+}
+
+/// A section given as `null`, or as `undefined` from JavaScript, counts as
+/// left out.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// `forceSSH` also takes `1`, `"1"`, `"true"`, `"on"` and `"yes"`; anything
@@ -565,6 +585,32 @@ mod tests {
                 port: 3000
             }
         );
+    }
+
+    #[test]
+    fn a_null_section_counts_as_left_out() {
+        let settings = file(json!({ "ssh": null, "server": null, "ssl": null }));
+        assert!(settings.ssh.host.is_none() && settings.server.base.is_none());
+        let settings = file(json!({ "server": { "title": "kept", "rex": null, "auth": null } }));
+        assert_eq!(settings.server.title.as_deref(), Some("kept"));
+        assert!(settings.server.auth.mode.is_none() && settings.server.rex.shell.is_none());
+    }
+
+    #[test]
+    fn a_heartbeat_that_no_clock_can_keep_falls_back_to_the_default() {
+        let default = Duration::from_secs(3);
+        for ms in [0.0, -1.0, 1.5, 1e16, 1e30, f64::INFINITY, f64::NAN] {
+            assert_eq!(
+                heartbeat(Some(ms), default, "pingInterval"),
+                default,
+                "{ms}"
+            );
+        }
+        for ms in [1.0, 7000.0, MAX_HEARTBEAT] {
+            let kept = heartbeat(Some(ms), default, "pingInterval");
+            assert_eq!(kept, Duration::from_secs_f64(ms / 1000.0));
+            assert!(std::time::Instant::now().checked_add(kept * 2).is_some());
+        }
     }
 
     #[test]

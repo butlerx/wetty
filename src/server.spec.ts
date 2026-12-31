@@ -37,7 +37,51 @@ function inspectPublicFacade() {
   );
 }
 
+/** Starts and stops a server for each, and lists the ones that failed. */
+function failedStarts(servers: Record<string, unknown>) {
+  const facadeModule = pathToFileURL(resolve('src/server.ts')).href;
+  return spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '--eval',
+      `
+        const { start } = await import(${JSON.stringify(facadeModule)});
+        const base = { base: '/', port: 0, host: '127.0.0.1', allowedOrigins: ['http://localhost:3000'] };
+        const servers = ${JSON.stringify(servers)};
+        for (const [name, options] of Object.entries(servers)) {
+          for (const key of Object.keys(options)) if (options[key] === 'undefined') options[key] = undefined;
+          try {
+            const server = await start({}, { ...base, ...options }, 'true');
+            server.close();
+            await server.wait();
+          } catch (err) {
+            console.error(name + ': ' + err.message);
+          }
+        }
+      `,
+    ],
+    { encoding: 'utf8', timeout: 10_000 },
+  );
+}
+
 describe('public server facade', () => {
+  it('starts with sections left undefined or null, a boolean socket or a huge heartbeat', () => {
+    const result = failedStarts({
+      undefined: { auth: 'undefined', rex: 'undefined', socket: 'undefined' },
+      null: { auth: null, rex: null },
+      'socket: true': { socket: true },
+      'socket: false': { socket: false },
+      heartbeat: { pingInterval: 1e30, pingTimeout: 1e15 },
+    });
+
+    expect(result.error).to.equal(undefined);
+    expect(result.stderr).to.equal('');
+    expect(result.status).to.equal(0);
+  }).timeout(15_000);
+
   it('preserves the runtime exports and getLogger behavior', () => {
     const result = inspectPublicFacade();
 

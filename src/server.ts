@@ -32,7 +32,11 @@ export const start = (
 ): Promise<ServerHandle> =>
   loadAddon().start({
     ssh,
-    server: serverConf,
+    // `true` has always meant TCP here. A config file that says it is refused.
+    server: serverConf && {
+      ...serverConf,
+      socket: typeof serverConf.socket === 'string' ? serverConf.socket : false,
+    },
     command,
     forceSsh: forcessh,
     ssl,

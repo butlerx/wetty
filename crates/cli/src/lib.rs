@@ -7,15 +7,14 @@ mod file;
 mod flags;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use wetty_server::config::{ClientFiles, ConfigError, Listen};
+use wetty_server::config::{ClientFiles, ConfigError};
 use wetty_server::error::describe;
 use wetty_server::settings::Settings;
 use wetty_server::telemetry::{self, LogFormat};
-use wetty_server::{Running, remove_socket, start};
+use wetty_server::{Running, start};
 
 use file::FileError;
 use flags::Flags;
@@ -64,6 +63,9 @@ fn development() -> bool {
 }
 
 async fn serve(mut flags: Flags, client: ClientFiles) -> Result<(), Error> {
+    // First, so that a signal during startup isn't lost: the npm command
+    // has turned off Node's own handling of them.
+    let mut signals = Signals::listen().map_err(Error::Signals)?;
     let unknown = std::mem::take(&mut flags.unknown);
     let file = flags
         .conf
@@ -90,40 +92,62 @@ async fn serve(mut flags: Flags, client: ClientFiles) -> Result<(), Error> {
     }
 
     let config = settings.into_config(client, development)?;
-    let socket = match &config.server.listen {
-        Listen::Unix(path) => Some(path.clone()),
-        Listen::Tcp { .. } => None,
+    let running = tokio::select! {
+        biased;
+        running = start(config) => running?,
+        // It isn't listening yet, so there is nothing to finish.
+        () = signals.next() => return Ok(()),
     };
-    let running = start(config).await?;
-    let result = wait(running, socket.clone()).await;
-    if let Some(path) = socket {
-        remove_socket(&path);
-    }
-    result
+    wait(running, signals).await
 }
 
-/// Waits for the server. The first SIGINT or SIGTERM lets open connections
-/// finish; a second stops at once.
-async fn wait(running: Running, socket: Option<PathBuf>) -> Result<(), Error> {
-    let Running { trigger, task, .. } = running;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(Error::Signals)?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(Error::Signals)?;
-    let signals = tokio::spawn(async move {
+/// SIGINT and SIGTERM. One that arrives before anything asks is kept.
+struct Signals {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Signals {
+    fn listen() -> std::io::Result<Self> {
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn next(&mut self) {
         tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
         }
-        trigger.fire();
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
+    }
+}
+
+/// Waits for the server, then removes its socket file. The first signal lets
+/// open connections finish; a second stops at once.
+async fn wait(running: Running, mut signals: Signals) -> Result<(), Error> {
+    let Running {
+        trigger,
+        task,
+        socket,
+        ..
+    } = running;
+    let on_signal = tokio::spawn({
+        let socket = socket.clone();
+        async move {
+            signals.next().await;
+            trigger.fire();
+            signals.next().await;
+            if let Some(socket) = socket {
+                socket.remove();
+            }
+            std::process::exit(1);
         }
-        if let Some(path) = socket {
-            remove_socket(&path);
-        }
-        std::process::exit(1);
     });
     let result = task.await;
-    signals.abort();
+    on_signal.abort();
+    if let Some(socket) = socket {
+        socket.remove();
+    }
     Ok(result??)
 }
