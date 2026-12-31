@@ -30,18 +30,23 @@ pub(super) struct Record {
 }
 
 impl HostKeyCheck {
-    /// The `known_hosts` files that can be read, with their contents. As with
-    /// OpenSSH, one that can't be is a file without this host in it.
+    /// The `known_hosts` files that can be opened, with their contents. As with
+    /// OpenSSH, one that can't be is a file without this host in it. One that
+    /// fails later may hold this host or a revoked key, so that is an error.
     pub(super) fn present_files(&self) -> Result<Vec<(&Path, String)>, SshBackendError> {
         self.known_hosts
             .iter()
             .chain(&self.system_known_hosts)
-            .filter_map(|path| match paths::read_file(path, "known_hosts") {
+            .filter_map(|path| match paths::read_lossy(path, "known_hosts") {
                 Ok(contents) => Some(Ok((path.as_path(), contents))),
                 Err(
                     SshBackendError::FileInspect { source, .. }
                     | SshBackendError::FileRead { source, .. },
-                ) => {
+                ) if matches!(
+                    source.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+                ) =>
+                {
                     if source.kind() != ErrorKind::NotFound {
                         tracing::warn!(path = %path.display(), error = %source, "couldn't read SSH known hosts");
                     }
@@ -270,6 +275,32 @@ mod tests {
                 .expect("missing optional pin file"),
             Trust::Recorded
         );
+    }
+
+    #[tokio::test]
+    async fn bytes_that_are_not_utf8_hide_no_pin_and_no_revocation() {
+        let encoded = |seed| public_key(seed).to_openssh().expect("public key");
+        let (mut check, file) = check("", 22);
+        check.policy = HostKeyPolicy::AcceptNew;
+        let mut contents = b"# caf\xe9\n".to_vec();
+        contents.extend(format!("web1.example.com {} caf", encoded(50)).bytes());
+        contents.extend(b"\xe9\n@revoked \xe9 ");
+        contents.extend(encoded(51).bytes());
+        std::fs::write(&file.0, contents).expect("known hosts");
+        let verdict = async |seed| {
+            check
+                .check(&PublicKeyOrCertificate::from(public_key(seed)))
+                .await
+        };
+        assert_eq!(verdict(50).await.expect("pinned"), Trust::Recorded);
+        assert!(matches!(
+            verdict(51).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyRevoked { .. }))
+        ));
+        assert!(matches!(
+            verdict(52).await,
+            Err(BackendError::Ssh(SshBackendError::HostKeyChanged(changed))) if changed.line == 2
+        ));
     }
 
     #[tokio::test]
