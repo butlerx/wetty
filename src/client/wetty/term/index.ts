@@ -4,19 +4,16 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 
-import { terminal as termElement } from '../disconnect/elements';
 import { Notifier } from '../notifications';
 import { setTitle } from '../title';
 import { configureTerm } from './configuration';
-import { createTerminalControls } from './controls';
+import { resetControls } from './controls';
 import { loadOptions } from './load';
 import type { Transport } from '../transport.js';
 import type { Options } from './options';
 
 const isMobile = /iPhone|iPad|iPod|Android|webOS|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent);
 const isWindows = /Windows/i.test(navigator.userAgent);
-const controls = createTerminalControls();
-controls.install();
 
 export class Term extends Terminal {
   socket: Transport;
@@ -65,7 +62,7 @@ export class Term extends Terminal {
     this.active = false;
     this.configurationDisposer?.();
     this.configurationDisposer = undefined;
-    controls.reset();
+    resetControls();
   }
 
   override focus(): void {
@@ -96,7 +93,7 @@ export class Term extends Terminal {
       disposeConfiguration?.();
     } finally {
       try {
-        if (this.active) controls.reset();
+        if (this.active) resetControls();
       } finally {
         super.dispose();
       }
@@ -104,20 +101,12 @@ export class Term extends Terminal {
   }
 }
 
-export function terminal(
-  socket: Transport,
-  notifier: Notifier,
-  container: HTMLElement | null = termElement,
-): Term | undefined {
+/** Opens a terminal in `container`. It takes settings and the page's title only once it is activated. */
+export function terminal(socket: Transport, notifier: Notifier, container: HTMLElement): Term {
   const term = new Term(socket, notifier);
-  if (container === null) {
-    term.dispose();
-    return undefined;
-  }
   try {
     container.replaceChildren();
     term.open(container);
-    if (container === termElement) term.activate();
     Notifier.requestPermissionOnClick(container);
     return term;
   } catch (error) {

@@ -1,23 +1,19 @@
-import { effect } from '@preact/signals';
-
 import '../assets/scss/styles.scss';
 
-import { panel, togglePanel } from './state/page';
-import { mountSettings } from './ui/Settings';
+import { disconnected, plainTerminal, resetPage, visitor } from './state/page';
+import { mountControls } from './ui/Controls';
+import { mountDisconnected } from './ui/Disconnected';
 import { mountWorkspace } from './ui/Workspace';
 import { mountAuth, VisitAuth } from './wetty/auth';
 import { disconnect } from './wetty/disconnect';
-import { overlay, terminal as terminalElement } from './wetty/disconnect/elements';
 import { verifyPrompt } from './wetty/disconnect/verify';
-import { iconButton } from './wetty/dom';
 import { FileDownloader } from './wetty/download';
 import { responseError } from './wetty/errors';
 import { FlowControlClient } from './wetty/flowcontrol';
 import { mobileKeyboard } from './wetty/mobile';
 import { Notifier } from './wetty/notifications';
-import { paneFactory } from './wetty/pane';
+import { backgroundOf, paneFactory } from './wetty/pane';
 import './wetty/serviceWorker';
-import { createSettingsBar, installResize } from './wetty/sidebar';
 import { terminal, type Term } from './wetty/term/index';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
@@ -29,18 +25,12 @@ installTooltips();
 const root = document.getElementById('app');
 /** The page's sidebar: settings, on-screen keys and sign out, and a Rex workspace's sessions. */
 const sidebar = document.getElementById('sidebar');
-const controls = document.getElementById('controls');
-if (sidebar !== null) {
-  installResize(sidebar);
-  mountSettings(sidebar);
+if (sidebar !== null) mountControls(sidebar);
+if (root?.parentElement != null) {
+  mountDisconnected(root.parentElement, () => {
+    window.location.reload();
+  });
 }
-document.getElementById('options-toggle')?.addEventListener('click', () => {
-  togglePanel('settings');
-});
-effect(() => {
-  document.querySelector('.onscreen-buttons')?.classList.toggle('active', panel.value === 'keys');
-});
-let signOut: HTMLButtonElement | undefined;
 const notifier = new Notifier();
 // From the server: a base path may itself look like `/ssh/<user>`.
 const base = document.body.dataset.base ?? '';
@@ -60,28 +50,23 @@ function clearUI(): void {
   disposeUI = undefined;
   window.wetty_term = undefined;
   document.body.removeAttribute('data-authenticated');
-  panel.value = undefined;
-  if (overlay !== null) overlay.hidden = true;
-  signOut?.remove();
-  signOut = undefined;
+  resetPage();
   resetTitle();
 }
 
-/** Gives what surrounds a terminal the terminal's own background. */
-function paint(surround: HTMLElement | null | undefined, term: Term | undefined): void {
-  const background = (term?.options.theme?.background ?? '').trim();
-  surround?.style.setProperty('--pane', background || null);
-}
-
-/** Opens a PTY or SSH terminal; `token` is the visit's, when WeTTY signs visitors in. */
-function openTerminal(token?: string): void {
-  if (terminalElement !== null) terminalElement.hidden = false;
+/** Opens a PTY or SSH terminal in `host`; `token` is the visit's, when WeTTY signs visitors in. */
+function openTerminal(host: HTMLElement, token?: string): void {
+  const container = document.createElement('div');
+  container.id = 'terminal';
+  host.append(container);
+  plainTerminal.value = true;
   document.body.setAttribute('data-authenticated', 'true');
   const socket = connect(base, mode, browserEnvironment(), { token });
   let opened: Term | undefined;
   const page = root?.parentElement;
   const onOptions = (): void => {
-    paint(page, opened);
+    // What surrounds the terminal has the terminal's own background.
+    page?.style.setProperty('--pane', backgroundOf(opened) ?? null);
   };
   window.addEventListener('wetty:options', onOptions);
   const controller = createSessionController({
@@ -89,17 +74,18 @@ function openTerminal(token?: string): void {
     windowTarget: window,
     beforeUnloadHandler,
     createTerminal: () => {
-      opened = terminal(socket, notifier);
+      opened = terminal(socket, notifier, container);
+      opened.activate();
       onOptions();
       return opened;
     },
     createFileDownloader: () => new FileDownloader(),
     createFlowControl: () => new FlowControlClient(),
     enableMobileKeyboard: () => {
-      mobileKeyboard();
+      mobileKeyboard(container);
     },
     showConnected: () => {
-      if (overlay !== null) overlay.hidden = true;
+      disconnected.value = undefined;
     },
     showDisconnected: (reason) => {
       socket.close?.();
@@ -113,20 +99,18 @@ function openTerminal(token?: string): void {
       if (window.wetty_term === term) window.wetty_term = undefined;
     },
   });
-  const bar = sidebar === null ? undefined : createSettingsBar(sidebar);
   // The sidebar beside it opens and closes too, not only the window.
   const observer = new ResizeObserver(() => {
     window.dispatchEvent(new Event('resize'));
   });
-  if (terminalElement !== null) observer.observe(terminalElement);
+  observer.observe(container);
   disposeUI = () => {
     window.removeEventListener('wetty:options', onOptions);
     page?.style.removeProperty('--pane');
     observer.disconnect();
-    bar?.dispose();
     controller.dispose();
     socket.close?.();
-    terminalElement?.replaceChildren();
+    container.remove();
   };
 }
 
@@ -137,15 +121,17 @@ async function openVisit(): Promise<void> {
   if (root === null || auth.token === undefined || unloading) return;
   if (!['pty', 'ssh', 'rex'].includes(backend.backend)) throw new Error('Unsupported backend');
   clearUI();
-  signOut = iconButton('signOut', `Sign out ${backend.username}`, () => {
-    void auth.logout().catch(() => {
-      const message = root.querySelector('[role="status"]');
-      if (message !== null) {
-        message.textContent = "You are signed out here, but WeTTY couldn't be told. The visit ends by itself.";
-      }
-    });
-  });
-  controls?.append(signOut);
+  visitor.value = {
+    name: backend.username,
+    signOut: () => {
+      void auth.logout().catch(() => {
+        const message = root.querySelector('[role="status"]');
+        if (message !== null) {
+          message.textContent = "You are signed out here, but WeTTY couldn't be told. The visit ends by itself.";
+        }
+      });
+    },
+  };
   const host = document.createElement('div');
   host.className = 'visit-content';
   root.replaceChildren(host);
@@ -162,9 +148,7 @@ async function openVisit(): Promise<void> {
     };
     return;
   }
-  if (terminalElement === null) throw new Error('Terminal container missing');
-  host.append(terminalElement);
-  openTerminal(auth.token);
+  openTerminal(host, auth.token);
 }
 
 function showLogin(autoConnect: boolean): void {
@@ -187,6 +171,6 @@ if (document.body.dataset.auth === 'proxy') {
     }
   });
   showLogin(true);
-} else {
-  openTerminal();
+} else if (root !== null) {
+  openTerminal(root);
 }

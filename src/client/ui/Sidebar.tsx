@@ -1,13 +1,14 @@
-import { render, type JSX, type TargetedKeyboardEvent } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 
 import { closeSettings } from '../state/page';
 import { Icon, IconButton } from './IconButton';
 import { TreeRow } from './TreeRow';
+import { mountIn } from './mount';
 import { useCollapse } from './useCollapse';
 import { useReorder, type Drag } from './useReorder';
 import type { TreeSession, TreeTab } from '../state/tree';
 import type { Workspace } from '../state/workspace';
+import type { JSX, TargetedKeyboardEvent } from 'preact';
 
 interface TabProps {
   workspace: Workspace;
@@ -225,13 +226,5 @@ function Sidebar({ aside, workspace, account }: SidebarProps): JSX.Element {
 }
 
 /** Puts the tree of sessions and their tabs in the page's sidebar, above WeTTY's own controls. */
-export function mountSidebar(aside: HTMLElement, workspace: Workspace, account: string): () => void {
-  const mount = document.createElement('div');
-  mount.className = 'sidebar-mount';
-  aside.prepend(mount);
-  render(<Sidebar aside={aside} workspace={workspace} account={account} />, mount);
-  return () => {
-    render(null, mount);
-    mount.remove();
-  };
-}
+export const mountSidebar = (aside: HTMLElement, workspace: Workspace, account: string): (() => void) =>
+  mountIn(aside, <Sidebar aside={aside} workspace={workspace} account={account} />);
