@@ -2,7 +2,8 @@
 //!
 //! - `GET {base}/events` opens a session and streams it as server-sent
 //!   events: a `session` event with the session's token, then `data` events
-//!   (a JSON string of terminal output) and `login`/`logout`.
+//!   (a JSON string of terminal output) and `login`/`logout`. An `expired`
+//!   event comes last when the visit is no longer signed in.
 //! - `POST {base}/input` sends terminal bytes; `POST {base}/control` sends a
 //!   JSON control message. Both name the session in [`SESSION_HEADER`].
 //!
@@ -117,15 +118,20 @@ pub async fn stream(State(state): State<Arc<AppState>>, Browser(connection): Bro
     ];
     let events = stream::iter(opening)
         .chain(stream::unfold(
-            (outbox, registration),
-            |(mut outbox, registration)| async move {
-                let outgoing = outbox.recv().await?;
-                Some((event(outgoing), (outbox, registration)))
+            Some((outbox, registration, authorization)),
+            |open| async move {
+                let (mut outbox, registration, authorization) = open?;
+                tokio::select! {
+                    biased;
+                    () = authorization.expired() => Some((expired(), None)),
+                    outgoing = outbox.recv() => {
+                        Some((event(outgoing?), Some((outbox, registration, authorization))))
+                    }
+                }
             },
         ))
         .map(Ok::<_, Infallible>)
-        .take_until(terminals.shutdown().wait())
-        .take_until(async move { authorization.expired().await });
+        .take_until(terminals.shutdown().wait());
     sse(events, terminals.ping_interval())
 }
 
@@ -146,6 +152,14 @@ fn sse(
     ];
     let sse = Sse::new(events).keep_alive(KeepAlive::new().interval(keepalive));
     (headers, sse).into_response()
+}
+
+/// Tells the browser to sign in again, as close code 4001 does on a
+/// `WebSocket`: a stream that only ended would look like a lost connection.
+fn expired() -> Event {
+    Event::default()
+        .event("expired")
+        .data("Authentication expired")
 }
 
 /// What a session sends, as an event. Event data can't be empty, or the

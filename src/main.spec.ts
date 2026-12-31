@@ -2,7 +2,7 @@ import 'mocha';
 import { spawnSync } from 'child_process';
 import { expect } from 'chai';
 
-const runCli = (args: string[]) =>
+const runCli = (args: string[], env: NodeJS.ProcessEnv = {}) =>
   spawnSync(process.execPath, ['--import', 'tsx', 'src/main.ts', ...args], {
     encoding: 'utf8',
     timeout: 5000,
@@ -10,6 +10,7 @@ const runCli = (args: string[]) =>
       ...process.env,
       ALLOWEDORIGINS: '',
       ALLOWMISSINGORIGIN: 'false',
+      ...env,
     },
   });
 
@@ -33,6 +34,15 @@ describe('CLI origin configuration', () => {
   for (const port of ['abc', '-1', '3000.5', '65536']) {
     it(`refuses --port ${port} rather than choosing another port`, () => {
       const result = runCli(['--host', '127.0.0.1', `--port=${port}`, '--allowed-origin', 'http://localhost:3000']);
+      expect(result.error).to.equal(undefined);
+      expect(result.status).to.equal(1);
+      expect(result.stdout).to.include('is not a port number: use 0 to 65535');
+    });
+  }
+
+  for (const port of ['', '3000abc', '3000.5']) {
+    it(`refuses PORT=${JSON.stringify(port)} rather than choosing another port`, () => {
+      const result = runCli(['--host', '127.0.0.1', '--allowed-origin', 'http://localhost:3000'], { PORT: port });
       expect(result.error).to.equal(undefined);
       expect(result.status).to.equal(1);
       expect(result.stdout).to.include('is not a port number: use 0 to 65535');

@@ -287,6 +287,8 @@ function openEventStream(
       } catch {
         // Malformed output is not terminal data.
       }
+    } else if (type === 'expired') {
+      fail(AUTH_REQUIRED);
     } else if (serverControlTypes.includes(type as ServerControl['type'])) {
       const control = parseServerControl(text);
       if (control !== undefined) handlers.control(control);
@@ -294,7 +296,7 @@ function openEventStream(
   }
 
   if (source !== undefined) {
-    for (const type of ['session', 'data', ...serverControlTypes]) {
+    for (const type of ['session', 'data', 'expired', ...serverControlTypes]) {
       source.addEventListener(type, (event: MessageEvent<string>) => {
         receive(type, event.data);
       });

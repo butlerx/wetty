@@ -47,6 +47,19 @@ impl SnapshotMode {
             }
         }
     }
+
+    /// The start of a would-be snapshot that turned out to be all there is:
+    /// ordinary output after all.
+    pub fn finish(&mut self) -> Bytes {
+        match self {
+            Self::Prefix(prefix) => {
+                let rest = Bytes::from(std::mem::take(prefix));
+                *self = Self::Ansi;
+                rest
+            }
+            _ => Bytes::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -72,5 +85,22 @@ mod tests {
             Some(Bytes::from_static(b"screen"))
         );
         assert!(matches!(ansi, SnapshotMode::Ansi));
+    }
+
+    #[test]
+    fn output_that_ends_like_the_start_of_a_snapshot_is_handed_over_once() {
+        let mut mode = SnapshotMode::default();
+        assert!(mode.finish().is_empty());
+        assert!(mode.output(Bytes::from_static(b"GH")).is_none());
+        assert!(mode.output(Bytes::from_static(b"O")).is_none());
+        assert_eq!(mode.finish(), "GHO");
+        assert!(mode.finish().is_empty());
+        assert_eq!(
+            mode.output(Bytes::from_static(b"more")),
+            Some(Bytes::from_static(b"more"))
+        );
+        let mut ghostty = SnapshotMode::Ghostty;
+        assert!(ghostty.finish().is_empty());
+        assert!(matches!(ghostty, SnapshotMode::Ghostty));
     }
 }

@@ -267,6 +267,38 @@ async fn logout_closes_live_websocket_with_the_browser_authentication_code() {
 }
 
 #[tokio::test]
+async fn logout_ends_a_live_event_stream_with_an_expired_event() {
+    let running = start(AuthMode::Proxy, 60).await;
+    let token = login(&running, "alice").await;
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("{}/events", base(&running)))
+        .header("origin", ORIGIN)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("stream");
+    assert_eq!(response.status(), 200);
+    let logout = client
+        .post(format!("{}/auth/logout", base(&running)))
+        .header("origin", ORIGIN)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("logout");
+    assert_eq!(logout.status(), 204);
+    let text = tokio::time::timeout(Duration::from_secs(2), response.text())
+        .await
+        .expect("revocation ends the stream")
+        .expect("body");
+    assert!(
+        text.ends_with("event: expired\ndata: Authentication expired\n\n"),
+        "{text}"
+    );
+    running.trigger.fire();
+}
+
+#[tokio::test]
 async fn event_stream_posts_cannot_cross_authenticated_users() {
     let running = start(AuthMode::Proxy, 60).await;
     let alice = login(&running, "alice").await;

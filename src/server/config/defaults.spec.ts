@@ -1,6 +1,6 @@
 import 'mocha';
 import { expect } from 'chai';
-import { numberOr, positiveIntOr } from './defaults';
+import { numberOr, portOr, positiveIntOr } from './defaults';
 
 describe('positiveIntOr should never yield an unusable heartbeat', () => {
   it('should parse a numeric string', () => {
@@ -55,5 +55,24 @@ describe('numberOr should leave an invalid setting for the server to refuse', ()
       expect(numberOr(value, 3600)).to.equal(expected);
     }
     for (const value of ['abc', '10s']) expect(numberOr(value, 3600)).to.be.NaN;
+  });
+});
+
+describe('portOr should leave an invalid port for the server to refuse', () => {
+  it('falls back only when the variable is missing', () => {
+    expect(portOr(undefined, 3000)).to.equal(3000);
+    for (const value of ['', ' ']) expect(portOr(value, 3000)).to.be.NaN;
+  });
+
+  it('reads the whole value, not just the number it starts with', () => {
+    for (const [value, expected] of [
+      ['8080', 8080],
+      ['0', 0],
+      ['3000.5', 3000.5],
+      ['1e4', 10000],
+    ] as const) {
+      expect(portOr(value, 3000)).to.equal(expected);
+    }
+    expect(portOr('3000abc', 3000)).to.be.NaN;
   });
 });

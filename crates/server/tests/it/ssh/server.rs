@@ -30,6 +30,8 @@ pub struct Rules {
 struct Account {
     rules: Rules,
     password_ok: bool,
+    /// The columns and rows the terminal was asked for with.
+    size: (u32, u32),
 }
 
 impl Account {
@@ -137,13 +139,14 @@ impl server::Handler for Account {
         &mut self,
         channel: ChannelId,
         _term: &str,
-        _columns: u32,
-        _rows: u32,
+        columns: u32,
+        rows: u32,
         _width: u32,
         _height: u32,
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.size = (columns, rows);
         session.channel_success(channel)
     }
 
@@ -166,7 +169,7 @@ impl server::Handler for Account {
         session.data(channel, format!("{name}={value};"))
     }
 
-    /// `exit` ends as a shell does; anything else is repeated back.
+    /// `exit` ends as a shell does, and `size` prints the terminal's; anything else is repeated back.
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -177,6 +180,9 @@ impl server::Handler for Account {
         if command == b"exit" {
             session.exit_status_request(channel, 0)?;
             session.close(channel)
+        } else if command == b"size" {
+            let (columns, rows) = self.size;
+            session.data(channel, format!("{columns}x{rows}"))
         } else {
             session.data(channel, command.to_vec())
         }
@@ -237,6 +243,7 @@ pub async fn listen(
         let account = Account {
             rules: rules.clone(),
             password_ok: false,
+            size: (0, 0),
         };
         let config = Arc::clone(&config);
         tokio::spawn(async move {

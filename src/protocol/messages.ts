@@ -6,7 +6,8 @@
  * - Event stream (`{base}/events`) with POSTs to `{base}/input` (bytes) and
  *   `{base}/control` (JSON), for proxies that block WebSockets. Output comes
  *   as `data` events holding a JSON string; control as `login`/`logout`
- *   events holding their JSON.
+ *   events holding their JSON. An `expired` event comes last when the visit is
+ *   no longer signed in, as close code 4001 does on a WebSocket.
  *
  * `fixtures/messages.json` holds representative messages; the Rust server's
  * tests read the same file.

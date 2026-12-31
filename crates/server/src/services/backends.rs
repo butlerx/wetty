@@ -27,6 +27,9 @@ pub trait Prompter: Send {
         echo: bool,
     ) -> impl Future<Output = Result<String, SessionEnd>> + Send;
 
+    /// The size of the visitor's terminal, if they have sent it.
+    fn size(&self) -> Option<Dimensions>;
+
     /// Waits for `work`, dropping it if the visitor leaves or gives up first.
     ///
     /// # Errors

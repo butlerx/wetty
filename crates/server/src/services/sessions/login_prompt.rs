@@ -180,6 +180,10 @@ impl<C: Client> Prompter for Visitor<'_, C> {
         .await
     }
 
+    fn size(&self) -> Option<Dimensions> {
+        self.early.dimensions
+    }
+
     async fn attend<T: Send>(
         &mut self,
         work: impl Future<Output = T> + Send,

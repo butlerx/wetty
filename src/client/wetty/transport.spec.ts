@@ -383,6 +383,17 @@ describe('terminal transport', () => {
       }
     });
 
+    it('returns to login when a live SSE visit is revoked', async () => {
+      const { env } = environment();
+      const events = 'event: session\ndata: route\n\nevent: expired\ndata: Authentication expired\n\n';
+      const { body } = new Response(events);
+      env.fetch = () => Promise.resolve({ status: 200, body });
+      const seen = record(connect('', 'sse', env, { token: 'visit' }));
+      await flush();
+      await flush();
+      expect(seen).to.deep.equal([['connect'], ['disconnect', AUTH_REQUIRED]]);
+    });
+
     it('parses comments, multiline data, bare CR, empty data, and dispatches only on a blank line', () => {
       const seen: string[][] = [];
       const parser = new EventStreamParser((event, data) => {
