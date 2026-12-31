@@ -2,7 +2,6 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ssh2_config::{HostParams, HostQuery, MatchCriterion, SshConfig};
@@ -10,7 +9,6 @@ use ssh2_config::{HostParams, HostQuery, MatchCriterion, SshConfig};
 use super::include::{Limits, parse, preflight};
 use super::tokens::Names;
 use super::{BackendError, CommandLine, MatchExec, SshBackendError};
-use crate::services::backends::ssh::exec::local_shell;
 use crate::services::backends::ssh::paths::{configured_path, discards};
 use crate::services::backends::ssh::patterns;
 
@@ -39,16 +37,17 @@ impl Files {
     /// What the files say about `line`'s host.
     ///
     /// # Errors
-    /// Refuses a host or username that isn't safe in a `Match exec` command.
+    /// Refuses a host or username that isn't safe in a `Match exec` command, and
+    /// a command that takes too long.
     pub(super) fn query(
         &self,
         line: &CommandLine<'_>,
-        exec: MatchExec,
+        exec: MatchExec<'_>,
     ) -> Result<HostParams, BackendError> {
         // For `%p`: a jump host's port may itself come from the files.
         let port = match (line.port, exec) {
             (Some(port), _) => port,
-            (None, MatchExec::Run) => self.query(line, MatchExec::Skip)?.port.unwrap_or(22),
+            (None, MatchExec::Run(_)) => self.query(line, MatchExec::Skip)?.port.unwrap_or(22),
             (None, MatchExec::Skip) => 22,
         };
         let mut query = HostQuery::new(line.alias);
@@ -59,6 +58,10 @@ impl Files {
             query = query.local_user(local);
         }
         let command = line.command.map(str::to_owned);
+        let allowance = match exec {
+            MatchExec::Run(allowance) => Some(allowance.clone()),
+            MatchExec::Skip => None,
+        };
         // A criterion can only match or not, so a refusal is kept for afterwards.
         let refused = Arc::new(Mutex::new(None));
         let refusal = Arc::clone(&refused);
@@ -66,7 +69,8 @@ impl Files {
             .0
             .clone()
             .match_hook(move |context| match context.criterion {
-                MatchCriterion::Exec(line) if exec == MatchExec::Run => {
+                MatchCriterion::Exec(line) => {
+                    let allowance = allowance.as_ref()?;
                     let names = Names {
                         alias: context.original_host,
                         host: context.host,
@@ -74,10 +78,14 @@ impl Files {
                         user: context.user.unwrap_or_default(),
                         key: context.host,
                     };
-                    match names.command(line) {
-                        Ok(line) => Some(run_match_exec(&line)),
+                    let matched = names
+                        .command(line)
+                        .and_then(|line| Ok(allowance.run(&line)?));
+                    match matched {
+                        Ok(matched) => Some(matched),
                         Err(BackendError::Ssh(
-                            error @ SshBackendError::UnsafeCommandValue { .. },
+                            error @ (SshBackendError::UnsafeCommandValue { .. }
+                            | SshBackendError::MatchExecTimeout),
                         )) => {
                             *refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
                             Some(false)
@@ -184,26 +192,21 @@ fn account_name() -> Option<String> {
     None
 }
 
-fn run_match_exec(command: &str) -> bool {
-    Command::new(local_shell())
-        .args(["-c", command])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .inspect_err(|error| tracing::warn!(%error, "couldn't run a Match exec command"))
-        .is_ok_and(|status| status.success())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
     use std::time::Duration;
 
+    use super::super::match_exec::Allowance;
     use super::super::testing::{Fixture, attempt, base, from_files, paths, resolved};
     use super::super::{Source, resolve};
     use super::*;
     use crate::services::backends::ssh::testing::referer;
     use crate::services::commands;
+
+    fn allowance() -> Allowance {
+        Allowance::new(Duration::from_secs(30))
+    }
 
     #[test]
     fn original_alias_wildcards_negation_and_first_values() {
@@ -322,8 +325,14 @@ mod tests {
         let connection = commands::Connection::default();
         let _ = resolve(&config, &connection, "alice", None, MatchExec::Skip);
         assert!(!marker.exists());
-        let (_, options) =
-            resolve(&config, &connection, "alice", None, MatchExec::Run).expect("resolved");
+        let (_, options) = resolve(
+            &config,
+            &connection,
+            "alice",
+            None,
+            MatchExec::Run(&allowance()),
+        )
+        .expect("resolved");
         assert!(marker.exists());
         assert_eq!(options.connect_timeout, Duration::from_secs(7));
     }
@@ -337,15 +346,23 @@ mod tests {
         );
         config.ssh.port = 2222;
         let connection = commands::Connection::default();
-        let (files, target) =
-            resolve(&config, &connection, "alice", None, MatchExec::Run).expect("resolved");
+        let (files, target) = resolve(
+            &config,
+            &connection,
+            "alice",
+            None,
+            MatchExec::Run(&allowance()),
+        )
+        .expect("resolved");
         assert_eq!(target.connect_timeout, Duration::from_secs(7));
         for (alias, matches) in [("jump", true), ("other", false)] {
             let line = CommandLine {
                 alias,
                 ..CommandLine::default()
             };
-            let hop = files.settle(&line, MatchExec::Run).expect("resolved");
+            let hop = files
+                .settle(&line, MatchExec::Run(&allowance()))
+                .expect("resolved");
             assert_eq!(hop.connect_timeout == Duration::from_secs(7), matches);
         }
     }
@@ -376,7 +393,7 @@ mod tests {
                     &referer(&[("host", host)]),
                     "alice",
                     None,
-                    MatchExec::Run,
+                    MatchExec::Run(&allowance()),
                 );
                 assert!(
                     matches!(
@@ -391,7 +408,16 @@ mod tests {
             }
             // A signed-in visitor's `/ssh/<user>` arrives as the user itself.
             let connection = commands::Connection::default();
-            assert!(resolve(&config, &connection, "$(id)", None, MatchExec::Run).is_err());
+            assert!(
+                resolve(
+                    &config,
+                    &connection,
+                    "$(id)",
+                    None,
+                    MatchExec::Run(&allowance())
+                )
+                .is_err()
+            );
         }
     }
 

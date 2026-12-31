@@ -8,7 +8,8 @@ import { setOptions } from './term/configuration/settings';
 import { terminal, type Term } from './term/index';
 import { loadOptions } from './term/load';
 import { createSessionController } from './term/session';
-import { AUTH_REQUIRED, browserEnvironment, connect, type TransportMode } from './transport';
+import { AUTH_REQUIRED, browserEnvironment, connect, isDropped, type TransportMode } from './transport';
+import { createRetries } from './workspace/retries';
 import type { VisitAuth } from './auth';
 import type { Notifier } from './notifications';
 import type { PaneFactory } from './workspace/registry';
@@ -35,6 +36,7 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
     let active = false;
     let disposed = false;
     let wantsFocus = false;
+    const retries = createRetries();
     const observer = new ResizeObserver(() => {
       term?.resizeTerm();
     });
@@ -66,8 +68,16 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
       controller?.dispose();
       socket?.close?.();
       problem.value = undefined;
+      retries.started();
       const connection = connect(base, mode, browserEnvironment(), { token: auth.token, sessionId, blockId });
       socket = connection;
+      // Before the session hears of it and reports the pane lost.
+      connection.on('connect', () => {
+        retries.connected();
+      });
+      connection.on('disconnect', (reason) => {
+        retries.ended(isDropped(reason));
+      });
       controller = createSessionController({
         socket: connection,
         windowTarget: { addEventListener: () => undefined, removeEventListener: () => undefined },
@@ -123,7 +133,12 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
         term?.focus();
       },
       reconnect(): void {
-        if (problem.value !== undefined) begin();
+        if (problem.value === undefined) return;
+        retries.reset();
+        begin();
+      },
+      retry(): void {
+        if (problem.value !== undefined && retries.due()) begin();
       },
       dispose(): void {
         if (disposed) return;

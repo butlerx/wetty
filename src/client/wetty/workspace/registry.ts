@@ -11,6 +11,8 @@ export interface WorkspacePane {
   focus(): void;
   /** Connects again, if it is disconnected. */
   reconnect(): void;
+  /** Called while the server answers: connects again if the connection dropped by itself. */
+  retry(): void;
   dispose(): void;
 }
 
@@ -20,7 +22,9 @@ export interface PaneRegistry {
   get(id: string, sessionId: string, container: HTMLElement): WorkspacePane;
   find(id: string): WorkspacePane | undefined;
   /** Connects every disconnected pane again. */
-  reconnect: () => void;
+  reconnect(): void;
+  /** Offers every pane a retry. */
+  retry(): void;
   remove(id: string): void;
   activate(id?: string): void;
 }
@@ -42,6 +46,9 @@ export function createPaneRegistry(create: PaneFactory): PaneRegistry {
     },
     reconnect(): void {
       for (const pane of panes.values()) pane.reconnect();
+    },
+    retry(): void {
+      for (const pane of panes.values()) pane.retry();
     },
     remove(id): void {
       panes.get(id)?.dispose();

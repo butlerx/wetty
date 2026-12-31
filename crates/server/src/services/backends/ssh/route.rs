@@ -35,7 +35,7 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 pub(super) fn plan(
     files: &Files,
     target: Resolved,
-    exec: MatchExec,
+    exec: MatchExec<'_>,
 ) -> Result<Vec<Resolved>, BackendError> {
     let mut hops = vec![target];
     while let Some(Proxy::Jump(jumps)) = hops.last().map(|hop| hop.proxy.clone()) {
@@ -56,7 +56,7 @@ pub(super) fn plan(
 }
 
 /// Settles one `[user@]host[:port]` or `ssh://` entry of `ProxyJump`.
-fn jump(files: &Files, entry: &str, exec: MatchExec) -> Result<Resolved, BackendError> {
+fn jump(files: &Files, entry: &str, exec: MatchExec<'_>) -> Result<Resolved, BackendError> {
     let address = entry
         .strip_prefix("ssh://")
         .map_or(entry, |uri| uri.trim_end_matches('/'));

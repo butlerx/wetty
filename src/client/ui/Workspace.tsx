@@ -23,7 +23,7 @@ export function mountWorkspace(
   { account = 'Sessions', sidebar }: WorkspaceOptions,
 ): { dispose(): void } {
   const registry = createPaneRegistry(createPane);
-  const workspace = createWorkspace(createWorkspaceApi(auth), registry.reconnect);
+  const workspace = createWorkspace(createWorkspaceApi(auth), registry);
   const unmountSidebar = mountSidebar(sidebar, workspace, account);
   render(
     <div class="workspace">

@@ -30,6 +30,7 @@ describe('workspace state', () => {
   let clock: sinon.SinonFakeTimers;
   let api: sinon.SinonStubbedInstance<WorkspaceApi>;
   let reconnect: sinon.SinonSpy;
+  let retry: sinon.SinonSpy;
   let workspace: Workspace;
 
   const tree = (): Tree => workspace.tree.value;
@@ -58,7 +59,8 @@ describe('workspace state', () => {
       undo: sinon.stub<[], Promise<SessionView>>().resolves(session('two', 3)),
     };
     reconnect = sinon.spy();
-    workspace = createWorkspace(api, reconnect);
+    retry = sinon.spy();
+    workspace = createWorkspace(api, { reconnect, retry });
   });
 
   afterEach(() => {

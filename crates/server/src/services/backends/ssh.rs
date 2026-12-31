@@ -70,9 +70,8 @@ pub async fn configured_user(
 ) -> Result<Option<String>, BackendError> {
     let (config, connection) = (config.clone(), connection.clone());
     // Reads files, and may run the operator's `Match exec` commands.
-    tokio::task::spawn_blocking(move || config::user(&config, &connection))
+    config::blocking(move |allowance| config::user(&config, &connection, MatchExec::Run(allowance)))
         .await
-        .map_err(SshBackendError::Join)?
 }
 
 /// Connect, authenticate and wait for both PTY and shell/exec acceptance before
@@ -92,18 +91,13 @@ pub async fn spawn(
         let (config, connection) = (config.clone(), connection.clone());
         let (user, command) = (user.to_owned(), command.clone());
         prompter
-            .attend(tokio::task::spawn_blocking(move || {
-                let (files, target) = config::resolve(
-                    &config,
-                    &connection,
-                    &user,
-                    command.as_deref(),
-                    MatchExec::Run,
-                )?;
-                route::plan(&files, target, MatchExec::Run)
+            .attend(config::blocking(move |allowance| {
+                let exec = MatchExec::Run(allowance);
+                let (files, target) =
+                    config::resolve(&config, &connection, &user, command.as_deref(), exec)?;
+                route::plan(&files, target, exec)
             }))
-            .await?
-            .map_err(SshBackendError::Join)??
+            .await??
     };
     let notices = Notices::default();
     let mut route = route;

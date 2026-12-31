@@ -57,8 +57,15 @@ export interface Workspace {
   deleteSession(id: string): void;
 }
 
-/** `reconnect` is called when the server answers again after a failure. */
-export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Workspace {
+/** What the workspace tells its panes' connections. */
+export interface Connections {
+  /** The server answers again after a failure. */
+  reconnect(): void;
+  /** The server answers, as it did before. */
+  retry(): void;
+}
+
+export function createWorkspace(api: WorkspaceApi, connections: Connections): Workspace {
   /** What runs in each pane, as of the last list of sessions. */
   const summaries = signal<Summaries>(new Map<string, PaneSummary>());
   let disposed = false;
@@ -294,7 +301,9 @@ export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Works
         if (offline && !isDisposed()) {
           offline = false;
           clearMessage();
-          reconnect();
+          connections.reconnect();
+        } else if (!isDisposed()) {
+          connections.retry();
         }
         void ensureSession();
       }
