@@ -1,24 +1,7 @@
 import { button, children, element, icon, iconButton, describe } from '../dom';
 import { closeSettings, createCollapse } from '../sidebar';
+import type { Tree, TreeTab } from '../../state/tree';
 import type { Name } from './names';
-
-export interface SidebarTab extends Name {
-  id: string;
-  panes: number;
-}
-
-export interface SidebarSession extends Name {
-  id: string;
-  activeTab?: string;
-  tabs: SidebarTab[];
-}
-
-export interface SidebarModel {
-  sessions: SidebarSession[];
-  selected?: string;
-  /** Whether a session is being created. */
-  creating: boolean;
-}
 
 export interface SidebarHandlers {
   selectSession(id: string): void;
@@ -35,7 +18,7 @@ export interface SidebarHandlers {
 }
 
 export interface Sidebar {
-  update(model: SidebarModel): void;
+  update(model: Tree): void;
   /** Takes the tree out of the page's sidebar again. */
   dispose(): void;
 }
@@ -127,7 +110,7 @@ export function createSidebar(handlers: SidebarHandlers, account: string, root: 
   const closed = new Set<string>();
   const sessions = new Map<string, SessionNode>();
   const tabs = new Map<string, TabNode>();
-  let model: SidebarModel = { sessions: [], creating: false };
+  let model: Tree = { sessions: [], creating: false };
 
   const collapse = createCollapse(root, () => {
     update(model);
@@ -161,7 +144,7 @@ export function createSidebar(handlers: SidebarHandlers, account: string, root: 
     labels[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
   });
 
-  const tabsOf = (sessionId: string): SidebarTab[] =>
+  const tabsOf = (sessionId: string): TreeTab[] =>
     model.sessions.find((session) => session.id === sessionId)?.tabs ?? [];
 
   /** Drags a tab to another place in its session. */
@@ -299,7 +282,7 @@ export function createSidebar(handlers: SidebarHandlers, account: string, root: 
     return Object.assign(row, { item, toggle: fold, list });
   }
 
-  function update(next: SidebarModel): void {
+  function update(next: Tree): void {
     model = next;
     newSession.disabled = next.creating;
     newTab.disabled = next.selected === undefined;
