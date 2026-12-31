@@ -6,8 +6,11 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+use data_encoding::BASE64;
+use hmac::{Hmac, KeyInit, Mac};
+use russh::keys::PublicKey;
 use russh::keys::ssh_key::public::KeyData;
-use russh::keys::{self, PublicKey};
+use sha1::Sha1;
 
 use super::{HostKeyCheck, SshBackendError};
 use crate::services::backends::ssh::{paths, patterns};
@@ -92,7 +95,6 @@ impl HostKeyCheck {
         files
             .iter()
             .flat_map(|(path, contents)| {
-                let hashed = hashed_keys(name, path, contents);
                 contents
                     .lines()
                     .enumerate()
@@ -107,15 +109,16 @@ impl HostKeyCheck {
                             _ => Marker::Key,
                         };
                         let hosts = fields.next()?;
-                        let is_hashed = hosts.starts_with('|');
-                        if !is_hashed && !patterns::list_matches(&hosts.to_lowercase(), name) {
+                        let named = if hosts.starts_with('|') {
+                            hash_matches(hosts, name)
+                        } else {
+                            patterns::list_matches(&hosts.to_lowercase(), name)
+                        };
+                        if !named {
                             return None;
                         }
                         let key = format!("{} {}", fields.next()?, fields.next()?);
                         let key = PublicKey::from_openssh(&key).ok()?;
-                        if is_hashed && !hashed.iter().any(|hashed| hashed == key.key_data()) {
-                            return None;
-                        }
                         Some(Record {
                             path: path.to_path_buf(),
                             line: index + 1,
@@ -163,18 +166,19 @@ impl HostKeyCheck {
     }
 }
 
-/// The keys recorded for `name` in lines that hide the name behind a hash.
-fn hashed_keys(name: &str, path: &Path, contents: &str) -> Vec<KeyData> {
-    if !contents.contains("|1|") {
-        return Vec::new();
-    }
-    // Port 22 makes it look the name up exactly as given.
-    keys::known_hosts::known_host_keys_path(name, 22, path)
-        .inspect_err(|error| tracing::warn!(path = %path.display(), %error, "couldn't read hashed SSH known hosts"))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(_, key)| key.key_data().clone())
-        .collect()
+/// Whether a `|1|salt|hash` entry, as `ssh-keygen -H` writes, stands for `name`.
+fn hash_matches(entry: &str, name: &str) -> bool {
+    entry
+        .strip_prefix("|1|")
+        .and_then(|entry| entry.split_once('|'))
+        .and_then(|(salt, hash)| {
+            let decode = |text: &str| BASE64.decode(text.as_bytes()).ok();
+            Some((decode(salt)?, decode(hash)?))
+        })
+        .is_some_and(|(salt, hash)| {
+            Hmac::<Sha1>::new_from_slice(&salt)
+                .is_ok_and(|mac| mac.chain_update(name).verify_slice(&hash).is_ok())
+        })
 }
 
 #[cfg(test)]
@@ -223,7 +227,7 @@ mod tests {
             error
                 .source()
                 .expect("key parse source")
-                .is::<keys::ssh_key::Error>()
+                .is::<russh::keys::ssh_key::Error>()
         );
     }
 
@@ -333,5 +337,25 @@ mod tests {
             ..check
         };
         assert!(other.check(&presented).await.is_err());
+    }
+
+    #[test]
+    fn a_hashed_entry_keeps_its_own_marker_when_another_host_has_the_same_key() {
+        const WEB1: &str = "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|hrtfZrKxbKOpN4lnqwTFNWZAgaI=";
+        const WEB2: &str = "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|zTp+8OUunjgj4x2aqKCM9mvY9q8=";
+        let key = public_key(33).to_openssh().expect("public key");
+        let contents =
+            format!("# a comment\n{WEB1} {key}\n@cert-authority {WEB2} {key}\n|1|broken {key}\n");
+        let files = [(Path::new("known_hosts"), contents)];
+        for (name, line, marker) in [
+            ("web1.example.com", 2, Marker::Key),
+            ("web2.example.com", 3, Marker::Authority),
+        ] {
+            let found: Vec<_> = HostKeyCheck::records(name, &files)
+                .iter()
+                .map(|record| (record.line, record.marker))
+                .collect();
+            assert_eq!(found, [(line, marker)], "{name}");
+        }
     }
 }

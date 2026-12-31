@@ -133,7 +133,7 @@ impl Files {
             environment: environment(&params),
             command,
             preferred: algorithms::preferred(&params)?,
-            takes_server_password: true,
+            takes_server_password: false,
             host: effective_host,
             port,
             user,

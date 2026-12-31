@@ -26,7 +26,7 @@ impl Files {
             Some(value) => preflight(&configured_path(value)?, &mut Vec::new(), &mut limits)?,
             None => default_files()
                 .into_iter()
-                .filter(|path| File::open(path).is_ok())
+                .filter(|path| is_present(path))
                 .map(|path| {
                     preflight(&path, &mut Vec::new(), &mut limits)?;
                     Ok(format!("Include \"{}\"\n", path.display()))
@@ -156,6 +156,14 @@ fn default_files() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether there is a file to read. As with `ssh`, one of its own files that
+/// can't be opened doesn't count. Anything but a regular file does, unopened
+/// because a FIFO would block, and is refused when it is read.
+fn is_present(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| !metadata.is_file() || File::open(path).is_ok())
+}
+
 /// The name of the account `WeTTY` runs as.
 pub(crate) fn local_user() -> Option<String> {
     ["USER", "LOGNAME", "USERNAME"]
@@ -247,6 +255,20 @@ mod tests {
             fixture.0.display()
         ));
         assert_eq!(from_files(&config, "alias").user, "local");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_default_file_is_checked_without_opening_a_fifo() {
+        let fixture = Fixture::new();
+        let fifo = fixture.0.join("fifo");
+        let made = Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.expect("mkfifo").success());
+        // Opening it would wait for a writer that never comes.
+        assert!(is_present(&fifo));
+        fixture.file("regular", "");
+        assert!(is_present(&fixture.0.join("regular")));
+        assert!(!is_present(&fixture.0.join("missing")));
     }
 
     #[test]

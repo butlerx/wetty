@@ -230,8 +230,9 @@ fn run_proxy(command: &str, notices: &Notices) -> Result<(Box<dyn Stream>, Child
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::TestFile;
+    use super::super::testing::{TestFile, config};
     use super::*;
+    use crate::services::commands;
 
     fn hops(contents: &str) -> Result<Vec<String>, BackendError> {
         let file = TestFile::new(contents);
@@ -270,6 +271,22 @@ mod tests {
             .expect("a nested route"),
             ["a@outer:22", "b@::1:2022", "alice@target:22"]
         );
+    }
+
+    #[test]
+    fn only_the_destination_takes_the_servers_password() {
+        let file = TestFile::new("Host ssh.example.com\n ProxyJump one,two\n");
+        let mut config = config();
+        config.ssh.config = Some(file.0.to_string_lossy().into_owned());
+        let connection = commands::Connection::default();
+        let (files, target) =
+            config::resolve(&config, &connection, "alice", None, MatchExec::Skip).expect("target");
+        let takes: Vec<_> = plan(&files, target, MatchExec::Skip)
+            .expect("a route")
+            .iter()
+            .map(|hop| hop.takes_server_password)
+            .collect();
+        assert_eq!(takes, [false, false, true]);
     }
 
     #[test]

@@ -23,9 +23,11 @@ askama                      = { version = "0.16", default-features = false, feat
 axum                        = { version = "0.8", features = ["macros", "ws"] }
 axum-server                 = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
+data-encoding               = "2"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
 glob                        = "0.3"
+hmac                        = "0.13"
 http                        = "1"
 libc                        = "0.2"
 metrics                     = "0.25"
@@ -36,6 +38,7 @@ russh                       = "0.67"
 rustls                      = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde                       = { version = "1", features = ["derive"] }
 serde_json                  = "1"
+sha1                        = "0.11"
 socket2                     = "0.6"
 ssh2-config                 = "0.10"
 strum                       = { version = "0.28", features = ["derive"] }

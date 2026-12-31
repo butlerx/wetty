@@ -9,11 +9,14 @@ use ssh2_config::{Algorithms, HostParams};
 
 use super::SshBackendError;
 
+type HostKeyAlgorithms = Cow<'static, [Algorithm]>;
+
 /// # Errors
 /// [`SshBackendError::UnsupportedConfigPolicy`] when a list names nothing that
 /// exists here: falling back would allow what the operator left out.
 pub(super) fn preferred(params: &HostParams) -> Result<Preferred, SshBackendError> {
     let defaults = Preferred::default();
+    let (key, host_key_certificates) = select_keys(&params.host_key_algorithms, &defaults.key)?;
     Ok(Preferred {
         kex: select(
             &params.kex_algorithms,
@@ -24,7 +27,8 @@ pub(super) fn preferred(params: &HostParams) -> Result<Preferred, SshBackendErro
                 kex.as_ref().starts_with("ext-info-") || kex.as_ref().starts_with("kex-strict-")
             },
         )?,
-        key: select_keys(&params.host_key_algorithms, &defaults.key)?,
+        key,
+        host_key_certificates,
         cipher: select(&params.ciphers, "Ciphers", &defaults.cipher, |_| false)?,
         mac: select(&params.mac, "MACs", &defaults.mac, |_| false)?,
         ..defaults
@@ -56,23 +60,29 @@ where
     Ok(chosen.into_iter().chain(extensions).collect())
 }
 
+/// The algorithms allowed for plain host keys, and those for host certificates.
+/// `HostKeyAlgorithms` names them separately, so one doesn't allow the other.
 fn select_keys(
     configured: &Algorithms,
     defaults: &[Algorithm],
-) -> Result<Cow<'static, [Algorithm]>, SshBackendError> {
+) -> Result<(HostKeyAlgorithms, HostKeyAlgorithms), SshBackendError> {
     if configured.is_default() {
-        return Ok(defaults.to_vec().into());
+        return Ok((defaults.to_vec().into(), defaults.to_vec().into()));
     }
-    let chosen: Vec<Algorithm> = configured
-        .algorithms()
-        .iter()
-        .filter_map(|name| Algorithm::new(name).ok())
-        .filter(|name| defaults.contains(name) || name.clone().is_rsa())
-        .collect();
-    if chosen.is_empty() {
+    let chosen = |parse: fn(&str) -> Option<Algorithm>| -> Vec<Algorithm> {
+        configured
+            .algorithms()
+            .iter()
+            .filter_map(|name| parse(name))
+            .filter(|name| defaults.contains(name) || name.clone().is_rsa())
+            .collect()
+    };
+    let keys = chosen(|name| Algorithm::new(name).ok());
+    let certificates = chosen(|name| Algorithm::new_certificate(name).ok());
+    if keys.is_empty() && certificates.is_empty() {
         return Err(unsupported(configured, "HostKeyAlgorithms"));
     }
-    Ok(chosen.into())
+    Ok((keys.into(), certificates.into()))
 }
 
 fn unsupported(configured: &Algorithms, directive: &str) -> SshBackendError {
@@ -150,5 +160,30 @@ mod tests {
         let preferred = settled("HostKeyAlgorithms rsa-sha2-512,ssh-ed25519\n");
         assert!(preferred.key[0].clone().is_rsa());
         assert_eq!(preferred.key[1..], [Algorithm::Ed25519]);
+    }
+
+    #[test]
+    fn host_key_and_certificate_algorithms_are_allowed_separately() {
+        const CERTIFICATE: &str = "ssh-ed25519-cert-v01@openssh.com";
+        let ed25519 = [Algorithm::Ed25519];
+        for (setting, keys, certificates) in [
+            ("ssh-ed25519", &ed25519[..], &[][..]),
+            (CERTIFICATE, &[], &ed25519),
+            (&format!("{CERTIFICATE},ssh-ed25519"), &ed25519, &ed25519),
+        ] {
+            let preferred = settled(&format!("HostKeyAlgorithms {setting}\n"));
+            assert_eq!(*preferred.key, *keys, "{setting}");
+            assert_eq!(*preferred.host_key_certificates, *certificates, "{setting}");
+        }
+        let preferred = settled(&format!("HostKeyAlgorithms -{CERTIFICATE}\n"));
+        assert!(preferred.key.contains(&Algorithm::Ed25519));
+        assert!(!preferred.host_key_certificates.is_empty());
+        assert!(
+            !preferred
+                .host_key_certificates
+                .contains(&Algorithm::Ed25519)
+        );
+        let preferred = settled("");
+        assert_eq!(preferred.host_key_certificates, preferred.key);
     }
 }

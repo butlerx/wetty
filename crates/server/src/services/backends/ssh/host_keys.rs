@@ -187,11 +187,14 @@ impl HostKeyCheck {
     }
 
     /// What to ask the server for: key types already recorded first, so that
-    /// it proves itself with a key we can compare, and a certificate only when
-    /// an authority is trusted for this host.
+    /// it proves itself with a key we can compare, and an allowed certificate
+    /// only when an authority is trusted for this host.
     pub(super) async fn preferred(&self, configured: Preferred) -> Result<Preferred, BackendError> {
         if self.policy == HostKeyPolicy::Off {
-            return Ok(configured);
+            return Ok(Preferred {
+                host_key_certificates: certificates(&configured, false),
+                ..configured
+            });
         }
         let check = self.clone();
         let records = tokio::task::spawn_blocking(move || {
@@ -214,14 +217,21 @@ impl HostKeyCheck {
             .iter()
             .any(|record| record.marker == Marker::Authority);
         Ok(Preferred {
-            host_key_certificates: if certified {
-                configured.key.clone()
-            } else {
-                Cow::Borrowed(&[])
-            },
+            host_key_certificates: certificates(&configured, certified),
             key: Cow::Owned(recorded.into_iter().chain(others).collect()),
             ..configured
         })
+    }
+}
+
+/// The certificate algorithms to ask for. Without a trusted authority a
+/// certificate is no better than its key, so they are left out unless the
+/// operator allows nothing else.
+fn certificates(configured: &Preferred, certified: bool) -> Cow<'static, [Algorithm]> {
+    if certified || configured.key.is_empty() {
+        configured.host_key_certificates.clone()
+    } else {
+        Cow::Borrowed(&[])
     }
 }
 
@@ -391,14 +401,32 @@ mod tests {
     async fn certificates_are_requested_and_used_only_with_a_matching_authority() {
         let (certificate, line) = certificate(CertType::Host, "web1.example.com", 20);
         let (check, _file) = check(&line, 22);
-        let preferred = check.preferred(Preferred::default()).await.expect("reads");
-        assert!(!preferred.host_key_certificates.is_empty());
+        let allowed = |keys: &[Algorithm], certificates: &[Algorithm]| Preferred {
+            key: keys.to_vec().into(),
+            host_key_certificates: certificates.to_vec().into(),
+            ..Preferred::default()
+        };
+        let ed25519 = [Algorithm::Ed25519];
+        let preferred = check.preferred(allowed(&ed25519, &ed25519)).await;
+        assert_eq!(*preferred.expect("reads").host_key_certificates, ed25519);
+        // An authority doesn't allow what the operator left out.
+        let preferred = check.preferred(allowed(&ed25519, &[])).await;
+        assert!(preferred.expect("reads").host_key_certificates.is_empty());
         let other = HostKeyCheck {
             host: "web1.example.org".into(),
             ..check.clone()
         };
-        let preferred = other.preferred(Preferred::default()).await.expect("reads");
-        assert!(preferred.host_key_certificates.is_empty());
+        let unchecked = HostKeyCheck {
+            policy: HostKeyPolicy::Off,
+            ..other.clone()
+        };
+        for check in [&other, &unchecked] {
+            let preferred = check.preferred(allowed(&ed25519, &ed25519)).await;
+            assert!(preferred.expect("reads").host_key_certificates.is_empty());
+            // With only certificates allowed, there is nothing else to ask for.
+            let preferred = check.preferred(allowed(&[], &ed25519)).await;
+            assert_eq!(*preferred.expect("reads").host_key_certificates, ed25519);
+        }
         let presented = PublicKeyOrCertificate::Certificate(certificate);
         assert!(matches!(
             other.check(&presented).await,

@@ -30,6 +30,20 @@ export const positiveIntOr = (value: string | number | undefined, fallback: numb
   return parsed !== undefined && Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+/**
+ * Resolve a number from an environment variable, leaving its limits to the server
+ *
+ * Only a missing or blank value falls back: anything else is passed on, as `NaN`
+ * when it isn't a number, so that the server refuses it when it starts
+ *
+ * @param value - raw value to parse
+ * @param fallback - value to use when `value` is missing or blank
+ * @returns the number as written
+ *
+ */
+export const numberOr = (value: string | undefined, fallback: number): number =>
+  value === undefined || value.trim() === '' ? fallback : Number(value);
+
 export const defaultPingInterval = positiveIntOr(process.env.PINGINTERVAL, 3000);
 export const defaultPingTimeout = positiveIntOr(process.env.PINGTIMEOUT, 7000);
 
@@ -62,7 +76,7 @@ export const serverDefault: Server = {
       .split(',')
       .map((peer) => peer.trim())
       .filter(Boolean),
-    sessionTimeout: positiveIntOr(process.env.AUTHSESSIONTIMEOUT, 3600),
+    sessionTimeout: numberOr(process.env.AUTHSESSIONTIMEOUT, 3600),
     allowSharedCommand: process.env.ALLOWSHAREDCOMMAND === 'true',
   },
 };

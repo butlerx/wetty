@@ -83,7 +83,8 @@ pub(super) struct Resolved {
     /// `RemoteCommand`, for when nothing else names a command.
     pub command: Option<String>,
     pub preferred: Preferred,
-    /// Whether `ssh.pass` may be sent here: never to a server the page chose.
+    /// Whether `ssh.pass` may be sent here: only to the configured destination,
+    /// never to a jump host or a server the page chose.
     pub takes_server_password: bool,
 }
 
