@@ -27,6 +27,7 @@ pub(super) struct AgentOffer<'a> {
 pub(super) struct AgentResult {
     /// The server's last answer, if anything was offered.
     pub last: Option<AuthResult>,
+    /// The keys the server has answered about, which needn't be offered from a file.
     pub offered: Vec<KeyData>,
 }
 
@@ -94,6 +95,7 @@ pub(super) async fn authenticate_agent(
             .chain(beside)
             .map(Some)
             .chain(plain.then_some(None));
+        let mut signed = true;
         for certificate in attempts {
             let answer = match certificate {
                 Some(certificate) => {
@@ -116,10 +118,11 @@ pub(super) async fn authenticate_agent(
                 Err(_) if ssh.is_closed() => return Err(SshBackendError::ConnectionClosed.into()),
                 Err(error) => {
                     tracing::debug!(%error, "the SSH agent couldn't sign; trying the next key");
+                    signed = false;
                 }
             }
         }
-        if plain {
+        if plain && signed {
             result.offered.push(key.key_data().clone());
         }
     }

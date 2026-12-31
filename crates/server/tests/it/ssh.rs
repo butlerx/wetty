@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use russh::MethodKind;
 use russh::keys::{self, ssh_key::LineEnding};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UnixListener};
 use tokio::time::timeout;
 use wetty_server::config::{CommandConfig, Secret, SshConfig};
 use wetty_server::models::SessionEnd;
@@ -595,4 +596,57 @@ async fn a_key_that_cannot_be_used_is_reported_and_the_password_asked_for() {
         ),
         "{screen}"
     );
+}
+
+/// An SSH agent that lists `key` but refuses to sign with it.
+async fn refusing_agent(listener: UnixListener, key: keys::PublicKey) {
+    const FAILURE: u8 = 5;
+    const LIST: u8 = 11;
+    const KEYS: u8 = 12;
+    let length = |bytes: &[u8]| u32::try_from(bytes.len()).expect("short").to_be_bytes();
+    let blob = key.to_bytes().expect("encodes");
+    let keys = [
+        &[KEYS][..],
+        &1_u32.to_be_bytes(),
+        &length(&blob),
+        &blob,
+        &0_u32.to_be_bytes(),
+    ]
+    .concat();
+    let (mut stream, _) = listener.accept().await.expect("a client");
+    while let Ok(size) = stream.read_u32().await {
+        let mut request = vec![0; size as usize];
+        stream.read_exact(&mut request).await.expect("a request");
+        let reply = if request[0] == LIST {
+            &keys[..]
+        } else {
+            &[FAILURE]
+        };
+        stream.write_all(&length(reply)).await.expect("replies");
+        stream.write_all(reply).await.expect("replies");
+    }
+}
+
+#[tokio::test]
+async fn a_key_the_agent_will_not_sign_with_is_used_from_its_file() {
+    let mut server = Fixture::new(
+        "publickey",
+        Rules {
+            methods: vec![MethodKind::PublicKey],
+            key: Some(key(2).public_key().clone()),
+            ..Rules::default()
+        },
+    )
+    .await;
+    let path = server.folder.join("id");
+    let private = key(2).to_openssh(LineEnding::LF).expect("encodes");
+    std::fs::write(&path, private.as_bytes()).expect("key file");
+    server.config.ssh.key = Some(path.to_string_lossy().into_owned());
+    let socket = server.folder.join("agent");
+    let listener = UnixListener::bind(&socket).expect("agent socket");
+    server.configure(&format!("IdentityAgent {}\n", socket.display()));
+    let agent = tokio::spawn(refusing_agent(listener, key(2).public_key().clone()));
+    let (result, _) = server.login(&[]).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    agent.abort();
 }
