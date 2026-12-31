@@ -844,7 +844,7 @@ impl SingleAccountService {
     /// Explicitly destroys an owned session.
     ///
     /// # Errors
-    /// Returns [`RexError`] if ownership is absent or Rex/storage cannot complete the operation.
+    /// Returns [`RexError`] if ownership is absent or Rex cannot complete the operation.
     pub async fn destroy(&self, owner: &str, id: &str) -> Result<(), RexError> {
         self.require_account(owner)?;
         let mut store = self.inner.ownership.lock().await;
@@ -859,7 +859,15 @@ impl SingleAccountService {
             undoable: Some(false),
         }))
         .await?;
-        store.remove(owner, id)
+        // The session is gone, so this succeeded even if the record of who
+        // owned it can't be removed. The storage failure itself is logged too.
+        if store.remove(owner, id).is_err() {
+            tracing::warn!(
+                session = id,
+                "destroyed a Rex session but couldn't remove its ownership record"
+            );
+        }
+        Ok(())
     }
 
     /// Attaches to an owned terminal without stealing a native client's control.
@@ -1795,6 +1803,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn destroying_a_session_succeeds_even_if_its_record_cannot_be_removed() {
+        let (mock, service) = fixture().await;
+        assign(&service, "alice", "session:old").await;
+        let account = &service.inner.account;
+        let folder = account.socket.parent().expect("parent");
+        let path = account
+            .ownership_path(&folder.join("private/owners.json"))
+            .expect("store path");
+        mock.on("session.destroy", move |_| {
+            std::fs::remove_file(&path).expect("remove ownership");
+            symlink("missing", &path).expect("unsafe ownership");
+            Ok(json!({}))
+        });
+        assert_eq!(service.destroy("alice", "session:old").await, Ok(()));
+        // The store no longer authorizes anything.
+        assert_eq!(
+            service.view("alice", "session:old").await,
+            Err(RexError::Storage)
+        );
+    }
+
+    #[tokio::test]
     async fn simultaneous_creation_assignments_survive_restart() {
         let (alice_mock, alice_child) = fixture().await;
         let (bob_mock, bob_child) = fixture_for("bob").await;
@@ -2318,17 +2348,5 @@ mod tests {
         );
         assert!(require_native_owner(find_block(&view, "b").expect("block"), "wetty").is_err());
         assert_eq!(view["windows"][0]["layers"][0]["kind"], "future");
-    }
-
-    #[test]
-    fn utf8_output_spans_snapshots_and_stream_chunks() {
-        let mut decoder = Utf8Decoder::default();
-        let mut output = String::new();
-        for byte in "é€😀".as_bytes() {
-            output.push_str(&decoder.decode(&[*byte]));
-        }
-        assert_eq!(output, "é€😀");
-        assert_eq!(decoder.decode(b"a\xffb\xe2\x82"), "a\u{fffd}b");
-        assert_eq!(decoder.finish(), "\u{fffd}");
     }
 }

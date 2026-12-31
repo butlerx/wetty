@@ -71,5 +71,6 @@ mod tests {
         let mut decoder = Utf8Decoder::default();
         assert_eq!(decoder.decode(b"ok\xe2\x82"), "ok");
         assert_eq!(decoder.finish(), "\u{fffd}");
+        assert_eq!(decoder.finish(), "");
     }
 }
