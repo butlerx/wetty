@@ -24,38 +24,39 @@ const TAKES_KEYBOARD: ReadonlySet<Action['type']> = new Set([
 /** Actions that change what the list of sessions says of the open one. */
 const RENAMES: ReadonlySet<Action['type']> = new Set(['new_window', 'new_split', 'set_label']);
 
-/** Where a workspace is shown. */
-export interface WorkspaceScreen {
-  /** Shows a session's panes. The same view again puts back what the visitor moved. */
-  show(view: SessionView): void;
-  /** Lets go of every pane: another session is on its way, or there is none. */
-  clear(reason: 'loading' | 'empty'): void;
-  /** Tells the visitor something, for `lasts` milliseconds or until the next message. */
-  notify(text: string, options?: { undo?: () => void; lasts?: number }): void;
-  /** The server answers again after a failure. */
-  reconnected(): void;
-  /** Gives a pane the keyboard. */
-  focus(blockId: string): void;
+/** Something to tell the visitor. */
+export interface Message {
+  text: string;
+  /** Undoes what it tells of. */
+  undo?: () => void;
 }
 
 export interface Workspace {
   /** Every session and its tabs, for the sidebar. */
   readonly tree: ReadonlySignal<Tree>;
+  /** The open session's panes, once they have come. */
+  readonly view: ReadonlySignal<SessionView | undefined>;
+  /** Whether the last session asked for could not be created. */
+  readonly createFailed: ReadonlySignal<boolean>;
+  readonly message: ReadonlySignal<Message | undefined>;
+  /** The pane that is to have the keyboard. Each request is another object. */
+  readonly focusRequest: ReadonlySignal<{ blockId: string } | undefined>;
   start(): void;
   dispose(): void;
   paneTitle(block: RexBlock): string;
   tabTitle(win: RexWindow, index: number): string;
   /** While held, such as during a drag, nothing the server sends is shown. */
-  hold(held: boolean): void;
+  hold: (held: boolean) => void;
   /** Changes a session, or the open one. */
-  act(action: Action, sessionId?: string): void;
+  act: (action: Action, sessionId?: string) => void;
   selectSession(id: string): void;
   selectTab(sessionId: string, id: string): void;
-  newSession(): void;
+  newSession: () => void;
   deleteSession(id: string): void;
 }
 
-export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Workspace {
+/** `reconnect` is called when the server answers again after a failure. */
+export function createWorkspace(api: WorkspaceApi, reconnect: () => void): Workspace {
   /** What runs in each pane, as of the last list of sessions. */
   const summaries = signal<Summaries>(new Map<string, PaneSummary>());
   let disposed = false;
@@ -72,7 +73,10 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   let held = false;
   const creating = signal(false);
   // One failure stops the automatic session; the visitor can still ask for it.
-  let createFailed = false;
+  const createFailed = signal(false);
+  const message = signal<Message | undefined>(undefined);
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  const focusRequest = signal<{ blockId: string } | undefined>(undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const tree = computed<Tree>(() => ({
@@ -81,7 +85,27 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     creating: creating.value,
   }));
 
-  function message(error: unknown): string | undefined {
+  function clearMessage(): void {
+    clearTimeout(expiry);
+    message.value = undefined;
+  }
+
+  /** Tells the visitor something, for `lasts` milliseconds or until the next message. */
+  function notify(text: string, { undo: revert, lasts }: { undo?: () => void; lasts?: number } = {}): void {
+    clearMessage();
+    message.value = {
+      text,
+      undo:
+        revert &&
+        (() => {
+          clearMessage();
+          revert();
+        }),
+    };
+    if (lasts !== undefined) expiry = setTimeout(clearMessage, lasts);
+  }
+
+  function describe(error: unknown): string | undefined {
     if (isDisposed() || error instanceof AuthenticationRequired) return undefined;
     return error instanceof Error ? error.message : 'Workspace unavailable. Check your connection and retry.';
   }
@@ -91,7 +115,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     generation += 1;
     selected.value = id;
     view.value = undefined;
-    screen.clear('loading');
+    focusRequest.value = undefined;
   }
 
   function choose(id: string): void {
@@ -100,18 +124,13 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     void refresh().catch(reportAction);
   }
 
-  function render(next: SessionView): void {
-    view.value = next;
-    screen.show(next);
-  }
-
   /** Shows a view the server sent, unless it is older than the one on show. */
   function reconcile(next: SessionView): void {
     if (next.session_id !== selected.value || !Number.isFinite(next.revision)) {
       throw new Error('Invalid session view');
     }
     if (view.value !== undefined && next.revision <= view.value.revision) return;
-    render(next);
+    view.value = next;
   }
 
   function open(next: SessionView): void {
@@ -126,12 +145,12 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
 
   function focusTerminal(): void {
     const win = view.value?.windows?.find((item) => item.window_id === view.value?.active_window_id);
-    if (win?.focused_block_id !== undefined) screen.focus(win.focused_block_id);
+    if (win?.focused_block_id !== undefined) focusRequest.value = { blockId: win.focused_block_id };
   }
 
   function reportAction(error: unknown): void {
-    const text = message(error);
-    if (text !== undefined) screen.notify(text, { lasts: ERROR_LASTS });
+    const text = describe(error);
+    if (text !== undefined) notify(text, { lasts: ERROR_LASTS });
   }
 
   /** Runs one change after another, in the order they were asked for. */
@@ -142,8 +161,8 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
         if (!isDisposed()) await change();
       } catch (error) {
         reportAction(error);
-        // Puts back a split that was dragged.
-        if (!isDisposed() && view.value !== undefined) render(view.value);
+        // Another view, though the same: it puts back a split that was dragged.
+        if (!isDisposed() && view.value !== undefined) view.value = { ...view.value };
       } finally {
         pending -= 1;
       }
@@ -172,7 +191,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
   }
 
   function offerUndo(what: string): void {
-    screen.notify(what, { undo, lasts: UNDO_LASTS });
+    notify(what, { undo, lasts: UNDO_LASTS });
   }
 
   function perform(id: string, action: Action): void {
@@ -203,17 +222,17 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     if (creating.value) return;
     creating.value = true;
     await mutate(async () => {
-      createFailed = true;
-      const next = await api.create();
-      createFailed = false;
+      const next = await api.create().catch((error: unknown) => {
+        createFailed.value = true;
+        throw error;
+      });
+      createFailed.value = false;
       if (isDisposed()) return;
       open(next);
       await updateList();
       focusTerminal();
     });
     creating.value = false;
-    if (isDisposed()) return;
-    if (createFailed && sessions.value.length === 0) screen.clear('empty');
   }
 
   async function deleteSession(id: string): Promise<void> {
@@ -234,7 +253,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
 
   /** There is always a session to type in: the first visit, and deleting the last one, start one. */
   async function ensureSession(): Promise<void> {
-    if (isDisposed() || sessions.value.length > 0 || createFailed || pending > 0 || !listed) return;
+    if (isDisposed() || sessions.value.length > 0 || createFailed.value || pending > 0 || !listed) return;
     await newSession();
   }
 
@@ -245,9 +264,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
     listed = true;
     sessions.value = list.sessions;
     const panes = sessions.value.flatMap((session) => session.tabs ?? []).flatMap((tab) => tab.panes ?? []);
-    const renamed = panes.some((pane) => JSON.stringify(pane) !== JSON.stringify(summaries.value.get(pane.block_id)));
     summaries.value = new Map(panes.map((pane) => [pane.block_id, pane]));
-    if (renamed && view.value !== undefined && !held) screen.show(view.value);
     const known = (id?: string | null): boolean => sessions.value.some((session) => session.session_id === id);
     if (selected.value !== undefined && !known(selected.value)) leave(undefined);
     if (selected.value === undefined && sessions.value.length > 0) {
@@ -274,15 +291,16 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
         await refresh();
         if (offline && !isDisposed()) {
           offline = false;
-          screen.reconnected();
+          clearMessage();
+          reconnect();
         }
         void ensureSession();
       }
     } catch (error) {
-      const text = message(error);
+      const text = describe(error);
       if (text !== undefined) {
         offline = true;
-        screen.notify(text);
+        notify(text);
       }
     } finally {
       polling = false;
@@ -296,8 +314,11 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
 
   return {
     tree,
+    view,
+    createFailed,
+    message,
+    focusRequest,
     start(): void {
-      screen.clear('loading');
       void poll();
     },
     dispose(): void {
@@ -305,6 +326,7 @@ export function createWorkspace(api: WorkspaceApi, screen: WorkspaceScreen): Wor
       disposed = true;
       generation += 1;
       clearTimeout(timer);
+      clearTimeout(expiry);
     },
     paneTitle: (block) => nameOfPane(block, summaries.value).label,
     tabTitle: (win, index) => nameOfTab(win, index, summaries.value).label,
