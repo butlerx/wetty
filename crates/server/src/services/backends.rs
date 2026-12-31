@@ -196,13 +196,13 @@ pub enum BackendError {
     /// The visitor left, or gave up at a prompt.
     #[error("the login was abandoned")]
     Abandoned(SessionEnd),
-    #[error("{0}")]
+    #[error(transparent)]
     Ssh(#[from] ssh::SshBackendError),
-    #[error("{0}")]
+    #[error(transparent)]
     Pty(#[from] SpawnError),
-    #[error("{0}")]
+    #[error(transparent)]
     Rex(#[from] RexError),
-    #[error("{0}")]
+    #[error(transparent)]
     RexSetup(#[from] RexSetupError),
     #[error("Select an authenticated Rex session and terminal block before opening a terminal.")]
     RexSelection,
@@ -223,31 +223,24 @@ mod tests {
     use crate::services::rex::StorageError;
 
     #[test]
-    fn backend_wrappers_retain_concrete_error_sources() {
-        let pty: BackendError =
-            SpawnError::OpenPty(io::Error::from(io::ErrorKind::PermissionDenied).into()).into();
+    fn backend_errors_read_as_the_error_they_wrap_and_keep_its_cause() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let pty: BackendError = SpawnError::OpenPty(denied.into()).into();
         assert!(matches!(&pty, BackendError::Pty(SpawnError::OpenPty(_))));
-        let spawn = pty.source().expect("PTY source");
-        assert!(spawn.is::<SpawnError>());
-        assert!(spawn.source().expect("vendor source").is::<io::Error>());
+        assert!(pty.source().expect("vendor source").is::<io::Error>());
 
         let rex: BackendError = RexError::Storage.into();
         assert!(matches!(rex, BackendError::Rex(RexError::Storage)));
-        assert!(
-            rex.source()
-                .expect("generic runtime Rex source")
-                .is::<RexError>()
-        );
+        assert_eq!(rex.to_string(), RexError::Storage.to_string());
+        assert!(rex.source().is_none());
 
         let setup: BackendError = RexSetupError::OwnershipInitialization {
             account: "alice".into(),
             source: StorageError::MissingHost,
         }
         .into();
-        let cause = setup.source().expect("setup source");
-        assert!(cause.is::<RexSetupError>());
         assert!(
-            cause
+            setup
                 .source()
                 .expect("ownership source")
                 .is::<StorageError>()

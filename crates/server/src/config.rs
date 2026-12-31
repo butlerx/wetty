@@ -41,9 +41,9 @@ pub enum ConfigError {
     InvalidPort(f64),
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
     InvalidTransport(String),
-    #[error("{0}")]
+    #[error(transparent)]
     Backend(#[from] BackendError),
-    #[error("{0}")]
+    #[error(transparent)]
     Authentication(#[from] AuthConfigError),
     #[error("{0:?} is not a terminal backend: use auto, pty, ssh or rex")]
     InvalidBackend(String),

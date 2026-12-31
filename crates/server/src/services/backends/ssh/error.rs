@@ -236,9 +236,11 @@ mod tests {
     fn concrete_errors_keep_transport_sources_and_actionable_messages() {
         let error: BackendError =
             russh::Error::IO(io::Error::from(io::ErrorKind::ConnectionReset)).into();
-        let ssh = error.source().expect("SSH source");
-        assert!(ssh.is::<SshBackendError>());
-        let cause = ssh.source().expect("russh source");
+        assert!(matches!(
+            &error,
+            BackendError::Ssh(SshBackendError::Russh(_))
+        ));
+        let cause = error.source().expect("russh source");
         assert!(
             matches!(cause.downcast_ref::<russh::Error>(), Some(russh::Error::IO(source)) if source.kind() == io::ErrorKind::ConnectionReset)
         );
@@ -270,8 +272,6 @@ mod tests {
         );
         assert!(
             error
-                .source()
-                .expect("SSH source")
                 .source()
                 .expect("join source")
                 .is::<tokio::task::JoinError>()

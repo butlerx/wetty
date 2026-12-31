@@ -130,8 +130,6 @@ mod tests {
         assert!(
             error
                 .source()
-                .expect("SSH error")
-                .source()
                 .expect("parser source")
                 .is::<Box<ssh2_config::SshParserError>>()
         );

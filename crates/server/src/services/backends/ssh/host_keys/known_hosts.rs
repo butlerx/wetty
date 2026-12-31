@@ -222,8 +222,6 @@ mod tests {
         assert!(
             error
                 .source()
-                .expect("SSH source")
-                .source()
                 .expect("key parse source")
                 .is::<keys::ssh_key::Error>()
         );
