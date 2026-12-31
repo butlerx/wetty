@@ -386,7 +386,8 @@ export default tseslint.config(
       'import-x/no-extraneous-dependencies': [
         'error',
         {
-          devDependencies: ['**/*.test.*', '**/*.spec.*', 'build.js', 'eslint.config.mjs'],
+          // esbuild bundles the client, so nothing it imports is needed at runtime.
+          devDependencies: ['**/*.test.*', '**/*.spec.*', 'src/client/**', 'build.js', 'eslint.config.mjs'],
         },
       ],
 

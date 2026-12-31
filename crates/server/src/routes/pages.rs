@@ -9,7 +9,7 @@ use axum::response::Html;
 use axum::routing::get;
 use bytes::Bytes;
 
-use crate::config::{AssetMode, BasePath, Transport};
+use crate::config::{AssetMode, AuthMode, BasePath, Transport};
 use crate::state::AppState;
 
 /// `templates/index.html`, checked against these fields at compile time. Askama HTML-escapes
@@ -20,12 +20,17 @@ struct IndexTemplate<'a> {
     base: &'a str,
     title: &'a str,
     transport: &'static str,
+    /// Whether the client signs in before it opens a terminal.
+    auth: &'static str,
     scripts: &'static [&'static str],
 }
 
 /// The rendered page. The same for every request, so rendered once.
 #[derive(Debug, Clone)]
-pub struct Page(Bytes);
+pub struct Page {
+    html: Bytes,
+    base: BasePath,
+}
 
 impl Page {
     /// Renders the page for `base`, titled `title`.
@@ -34,7 +39,13 @@ impl Page {
     ///
     /// Never in practice: the template only formats strings, which can't fail.
     #[must_use]
-    pub fn new(base: &BasePath, title: &str, transport: Transport, assets: AssetMode) -> Self {
+    pub fn new(
+        base: &BasePath,
+        title: &str,
+        transport: Transport,
+        assets: AssetMode,
+        auth: AuthMode,
+    ) -> Self {
         let scripts: &[&str] = match assets {
             AssetMode::Production => &["wetty.js"],
             AssetMode::Development => &["dev.js", "wetty.js"],
@@ -42,7 +53,8 @@ impl Page {
         let template = IndexTemplate {
             base: base.as_str(),
             title,
-            transport: transport.as_str(),
+            transport: transport.into(),
+            auth: auth.into(),
             scripts,
         };
         #[expect(
@@ -50,7 +62,16 @@ impl Page {
             reason = "rendering strings into a string can't fail"
         )]
         let html = template.render().expect("render the terminal page");
-        Self(Bytes::from(html))
+        Self {
+            html: Bytes::from(html),
+            base: base.clone(),
+        }
+    }
+
+    /// The path the page is served under.
+    #[must_use]
+    pub fn base(&self) -> &BasePath {
+        &self.base
     }
 }
 
@@ -63,7 +84,7 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
 
 /// The terminal page. A `/ssh/{user}` page names the user; the session reads it from the referer.
 async fn get_page(State(state): State<Arc<AppState>>) -> Html<Bytes> {
-    Html(state.page().0.clone())
+    Html(state.page().html.clone())
 }
 
 #[cfg(test)]
@@ -71,7 +92,7 @@ mod tests {
     use super::*;
 
     fn html(page: &Page) -> &str {
-        std::str::from_utf8(&page.0).expect("utf-8 page")
+        std::str::from_utf8(&page.html).expect("utf-8 page")
     }
 
     #[test]
@@ -81,9 +102,11 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains(r#"href="/wetty/client/wetty.css""#));
         assert!(html(&page).contains(r#"src="/wetty/client/wetty.js""#));
+        assert!(html(&page).contains(r#"data-base="/wetty""#));
         assert!(!html(&page).contains("dev.js"));
     }
 
@@ -94,6 +117,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains(r#"href="/client/favicon.svg""#));
     }
@@ -105,6 +129,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(!html(&page).contains(r#"/a"b/"#));
     }
@@ -116,6 +141,7 @@ mod tests {
             "WeTTY",
             Transport::Auto,
             AssetMode::Development,
+            AuthMode::Disabled,
         );
         let html = html(&page);
         let dev = html.find("dev.js").expect("dev.js");
@@ -129,6 +155,7 @@ mod tests {
             "<script>alert(1)</script>",
             Transport::Auto,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
         assert!(html(&page).contains("<title>&#60;script&#62;alert(1)&#60;/script&#62;</title>"));
     }
@@ -140,7 +167,11 @@ mod tests {
             "WeTTY",
             Transport::EventStream,
             AssetMode::Production,
+            AuthMode::Disabled,
         );
-        assert!(html(&page).contains(r#"<body data-transport="sse">"#));
+        assert!(
+            html(&page)
+                .contains(r#"<body data-transport="sse" data-auth="disabled" data-base="">"#)
+        );
     }
 }

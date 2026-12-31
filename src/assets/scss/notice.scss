@@ -1,0 +1,72 @@
+/* Everything that takes the place of a terminal: signed out, disconnected, nothing open. */
+.notice {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-sizing: border-box;
+  color: var(--text);
+  font-family: var(--font);
+  margin: auto;
+  max-width: 340px;
+  padding: 20px;
+  width: calc(100% - 32px);
+}
+
+.notice-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 0 0 6px;
+}
+
+.notice-message {
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0 0 16px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.notice-action {
+  background: var(--text);
+  border: 0;
+  border-radius: var(--radius-small);
+  color: var(--background);
+  cursor: pointer;
+  font: 500 13px/1 var(--font);
+  min-height: 32px;
+  padding: 0 14px;
+
+  &:hover:not(:disabled) {
+    background: #fff;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  &:focus-visible {
+    outline-offset: 2px;
+  }
+}
+
+/* Over the terminal, which stays readable behind it. */
+#overlay,
+.workspace-pane > .notice {
+  position: absolute;
+  z-index: 100;
+}
+
+#overlay {
+  background: color-mix(in srgb, var(--background) 60%, transparent);
+  display: flex;
+  inset: 0;
+}
+
+.workspace-pane > .notice {
+  height: fit-content;
+  inset: 0;
+  z-index: 5;
+}

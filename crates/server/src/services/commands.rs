@@ -1,83 +1,67 @@
-//! Deciding the command a session runs: a local `login`, or `ssh` to the
-//! configured host. Pure functions over the connection's details.
+//! Deciding what a session runs and as whom. Pure functions over the
+//! connection's details.
 
-mod log_safety;
 mod shell;
-mod ssh;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-pub use log_safety::LogSafeArgs;
 pub use shell::escape_username;
+pub(crate) use shell::quote;
 
 use crate::config::CommandConfig;
+use crate::services::auth::Authorized;
 
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
 pub struct Connection {
-    /// The `Referer` of the request that opened the terminal: the page the terminal is on.
+    /// The `Referer` of the request that opened the terminal: the page the
+    /// terminal is on, without the server's base path.
     pub referer: Option<String>,
-    /// A `Remote-User` header set by an authenticating proxy.
-    pub remote_user: Option<String>,
     /// The peer's address; `None` on a Unix socket.
     pub remote_address: Option<IpAddr>,
+    /// A `Remote-User` header, when no proxy is configured to vouch for it. It
+    /// only saves typing a name: the SSH server still asks for proof.
+    pub remote_user: Option<String>,
+    /// Verified browser identity and bounded authorization lease, never a raw header.
+    pub authorization: Option<Authorized>,
+    pub session_id: Option<String>,
+    pub block_id: Option<String>,
 }
 
-/// The command for a session, or what is still needed to build it.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Plan {
-    /// Run this now.
-    Ready(Vec<String>),
-    /// Ask the browser for a username, then call [`CommandConfig::ssh_command`].
-    NeedsUsername,
+impl Connection {
+    /// The username a trusted proxy vouched for; `None` for anonymous visits.
+    #[must_use]
+    pub fn verified_username(&self) -> Option<&str> {
+        self.authorization
+            .as_ref()
+            .and_then(Authorized::verified_username)
+    }
+
+    /// Resolves when the visitor's sign-in ends; never, without one.
+    pub(crate) async fn expired(&self) {
+        match &self.authorization {
+            Some(authorization) => authorization.expired().await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 impl CommandConfig {
-    /// Plans the command for `connection`.
-    #[must_use]
-    pub fn plan(&self, connection: &Connection, is_root: bool) -> Plan {
-        if !self.force_ssh && is_root && is_localhost(&self.ssh.host) {
-            return Plan::Ready(login_command(&self.command, connection.remote_address));
-        }
-        username(connection, self.ssh.user.as_deref()).map_or(Plan::NeedsUsername, |user| {
-            Plan::Ready(self.ssh_command(connection, user))
-        })
-    }
-
-    /// The `ssh` command for `user`, with any query parameters the config allows.
-    #[must_use]
-    pub fn ssh_command(&self, connection: &Connection, user: &str) -> Vec<String> {
-        let ssh = &self.ssh;
-        let overrides = url_overrides(
+    /// Whether the page picked the SSH host with `?host=`, which also settles
+    /// the user: a typed name is then not used.
+    pub(crate) fn page_names_host(&self, connection: &Connection) -> bool {
+        url_overrides(
             connection.referer.as_deref(),
-            ssh.allow_remote_hosts,
-            ssh.allow_remote_command,
-        );
-        let address = format!("{}@{}", escape_username(user), ssh.host);
-        let port = ssh.port.to_string();
-        ssh::command(&ssh::Options {
-            host: overrides.get("host").map_or(&address, String::as_str),
-            port: overrides.get("port").map_or(&port, String::as_str),
-            pass: ssh.pass.as_ref().map(crate::config::Secret::expose),
-            command: overrides
-                .get("command")
-                .map_or(&self.command, String::as_str),
-            path: overrides.get("path").map(String::as_str),
-            auth: &ssh.auth,
-            known_hosts: &ssh.known_hosts,
-            config: ssh.config.as_deref(),
-            key: ssh.key.as_deref(),
-        })
+            self.ssh.allow_remote_hosts,
+            false,
+        )
+        .contains_key("host")
     }
-}
-
-fn is_localhost(host: &str) -> bool {
-    matches!(host, "localhost" | "0.0.0.0" | "127.0.0.1")
 }
 
 /// `login -h <address>` for the `login` command, otherwise the command alone.
-fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
+pub(crate) fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
     if command == "login" {
         let host = remote_address.map_or_else(
             || "localhost".to_owned(),
@@ -89,27 +73,39 @@ fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
     }
 }
 
-/// The username from, in order: the `Remote-User` header, a `/ssh/<user>`
-/// page, or the configured user.
-fn username<'a>(connection: &'a Connection, configured: Option<&'a str>) -> Option<&'a str> {
+/// The SSH user from, in order: a `Remote-User` header, a `/ssh/<user>` page,
+/// the configured user, or the identity the visitor signed in with.
+///
+/// The page is the browser's choice. When the server signs in to SSH with its
+/// own credentials (`server_credentials`), nothing later asks a signed-in
+/// visitor to prove they may be that user, so the page is ignored for them.
+pub(crate) fn username<'a>(
+    connection: &'a Connection,
+    configured: Option<&'a str>,
+    server_credentials: bool,
+) -> Option<&'a str> {
+    let verified = connection.verified_username();
     connection
         .remote_user
         .as_deref()
+        .filter(|user| !user.is_empty())
         .or_else(|| connection.referer.as_deref().and_then(user_from_path))
+        .filter(|_| verified.is_none() || !server_credentials)
         .or(configured.filter(|user| !user.is_empty()))
+        .or(verified)
 }
 
 /// The user from a referer ending in `/ssh/<user>`, without its query.
 fn user_from_path(referer: &str) -> Option<&str> {
-    let (before, user) = referer.rsplit_once("/ssh/")?;
-    if before.is_empty() || user.is_empty() || user.contains('/') {
-        return None;
-    }
-    Some(user.split('?').next().unwrap_or(user))
+    // The query first: its values may have slashes of their own.
+    let page = referer.split(['?', '#']).next()?;
+    page.rsplit_once("/ssh/")
+        .filter(|(before, user)| !before.is_empty() && !user.is_empty() && !user.contains('/'))
+        .map(|(_, user)| user)
 }
 
 /// The query parameters of the referer the config lets choose the session.
-fn url_overrides(
+pub(crate) fn url_overrides(
     referer: Option<&str>,
     allow_remote_hosts: bool,
     allow_remote_command: bool,
@@ -135,26 +131,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::config::{Secret, SshConfig};
-
-    fn config(user: Option<&str>) -> CommandConfig {
-        CommandConfig {
-            ssh: SshConfig {
-                user: user.map(str::to_owned),
-                host: "ssh.example.com".into(),
-                auth: "password".into(),
-                port: 22,
-                known_hosts: "/dev/null".into(),
-                allow_remote_hosts: false,
-                allow_remote_command: false,
-                pass: None,
-                key: None,
-                config: None,
-            },
-            command: "login".into(),
-            force_ssh: false,
-        }
-    }
+    use crate::services::auth::testing::signed_in;
 
     fn referer(url: &str) -> Connection {
         Connection {
@@ -163,25 +140,12 @@ mod tests {
         }
     }
 
-    fn destination(args: &[String]) -> &str {
-        let dashes = args
-            .iter()
-            .position(|arg| arg == "--")
-            .expect("ssh args end with --");
-        &args[dashes + 1]
-    }
-
     #[test]
-    fn root_on_localhost_runs_login_locally() {
-        let mut config = config(None);
-        config.ssh.host = "localhost".into();
-        let connection = Connection {
-            remote_address: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7))),
-            ..Connection::default()
-        };
+    fn local_logins_name_the_visitors_address() {
+        let address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
         assert_eq!(
-            config.plan(&connection, true),
-            Plan::Ready(vec!["login".into(), "-h".into(), "10.0.0.7".into()])
+            login_command("login", Some(address)),
+            ["login", "-h", "10.0.0.7"]
         );
     }
 
@@ -203,40 +167,37 @@ mod tests {
         assert_eq!(login_command("bash -l", None), vec!["bash -l"]);
     }
 
-    #[test]
-    fn force_ssh_or_not_being_root_uses_ssh() {
-        let mut config = config(Some("alice"));
-        config.ssh.host = "localhost".into();
-        assert!(
-            matches!(config.plan(&Connection::default(), false), Plan::Ready(args) if args[0] == "ssh")
-        );
-        config.force_ssh = true;
-        assert!(
-            matches!(config.plan(&Connection::default(), true), Plan::Ready(args) if args[0] == "ssh")
-        );
-    }
-
-    #[test]
-    fn the_remote_user_header_wins_over_the_path_and_config() {
+    #[tokio::test]
+    async fn a_signed_in_visitor_cannot_pick_the_user_for_the_servers_credentials() {
         let connection = Connection {
-            remote_user: Some("header".into()),
-            referer: Some("https://w.example.com/ssh/path".into()),
-            ..Connection::default()
+            authorization: Some(signed_in("alice")),
+            ..referer("https://w.example.com/ssh/root")
         };
-        let Plan::Ready(args) = config(Some("configured")).plan(&connection, false) else {
-            panic!("expected a ready plan");
+        assert_eq!(username(&connection, None, true), Some("alice"));
+        assert_eq!(username(&connection, Some("shared"), true), Some("shared"));
+        // Without them, SSH itself still asks for that user's password.
+        assert_eq!(username(&connection, None, false), Some("root"));
+    }
+
+    #[tokio::test]
+    async fn an_identity_named_anonymous_is_still_a_verified_identity() {
+        let connection = Connection {
+            authorization: Some(signed_in("anonymous")),
+            ..referer("https://w.example.com/ssh/root")
         };
-        assert_eq!(destination(&args), "header@ssh.example.com");
+        assert_eq!(username(&connection, None, true), Some("anonymous"));
     }
 
     #[test]
-    fn the_user_comes_from_an_ssh_page_without_its_query() {
-        let Plan::Ready(args) = config(Some("configured"))
-            .plan(&referer("https://w.example.com/wetty/ssh/bob?x=1"), false)
-        else {
-            panic!("expected a ready plan");
-        };
-        assert_eq!(destination(&args), "bob@ssh.example.com");
+    fn a_header_then_the_page_then_the_settings_name_the_user() {
+        let mut connection = referer("https://w.example.com/wetty/ssh/bob?x=1");
+        assert_eq!(username(&connection, Some("shared"), true), Some("bob"));
+        connection.remote_user = Some("header".into());
+        assert_eq!(username(&connection, Some("shared"), true), Some("header"));
+        assert_eq!(
+            username(&Connection::default(), Some("shared"), true),
+            Some("shared")
+        );
     }
 
     #[test]
@@ -248,60 +209,28 @@ mod tests {
     }
 
     #[test]
-    fn with_no_user_anywhere_the_browser_is_asked() {
+    fn slashes_in_the_query_do_not_change_the_user() {
+        let user = user_from_path("https://w.example.com/ssh/bob?path=/srv/www");
+        assert_eq!(user, Some("bob"));
         assert_eq!(
-            config(None).plan(&Connection::default(), false),
-            Plan::NeedsUsername
-        );
-        assert_eq!(
-            config(Some("")).plan(&Connection::default(), false),
-            Plan::NeedsUsername
+            user_from_path("https://w.example.com/?path=/ssh/keys"),
+            None
         );
     }
 
     #[test]
-    fn usernames_are_stripped_of_shell_and_option_characters() {
-        let args = config(None).ssh_command(&Connection::default(), "-oProxyCommand=`id`");
-        assert_eq!(destination(&args), "oProxyCommandid@ssh.example.com");
+    fn with_no_user_anywhere_the_browser_is_asked() {
+        assert_eq!(username(&Connection::default(), None, false), None);
+        assert_eq!(username(&Connection::default(), Some(""), false), None);
     }
 
     #[test]
     fn query_parameters_are_ignored_unless_allowed() {
-        let connection =
-            referer("https://w.example.com/?host=evil.com&port=2222&command=id&path=/tmp&pass=x");
-        let args = config(None).ssh_command(&connection, "alice");
-        assert_eq!(destination(&args), "alice@ssh.example.com");
-        assert!(
-            !args
-                .iter()
-                .any(|arg| arg.contains("evil") || arg == "id" || arg == "2222" || arg == "x")
-        );
-    }
-
-    #[test]
-    fn allowed_query_parameters_choose_the_destination_and_command() {
-        let mut config = config(None);
-        config.ssh.allow_remote_hosts = true;
-        config.ssh.allow_remote_command = true;
-        let args = config.ssh_command(
-            &referer(
-                "https://w.example.com/?host=other.example.com&port=2222&command=htop&path=/srv",
-            ),
-            "alice",
-        );
-        assert_eq!(destination(&args), "other.example.com");
-        assert!(args.windows(2).any(|pair| pair == ["-p", "2222"]));
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some("$SHELL -c 'cd '\\''/srv'\\'';htop'")
-        );
-    }
-
-    #[test]
-    fn the_configured_password_is_passed_to_sshpass() {
-        let mut config = config(None);
-        config.ssh.pass = Some(Secret::new("hunter2".into()));
-        let args = config.ssh_command(&Connection::default(), "alice");
-        assert_eq!(&args[..3], ["sshpass", "-p", "hunter2"]);
+        let page = "https://w.example.com/?host=evil.com&port=2222&command=id&path=/tmp&pass=x";
+        assert!(url_overrides(Some(page), false, false).is_empty());
+        let allowed = url_overrides(Some(page), true, true);
+        assert_eq!(allowed.len(), 4);
+        assert_eq!(allowed["host"], "evil.com");
+        assert!(!allowed.contains_key("pass"));
     }
 }

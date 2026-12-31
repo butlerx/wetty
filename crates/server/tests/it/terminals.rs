@@ -1,6 +1,7 @@
 //! Terminal sessions against a running server, over each transport.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
+use std::pin::Pin;
 use std::time::Duration;
 
 use futures_util::{SinkExt, Stream, StreamExt};
@@ -8,6 +9,9 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use wetty_server::config::server::MissingOrigin;
+use wetty_server::config::{Listen, OriginPolicy};
+use wetty_server::error::Error;
 use wetty_server::{Running, StartConfig};
 
 use crate::{ORIGIN, command_config, server_config};
@@ -15,12 +19,13 @@ use crate::{ORIGIN, command_config, server_config};
 const WAIT: Duration = Duration::from_secs(10);
 
 async fn server(user: Option<&str>) -> Running {
-    wetty_server::start(StartConfig {
-        server: server_config("/"),
-        commands: command_config(user),
-    })
-    .await
-    .expect("server starts")
+    server_under("/", user).await
+}
+
+async fn server_under(base: &str, user: Option<&str>) -> Running {
+    wetty_server::start(StartConfig::new(server_config(base), command_config(user)))
+        .await
+        .expect("server starts")
 }
 
 fn address(running: &Running) -> SocketAddr {
@@ -32,7 +37,7 @@ fn address(running: &Running) -> SocketAddr {
 enum Seen {
     Data(String),
     Login,
-    Logout,
+    Logout(Option<String>),
 }
 
 /// The next thing the browser sees.
@@ -41,6 +46,24 @@ async fn next_seen(next: &mut (impl Stream<Item = Seen> + Unpin)) -> Seen {
         .await
         .expect("an event in time")
         .expect("still open")
+}
+
+/// Collects the terminal output of a session that can't reach its SSH server,
+/// checking that the end of the session says why too.
+async fn output_until_refused(next: &mut (impl Stream<Item = Seen> + Unpin)) -> String {
+    let mut output = String::new();
+    loop {
+        match next_seen(next).await {
+            Seen::Data(text) => output.push_str(&text),
+            Seen::Logout(reason) => {
+                let reason = reason.expect("a reason");
+                assert!(reason.starts_with("ssh: connect to host "), "{reason}");
+                assert!(output.contains(&reason), "{output}");
+                return output;
+            }
+            Seen::Login => {}
+        }
+    }
 }
 
 /// Collects terminal output until `until` arrives, returning the output.
@@ -59,7 +82,7 @@ fn control(json: &str) -> Seen {
     let value: serde_json::Value = serde_json::from_str(json).expect("control json");
     match value["type"].as_str() {
         Some("login") => Seen::Login,
-        Some("logout") => Seen::Logout,
+        Some("logout") => Seen::Logout(value["reason"].as_str().map(Into::into)),
         other => panic!("unknown control message {other:?}"),
     }
 }
@@ -143,12 +166,15 @@ mod websocket {
         send(&mut socket, Message::binary(b"\r".to_vec())).await;
 
         let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
-        assert!(echoed.contains("bob"), "{echoed}");
-        // Nothing listens on port 1, so ssh reports it and exits.
-        let output = output_until(&mut seen(&mut socket), &Seen::Logout).await;
+        assert_eq!(echoed, "bob\r\n");
+        let output = output_until_refused(&mut seen(&mut socket)).await;
         assert!(
-            output.to_lowercase().contains("port 1"),
-            "ssh output: {output}"
+            output.starts_with("ssh: connect to host 127.0.0.1 port 1: "),
+            "{output}"
+        );
+        assert!(
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
         );
         running.trigger.fire();
     }
@@ -159,8 +185,31 @@ mod websocket {
         let mut socket = open_path(address(&running), "/ws?page=%2Fssh%2Falice", Some(ORIGIN))
             .await
             .expect("allowed origin connects");
-        // No username prompt: the session starts ssh as alice straight away.
         assert_eq!(next_seen(&mut seen(&mut socket)).await, Seen::Login);
+        let output = output_until_refused(&mut seen(&mut socket)).await;
+        assert!(!output.contains("Enter your username"), "{output}");
+        assert!(
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
+        );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn a_base_path_that_looks_like_a_user_page_names_no_user() {
+        let running = server_under("/ssh/prod", None).await;
+        let mut socket = open_path(
+            address(&running),
+            "/ssh/prod/ws?page=%2Fssh%2Fprod",
+            Some(ORIGIN),
+        )
+        .await
+        .expect("allowed origin connects");
+        let prompt = next_seen(&mut seen(&mut socket)).await;
+        assert!(
+            matches!(&prompt, Seen::Data(text) if text.contains("Enter your username: ")),
+            "{prompt:?}"
+        );
         running.trigger.fire();
     }
 
@@ -186,9 +235,13 @@ mod websocket {
         .await;
         send(&mut socket, Message::binary(b"eve\r".to_vec())).await;
 
-        let echoed = output_until(&mut seen(&mut socket), &Seen::Login).await;
-        assert!(echoed.contains("Enter your username"), "{echoed}");
-        assert!(echoed.contains("eve"), "{echoed}");
+        let output = output_until_refused(&mut seen(&mut socket)).await;
+        assert!(output.contains("Enter your username"), "{output}");
+        assert!(output.contains("eve"), "{output}");
+        assert!(
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
+        );
         running.trigger.fire();
     }
 
@@ -214,7 +267,7 @@ mod events {
     /// An open event stream, and the token that drives its session.
     struct Opened {
         token: String,
-        events: std::pin::Pin<Box<dyn Stream<Item = Seen> + Send>>,
+        events: Pin<Box<dyn Stream<Item = Seen> + Send>>,
     }
 
     fn client() -> reqwest::Client {
@@ -317,17 +370,12 @@ mod events {
     #[tokio::test]
     async fn a_same_origin_stream_without_origin_accepts_an_explicit_default_port() {
         let mut config = server_config("/");
-        config.origins = wetty_server::config::OriginPolicy::new(
-            ["https://wetty.example.com"],
-            wetty_server::config::server::MissingOrigin::SameOriginOnly,
-        )
-        .expect("valid origins");
-        let running = wetty_server::start(StartConfig {
-            server: config,
-            commands: command_config(None),
-        })
-        .await
-        .expect("server starts");
+        config.origins =
+            OriginPolicy::new(["https://wetty.example.com"], MissingOrigin::SameOriginOnly)
+                .expect("valid origins");
+        let running = wetty_server::start(StartConfig::new(config, command_config(None)))
+            .await
+            .expect("server starts");
         let address = address(&running);
         for host in ["wetty.example.com", "wetty.example.com:443"] {
             let response = client()
@@ -369,12 +417,11 @@ mod events {
         );
         assert_eq!(post(address, "/input", &opened.token, "bob\r").await, 204);
 
-        let echoed = output_until(&mut opened.events, &Seen::Login).await;
-        assert!(echoed.contains("bob"), "{echoed}");
-        let output = output_until(&mut opened.events, &Seen::Logout).await;
+        let output = output_until_refused(&mut opened.events).await;
+        assert!(output.contains("bob"), "{output}");
         assert!(
-            output.to_lowercase().contains("port 1"),
-            "ssh output: {output}"
+            output.to_lowercase().contains("connection refused"),
+            "{output}"
         );
         running.trigger.fire();
     }
@@ -426,36 +473,26 @@ mod events {
 /// connection: starting on the wildcard address must fail, not shadow it.
 #[tokio::test]
 async fn a_port_another_process_holds_on_loopback_is_refused() {
-    let squatter = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let squatter = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = squatter.local_addr().expect("address").port();
     let mut server = server_config("/");
-    server.listen = wetty_server::config::Listen::Tcp {
+    server.listen = Listen::Tcp {
         host: "0.0.0.0".into(),
         port,
     };
-    let started = wetty_server::start(StartConfig {
-        server,
-        commands: command_config(None),
-    })
-    .await;
-    assert!(
-        matches!(started, Err(wetty_server::error::Error::Bind { .. })),
-        "{started:?}"
-    );
+    let started = wetty_server::start(StartConfig::new(server, command_config(None))).await;
+    assert!(matches!(started, Err(Error::Bind { .. })), "{started:?}");
 }
 
 #[tokio::test]
 async fn the_wildcard_address_still_binds_a_free_port() {
     let mut server = server_config("/");
-    server.listen = wetty_server::config::Listen::Tcp {
+    server.listen = Listen::Tcp {
         host: "0.0.0.0".into(),
         port: 0,
     };
-    let running = wetty_server::start(StartConfig {
-        server,
-        commands: command_config(None),
-    })
-    .await
-    .expect("a free port binds");
+    let running = wetty_server::start(StartConfig::new(server, command_config(None)))
+        .await
+        .expect("a free port binds");
     running.trigger.fire();
 }

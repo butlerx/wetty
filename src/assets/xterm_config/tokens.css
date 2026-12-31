@@ -1,0 +1,17 @@
+/* The one palette: used by the page's styles, and by the settings page in its iframe. */
+:root {
+  color-scheme: dark;
+  --background: #0a0d14;
+  --raised: #141922;
+  --line: #222834;
+  --line-strong: #39414f;
+  --hover: rgb(255 255 255 / 7%);
+  --selected: #272c36;
+  --text: #e9ebf0;
+  --text-dim: #939cab;
+  --accent: #6ea8fe;
+  --danger: #ff8177;
+  --radius: 10px;
+  --radius-small: 6px;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}

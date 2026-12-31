@@ -43,7 +43,6 @@ function createEditorDocument(base = '/wetty'): EditorHarness {
     url: `${applicationOrigin}${base}/client/xterm_config/index.html`,
     runScripts: 'dangerously',
     beforeParse(window) {
-      window.alert = () => undefined;
       Object.defineProperty(window, 'parent', {
         configurable: true,
         value: parentWindow,
@@ -100,12 +99,12 @@ describe('bundled xterm configuration editor', () => {
   it('loads one generated script at the existing static paths', () => {
     const dom = new JSDOM(indexHtml);
     const scripts = dom.window.document.querySelectorAll('script');
-    const style = dom.window.document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');
+    const styles = Array.from(dom.window.document.querySelectorAll('link[rel="stylesheet"]'));
 
     expect(scripts).to.have.length(1);
     expect(scripts[0].getAttribute('type')).to.equal('module');
     expect(scripts[0].getAttribute('src')).to.equal('./functionality.js');
-    expect(style?.getAttribute('href')).to.equal('./style.css');
+    expect(styles.map((style) => style.getAttribute('href'))).to.deep.equal(['./tokens.css', './style.css']);
     dom.window.close();
   });
 

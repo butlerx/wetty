@@ -201,8 +201,14 @@ export function createSessionController(dependencies: BrowserSessionDependencies
   let activeSession: BrowserSession | undefined;
   let state: SessionControllerState = { status: 'active' };
 
+  // Until a session exists to report it: a handshake that failed.
+  function onFailedConnect(reason?: string): void {
+    if (state.status === 'active') dependencies.showDisconnected(reason);
+  }
+
   function onConnect(): void {
     if (state.status === 'disposed') return;
+    dependencies.socket.off('disconnect', onFailedConnect);
     activeSession?.dispose();
     activeSession = undefined;
     try {
@@ -217,12 +223,14 @@ export function createSessionController(dependencies: BrowserSessionDependencies
   }
 
   dependencies.socket.on('connect', onConnect);
+  dependencies.socket.on('disconnect', onFailedConnect);
 
   return {
     dispose(): void {
       if (state.status === 'disposed') return;
       state = { status: 'disposed' };
       dependencies.socket.off('connect', onConnect);
+      dependencies.socket.off('disconnect', onFailedConnect);
       activeSession?.dispose();
       activeSession = undefined;
     },

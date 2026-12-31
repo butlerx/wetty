@@ -30,22 +30,22 @@ function assertTerminalStyles(css: string): void {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = css;
     document.head.append(stylesheet);
+    // Without this WeTTY's own controls and panels stay hidden.
+    document.body.dataset.authenticated = 'true';
     const terminal = document.querySelector('#terminal');
     const viewport = document.querySelector('.xterm-viewport');
     const options = document.querySelector('#options');
-    const editor = document.querySelector('.editor');
-    if (terminal === null || viewport === null || options === null || editor === null) {
+    if (terminal === null || viewport === null || options === null) {
       throw new Error('Terminal stylesheet fixture is incomplete');
     }
 
-    expect(dom.window.getComputedStyle(terminal).display).to.equal('flex');
     expect(dom.window.getComputedStyle(terminal).height).to.equal('100%');
     expect(dom.window.getComputedStyle(viewport).overflowY).to.equal('hidden');
-    expect(dom.window.getComputedStyle(editor).display).to.equal('none');
+    expect(dom.window.getComputedStyle(options).display).to.equal('none');
     options.classList.add('opened');
-    expect(dom.window.getComputedStyle(editor).display).to.equal('flex');
+    expect(dom.window.getComputedStyle(options).display).to.equal('grid');
     options.classList.remove('opened');
-    expect(dom.window.getComputedStyle(editor).display).to.equal('none');
+    expect(dom.window.getComputedStyle(options).display).to.equal('none');
   } finally {
     dom.window.close();
   }
@@ -152,7 +152,7 @@ describe('build process execution', () => {
   it('preserves editor assets and terminal styles across clean builds', () => {
     mkdirSync(editorOutput, { recursive: true });
     writeFileSync(resolve(editorOutput, 'stale.js'), 'stale');
-    const expectedInventory = ['functionality.js', 'functionality.js.map', 'index.html', 'style.css'];
+    const expectedInventory = ['functionality.js', 'functionality.js.map', 'index.html', 'style.css', 'tokens.css'];
 
     const firstResult = runBuild();
     expect(firstResult.error).to.equal(undefined);

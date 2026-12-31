@@ -4,9 +4,11 @@ use axum::body::Body;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
+use wetty_server::config::{AuthConfig, AuthMode};
 use wetty_server::middleware::{OriginGuard, SecurityHeaders};
 use wetty_server::routes::terminals::Terminals;
 use wetty_server::routes::{self, pages::Page};
+use wetty_server::services::auth::AuthService;
 use wetty_server::services::sessions::SessionService;
 use wetty_server::shutdown::Shutdown;
 use wetty_server::state::AppState;
@@ -15,14 +17,25 @@ use crate::{command_config, server_config};
 
 fn app(base: &str) -> axum::Router {
     let server = server_config(base);
-    let state = AppState::new(
-        SessionService::new(command_config(None), false),
-        Page::new(&server.base, &server.title, server.transport, server.assets),
-        OriginGuard::new(server.origins.clone(), &server.base),
-        SecurityHeaders::new(&server.framing, false),
-        wetty_server::metrics::install().expect("metrics recorder"),
-        Terminals::new(server.ping_interval, server.ping_timeout, Shutdown::new().1),
-    );
+    let state = AppState::builder()
+        .sessions(SessionService::new(command_config(None), false))
+        .page(Page::new(
+            &server.base,
+            &server.title,
+            server.transport,
+            server.assets,
+            AuthMode::Disabled,
+        ))
+        .origin_guard(OriginGuard::new(server.origins.clone(), &server.base))
+        .security_headers(SecurityHeaders::new(&server.framing, false))
+        .metrics(wetty_server::metrics::install().expect("metrics recorder"))
+        .terminals(Terminals::new(
+            server.ping_interval,
+            server.ping_timeout,
+            Shutdown::new().1,
+        ))
+        .auth(AuthService::new(AuthConfig::default()))
+        .build();
     routes::router(state, &server)
 }
 

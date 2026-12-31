@@ -6,10 +6,13 @@
     reason = "test fixtures"
 )]
 
+mod auth;
 mod pages;
+mod ssh;
 mod terminals;
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use wetty_server::config::server::MissingOrigin;
@@ -20,8 +23,9 @@ use wetty_server::config::{
 
 pub const ORIGIN: &str = "http://localhost:3000";
 
-/// A build directory with a stand-in client.
-pub fn build_dir() -> PathBuf {
+/// A build directory with a stand-in client, written once: a test may be
+/// reading it while another starts its server.
+static BUILD_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     let dir = std::env::temp_dir().join(format!("wetty-it-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("client")).expect("create build dir");
     std::fs::write(
@@ -35,6 +39,10 @@ pub fn build_dir() -> PathBuf {
     )
     .expect("write sw");
     dir
+});
+
+pub fn build_dir() -> PathBuf {
+    BUILD_DIR.clone()
 }
 
 pub fn server_config(base: &str) -> ServerConfig {
@@ -65,12 +73,13 @@ pub fn command_config(user: Option<&str>) -> CommandConfig {
             host: "127.0.0.1".into(),
             auth: "password".into(),
             port: 1,
-            known_hosts: "/dev/null".into(),
+            known_hosts: None,
             allow_remote_hosts: false,
             allow_remote_command: false,
             pass: None,
             key: None,
-            config: None,
+            // Not the files of whoever runs the tests.
+            config: Some("none".into()),
         },
         command: "login".into(),
         force_ssh: true,

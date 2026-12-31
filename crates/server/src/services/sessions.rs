@@ -11,12 +11,16 @@ use std::time::Duration;
 use tokio::sync::{OnceCell, mpsc};
 use tokio::time::Instant;
 
-use crate::config::CommandConfig;
+use crate::config::{Backend, BackendKind, CommandConfig};
+use crate::error::describe;
 use crate::metrics::ConnectionGuard;
 use crate::models::{ClientEvent, SessionEnd};
-use crate::services::commands::{Connection, LogSafeArgs, Plan};
-use crate::services::terminals::{EnvSplit, Spawned, Terminal};
+use crate::services::backends::{self, BackendError, Prompter, Spawned, Terminal};
+use crate::services::commands::{self, Connection};
+use crate::services::rex::RexService;
+use crate::services::terminals::EnvSplit;
 use flow_control::FlowControl;
+use login_prompt::{Early, Visitor};
 use output_buffer::OutputBuffer;
 
 /// How long to keep reading a process's last output after it exits.
@@ -47,8 +51,8 @@ pub trait Client: Send + Sync + 'static {
     /// # Errors
     /// [`Gone`] once the browser has disconnected.
     fn login(&self) -> Result<(), Gone>;
-    /// The session is over.
-    fn logout(&self);
+    /// The session is over, for `reason` unless its program ended.
+    fn logout(&self, reason: Option<&str>);
 }
 
 /// Runs sessions. Cheap to clone.
@@ -60,20 +64,42 @@ pub struct SessionService {
 #[derive(Debug)]
 struct Inner {
     commands: CommandConfig,
-    is_root: bool,
+    backend: BackendKind,
+    rex: Option<RexService>,
     split: OnceCell<EnvSplit>,
 }
 
 impl SessionService {
     #[must_use]
     pub fn new(commands: CommandConfig, is_root: bool) -> Self {
+        let backend = Backend::Auto.resolve(&commands, is_root);
+        Self::with_backend(commands, backend, None)
+    }
+
+    #[must_use]
+    pub fn with_backend(
+        commands: CommandConfig,
+        backend: BackendKind,
+        rex: Option<RexService>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 commands,
-                is_root,
+                backend,
+                rex,
                 split: OnceCell::new(),
             }),
         }
+    }
+
+    #[must_use]
+    pub fn backend(&self) -> BackendKind {
+        self.inner.backend
+    }
+
+    #[must_use]
+    pub fn rex(&self) -> Option<&RexService> {
+        self.inner.rex.as_ref()
     }
 
     /// Runs one session to its end, and says why it ended.
@@ -84,7 +110,11 @@ impl SessionService {
         mut inbox: mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let _connection = ConnectionGuard::new();
-        let end = self.serve(&client, &connection, &mut inbox).await;
+        let end = tokio::select! {
+            biased;
+            () = connection.expired() => { client.logout(None); SessionEnd::LoginRejected }
+            end = self.serve(&client, &connection, &mut inbox) => end,
+        };
         tracing::info!(reason = end.label(), "session ended");
         end
     }
@@ -96,35 +126,119 @@ impl SessionService {
         inbox: &mut mpsc::Receiver<Incoming>,
     ) -> SessionEnd {
         let commands = &self.inner.commands;
-        let args = match commands.plan(connection, self.inner.is_root) {
-            Plan::Ready(args) => args,
-            Plan::NeedsUsername => match login_prompt::ask(client, inbox).await {
-                Ok(user) => commands.ssh_command(connection, &user),
-                Err(end) => return end,
+        let mut early = Early::default();
+        let result = match self.inner.backend {
+            BackendKind::Pty => {
+                let args = commands::login_command(&commands.command, connection.remote_address);
+                let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
+                Terminal::spawn(args, split)
+                    .await
+                    .map_err(BackendError::Pty)
+            }
+            BackendKind::Ssh => {
+                let mut visitor = Visitor::new(client, inbox);
+                let configured = backends::ssh::configured_user(commands, connection);
+                // A command in the SSH configuration may be what decides for a
+                // verified visitor, and they needn't stay for it. Anybody else's
+                // answer comes at once, and what they typed is for the prompt.
+                let configured = if connection.verified_username().is_some() {
+                    match visitor.attend(configured).await {
+                        Ok(user) => user,
+                        Err(end) => {
+                            client.logout(None);
+                            return end;
+                        }
+                    }
+                } else {
+                    configured.await
+                };
+                early = visitor.into_early();
+                let user = match configured {
+                    Ok(user) => user,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = describe(&error),
+                            "couldn't resolve SSH configuration"
+                        );
+                        fail(client, "\r\n", &error);
+                        return SessionEnd::SpawnFailure;
+                    }
+                };
+                // As on a command line, a typed name loses characters no account
+                // has. A verified one is used exactly or not at all.
+                let verified = connection.verified_username().is_some();
+                let user = match user {
+                    Some(user) if verified => user,
+                    user => {
+                        let named = user.map(|user| commands::escape_username(&user));
+                        match login_prompt::settle(
+                            client,
+                            inbox,
+                            named,
+                            commands.page_names_host(connection),
+                        )
+                        .await
+                        {
+                            Ok(user) => user,
+                            Err(end) => return end,
+                        }
+                    }
+                };
+                // The username is settled: the browser clears its line and sends
+                // its size before anything else is shown.
+                if client.login().is_err() {
+                    return SessionEnd::SocketDisconnect;
+                }
+                let mut visitor = Visitor::resume(client, inbox, early);
+                let result = backends::ssh::spawn(commands, connection, &user, &mut visitor).await;
+                early = visitor.into_early();
+                result
+            }
+            BackendKind::Rex => match (
+                &self.inner.rex,
+                &connection.authorization,
+                &connection.session_id,
+                &connection.block_id,
+            ) {
+                (Some(rex), Some(authorization), Some(session), Some(block)) => {
+                    rex.terminal(&authorization.identity().username, session, block)
+                        .await
+                }
+                _ => Err(BackendError::RexSelection),
             },
         };
-        tracing::debug!(command = %LogSafeArgs(&args), "command generated");
-
-        let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
-        let address = destination(&args).to_owned();
-        let spawned = match Terminal::spawn(args, split).await {
+        let spawned = match result {
             Ok(spawned) => spawned,
+            Err(BackendError::Abandoned(end)) => {
+                client.logout(None);
+                return end;
+            }
             Err(error) => {
-                tracing::warn!(error = %error, "couldn't start the terminal");
-                client.logout();
+                tracing::warn!(error = describe(&error), backend = ?self.inner.backend, "couldn't start the terminal");
+                // An SSH login has already started a line of its own.
+                let gap = match self.inner.backend {
+                    BackendKind::Ssh => "",
+                    _ => "\r\n",
+                };
+                fail(client, gap, &error);
                 return SessionEnd::SpawnFailure;
             }
         };
-        tracing::info!(
-            pid = spawned.terminal.pid(),
-            address,
-            "process started on behalf of user"
-        );
-        if client.login().is_err() {
+        tracing::info!(pid = spawned.terminal.pid(), backend = ?self.inner.backend, "terminal ready");
+        if self.inner.backend != BackendKind::Ssh && client.login().is_err() {
             return SessionEnd::SocketDisconnect;
         }
+        early.replay(&spawned.terminal);
         relay(client, spawned, inbox).await
     }
+}
+
+/// Ends a session that couldn't start. The error goes in the terminal, and with the end of the
+/// session too: the browser takes the terminal away.
+fn fail<C: Client>(client: &C, gap: &str, error: &BackendError) {
+    let error = error.to_string();
+    let _ = client.data(&format!("{gap}{}\r\n", error.replace('\n', "\r\n")));
+    client.logout(Some(&error));
 }
 
 /// Moves output to the browser and events to the terminal until one side ends.
@@ -169,7 +283,7 @@ async fn relay<C: Client>(
                 })
                 .await;
                 if client.data(&buffer.take()).is_ok() {
-                    client.logout();
+                    client.logout(None);
                 }
                 tracing::info!(exit_code = code.unwrap_or(1), pid = terminal.pid(), "process exited");
                 return SessionEnd::PtyExit;
@@ -199,14 +313,6 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-/// The SSH destination, or `localhost` for a local command.
-fn destination(args: &[String]) -> &str {
-    args.iter()
-        .position(|arg| arg == "--")
-        .and_then(|dashes| args.get(dashes + 1))
-        .map_or("localhost", String::as_str)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::sync::Mutex;
@@ -228,7 +334,7 @@ mod tests {
         fn login(&self) -> Result<(), Gone> {
             Ok(())
         }
-        fn logout(&self) {
+        fn logout(&self, _reason: Option<&str>) {
             *self.logged_out.lock().expect("lock") = true;
         }
     }

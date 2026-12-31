@@ -8,6 +8,7 @@ import { terminal as termElement } from '../disconnect/elements';
 import { Notifier } from '../notifications';
 import { setTitle } from '../title';
 import { configureTerm } from './configuration';
+import { restoreOptions } from './configuration/settings';
 import { createTerminalControls } from './controls';
 import { loadOptions } from './load';
 import type { Transport } from '../transport.js';
@@ -24,6 +25,8 @@ export class Term extends Terminal {
   loadOptions: () => Options;
   private configurationDisposer?: () => void;
   private sessionDisposed = false;
+  private active = false;
+  private terminalTitle = '';
 
   constructor(socket: Transport, notifier: Notifier) {
     super({ allowProposedApi: true });
@@ -43,10 +46,35 @@ export class Term extends Terminal {
     }
     this.parser.registerOscHandler(9, (data) => notifier.osc9(data));
     this.parser.registerOscHandler(777, (data) => notifier.osc777(data));
-    this.onTitleChange(setTitle);
+    this.onTitleChange((title) => {
+      this.terminalTitle = title;
+      if (this.active) setTitle(title);
+    });
+    restoreOptions(this);
+  }
+
+  /** Only the focused pane owns the shared editor and page title. */
+  activate(): void {
+    if (this.active || this.sessionDisposed) return;
+    this.active = true;
+    this.setConfigurationDisposer(configureTerm(this));
+    setTitle(this.terminalTitle);
+  }
+
+  deactivate(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.configurationDisposer?.();
+    this.configurationDisposer = undefined;
+    controls.reset();
+  }
+
+  override focus(): void {
+    if (this.active && !this.sessionDisposed) super.focus();
   }
 
   resizeTerm(): void {
+    if (this.element?.getClientRects().length === 0) return;
     this.refresh(0, this.rows - 1);
     if (this.shouldFitTerm) this.fitAddon.fit();
     this.socket.emit('resize', { cols: this.cols, rows: this.rows });
@@ -69,7 +97,7 @@ export class Term extends Terminal {
       disposeConfiguration?.();
     } finally {
       try {
-        controls.reset();
+        if (this.active) controls.reset();
       } finally {
         super.dispose();
       }
@@ -77,17 +105,21 @@ export class Term extends Terminal {
   }
 }
 
-export function terminal(socket: Transport, notifier: Notifier): Term | undefined {
+export function terminal(
+  socket: Transport,
+  notifier: Notifier,
+  container: HTMLElement | null = termElement,
+): Term | undefined {
   const term = new Term(socket, notifier);
-  if (termElement === null) {
+  if (container === null) {
     term.dispose();
     return undefined;
   }
   try {
-    termElement.innerHTML = '';
-    term.open(termElement);
-    term.setConfigurationDisposer(configureTerm(term));
-    Notifier.requestPermissionOnClick(termElement);
+    container.replaceChildren();
+    term.open(container);
+    if (container === termElement) term.activate();
+    Notifier.requestPermissionOnClick(container);
     return term;
   } catch (error) {
     term.dispose();

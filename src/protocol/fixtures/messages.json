@@ -8,6 +8,10 @@
   },
   "serverToClient": {
     "data": ["terminal output"],
-    "control": [{ "type": "login" }, { "type": "logout" }]
+    "control": [
+      { "type": "login" },
+      { "type": "logout" },
+      { "type": "logout", "reason": "ssh: connect to host db port 22: Connection refused" }
+    ]
   }
 }

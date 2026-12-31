@@ -14,7 +14,8 @@ them but they are not required to use WeTTY in general.
 `Node` - WeTTY requires node 22.23.4+, 24.22.1+ or 26.12.1+ (see the README). We will install this locally for a non
 root user later in the guide.
 
-`openssh-client` - WeTTY runs `ssh` for each terminal. `curl` is used later in the guide.
+`curl` is used later in the guide, and so is `ssh-keygen` from `openssh-client` if you sign in with a key. WeTTY has its
+own SSH client and doesn't need either to run.
 
 WeTTY ships its server prebuilt for Linux x64, arm64 and armv7, so nothing is compiled on install: no `build-essential`
 or `python` needed.
@@ -318,7 +319,7 @@ should be removed if you want the json to pass validation.
         "pass": "password", // Password to use when ssh-ing
         "key": "/home/username/.ssh/wetty", // path to an optional client private key, connection will be password-less and insecure!
         "port": 22, // Port to ssh to
-        "knownHosts": "/dev/null", // ssh knownHosts file to use
+        "knownHosts": "/etc/wetty/known_hosts", // only connect to the hosts in this file. Leave it out to remember each host's first key
         "config": "/home/username/.ssh/config", // alternative ssh configuration file
         "allowRemoteHosts": false, // Allow using the host and port params in a url as ssh destination
         "allowRemoteCommand": false // Allow using the command and path params in a url as command and working directory

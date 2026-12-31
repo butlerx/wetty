@@ -6,7 +6,7 @@ export function disconnect(reason?: string): void {
   window.removeEventListener('beforeunload', verifyPrompt, false);
   resetTitle();
   if (overlay === null) return;
-  overlay.style.display = 'block';
+  overlay.hidden = false;
   const msg = document.getElementById('msg');
   if (msg !== null) msg.textContent = reason ?? 'Session ended';
 }

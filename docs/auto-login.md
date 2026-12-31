@@ -1,20 +1,17 @@
-# Auto Login
+# Automatic Login
 
-WeTTY Supports a form of auto login by passing a users password though url params.
+WeTTY can open a terminal without asking for a username or password. Choose what fits:
 
-This is not a required feature and the security implications for passing the password in the url will have to be
-considered by the user.
+- **Fill in the username:** open `http://yourserver:3000/ssh/<username>`. The visitor is asked only for the password.
+- **Sign in with a key:** set `--ssh-key` or `ssh.key`, and `--ssh-user` or `ssh.user`.
+- **Sign in with one password for everyone:** set `ssh.pass` and `ssh.user` in the configuration file.
+- **Use the account a visitor already signed in to:** see [Signing In Through a Proxy](./proxy-auth.md).
 
-## Requirements
+With `ssh.key` or `ssh.pass`, anyone who can open the page gets a terminal. Put sign-in in front of it: see
+[Terminal Backends and Authentication](./backends.md).
 
-For auto-login feature you'll need sshpass installed
+## Passwords in the URL
 
-- `apt-get install sshpass` (debian eg. Ubuntu)
-- `yum install sshpass` (red hat flavours eg. CentOs)
-
-## Usage
-
-You can also pass the ssh password as an optional query parameter to auto-login the user like this (Only while running
-WeTTY as a non root account or when specifying the ssh host):
-
-`http://yourserver:3000/ssh/<username>?pass=<password>`
+WeTTY ignores `?pass=<password>`: the visitor is asked for the password instead. Older versions accepted it, but a
+password in a URL ends up in browser history, proxy logs and bookmarks. Remove it from saved links and change any
+password that was used this way.

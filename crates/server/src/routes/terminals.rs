@@ -12,6 +12,7 @@
 pub mod events;
 pub mod websocket;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,9 +24,10 @@ use http::request::Parts;
 use tokio::sync::mpsc;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::config::BasePath;
+use crate::config::{AuthMode, BasePath};
 use crate::models::ClientEvent;
 use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
+use crate::services::auth::{AuthError, Authorized, PROXY_IDENTITY_HEADER};
 use crate::services::commands::Connection;
 use crate::services::sessions::{Client, Gone, Incoming};
 use crate::shutdown::Shutdown;
@@ -100,7 +102,8 @@ impl Terminals {
 pub enum Outgoing {
     Data(String),
     Login,
-    Logout,
+    /// The session is over, and why unless its program ended.
+    Logout(Option<String>),
 }
 
 /// The [`Client`] both transports hand a session: it queues what the session
@@ -123,8 +126,8 @@ impl Client for Outbox {
         self.0.send(Outgoing::Login).map_err(|_| Gone)
     }
 
-    fn logout(&self) {
-        let _ = self.0.send(Outgoing::Logout);
+    fn logout(&self, reason: Option<&str>) {
+        let _ = self.0.send(Outgoing::Logout(reason.map(Into::into)));
     }
 }
 
@@ -189,29 +192,54 @@ fn page(query: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct Browser(Connection);
 
-impl<S: Send + Sync> FromRequestParts<S> for Browser {
-    type Rejection = std::convert::Infallible;
+impl FromRequestParts<Arc<AppState>> for Browser {
+    type Rejection = AuthError;
 
     fn from_request_parts(
         parts: &mut Parts,
-        _state: &S,
+        state: &Arc<AppState>,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let header = |name: &str| {
-            parts
-                .headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
-        let connection = Connection {
-            referer: page(parts.uri.query()).or_else(|| header("referer")),
-            remote_user: header("remote-user"),
-            remote_address: parts
+        let result = (|| {
+            let peer = parts
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip()),
-        };
-        std::future::ready(Ok(Self(connection)))
+                .map(|info| info.0);
+            let authorization = Authorized::from_guard(&parts.extensions)?;
+            // With a proxy configured, only the identity it vouched for counts.
+            let remote_user = (state.auth().config().mode == AuthMode::Disabled)
+                .then(|| parts.headers.get(PROXY_IDENTITY_HEADER)?.to_str().ok())
+                .flatten()
+                .map(str::to_owned);
+            let selectors = parts
+                .uri
+                .query()
+                .map(|query| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .into_owned()
+                        .collect::<HashMap<_, _>>()
+                })
+                .unwrap_or_default();
+            let connection = Connection {
+                referer: page(parts.uri.query())
+                    .or_else(|| {
+                        parts
+                            .headers
+                            .get("referer")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned)
+                    })
+                    // Or a base of `/ssh/prod` would read as a page naming the user `prod`.
+                    .map(|url| state.page().base().strip_from(&url)),
+                remote_address: peer.map(|peer| peer.ip()),
+                remote_user,
+                // Identity comes from AuthService, never a browser-provided username header.
+                authorization: Some(authorization),
+                session_id: selectors.get("session_id").cloned(),
+                block_id: selectors.get("block_id").cloned(),
+            };
+            Ok(Self(connection))
+        })();
+        std::future::ready(result)
     }
 }
 

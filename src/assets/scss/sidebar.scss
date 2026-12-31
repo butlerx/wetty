@@ -1,0 +1,247 @@
+/* The same sidebar for every backend. Collapsed to its icons it still has WeTTY's controls and keys,
+   and a Rex workspace puts its tree of sessions above them. */
+.sidebar {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  font-size: 13px;
+  gap: 8px;
+  min-height: 0;
+  padding: 8px 0 8px 8px;
+  position: relative;
+  user-select: none;
+  width: min(var(--sidebar-width, 320px), 60vw);
+
+  /* Settings take the place of the tree. */
+  &:has(#options.opened) {
+    .sidebar-account,
+    .tree {
+      display: none;
+    }
+  }
+
+  body:not([data-authenticated]) & {
+    display: none;
+  }
+}
+
+.sidebar-bar {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.sidebar-gap {
+  flex: 1;
+}
+
+/* Its right edge, to drag. */
+.sidebar-edge {
+  cursor: col-resize;
+  inset: 8px -8px 8px auto;
+  position: absolute;
+  touch-action: none;
+  width: 8px;
+  z-index: 10;
+
+  &::after {
+    background: var(--accent);
+    border-radius: 1px;
+    content: '';
+    inset: 0 3px;
+    opacity: 0;
+    position: absolute;
+    transition: opacity 120ms;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &.dragging::after {
+    opacity: 1;
+  }
+
+  &:focus-visible {
+    outline: 0;
+  }
+}
+
+#options {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  display: none;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+
+  &.opened {
+    display: grid;
+  }
+
+  &:has(.editor.error) {
+    border-color: var(--danger);
+  }
+
+  .editor {
+    border: 0;
+    height: 100%;
+    width: 100%;
+  }
+}
+
+#functions {
+  margin-top: auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.onscreen-buttons {
+  display: none;
+  gap: 4px;
+  grid-template-columns: repeat(3, 1fr);
+
+  &.active {
+    display: grid;
+  }
+
+  button {
+    background: var(--hover);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    color: var(--text);
+    cursor: pointer;
+    font: 500 11px/1 var(--font);
+    height: 32px;
+    min-width: 0;
+    padding: 0;
+    user-select: none;
+
+    &:hover {
+      background: var(--selected);
+    }
+  }
+
+  .down {
+    grid-column: 2;
+  }
+
+  /* Held until the next key. */
+  #onscreen-ctrl.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--background);
+  }
+}
+
+.sidebar:has(#options.opened) #options-toggle,
+.sidebar:has(.onscreen-buttons.active) #keyboard-toggle {
+  background: var(--selected);
+  color: var(--text);
+}
+
+/* Only the icons: each tab's too, grouped by session, so it still shows how many there are.
+   WeTTY's own stay where they are when the sidebar opens, settings in the corner. */
+.sidebar.collapsed:not(:has(#options.opened)) {
+  width: 36px;
+
+  .sidebar-bar {
+    flex-direction: column;
+  }
+
+  #controls {
+    flex-direction: column-reverse;
+  }
+
+  .sidebar-account,
+  .sidebar-edge,
+  .sidebar-gap,
+  .tree-heading,
+  .tree-name,
+  .tree-hint,
+  .tree-actions {
+    display: none;
+  }
+
+  .tree {
+    scrollbar-width: none;
+  }
+
+  /* A folded session's as well. */
+  .tree-tabs[hidden] {
+    display: block !important;
+  }
+
+  .tree-session {
+    border-top: 1px solid var(--line-strong);
+    margin-top: 6px;
+    padding-top: 6px;
+  }
+
+  .tree-tab {
+    border-radius: var(--radius-small);
+    height: 28px;
+    width: 28px;
+
+    .tree-label {
+      justify-content: center;
+      padding: 0;
+    }
+  }
+
+  .onscreen-buttons {
+    grid-template-columns: 1fr;
+  }
+
+  .down {
+    grid-column: auto;
+  }
+}
+
+/* A plain terminal has no border of its own to tell the two apart. */
+.sidebar:has(+ .page #terminal:not([hidden])) {
+  border-right: 1px solid var(--line);
+  padding-right: 8px;
+
+  &.collapsed:not(:has(#options.opened)) {
+    width: 45px;
+  }
+
+  + .page {
+    background: var(--pane, var(--background));
+    box-sizing: border-box;
+    padding: 12px 8px 8px 14px;
+  }
+}
+
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+@media (width < 700px) {
+  /* Open, it covers the terminal instead of squeezing it. */
+  .sidebar:is(:not(.collapsed), :has(#options.opened)) {
+    background: var(--background);
+    border-right: 1px solid var(--line);
+    inset: 0 auto 0 0;
+    padding-right: 8px;
+    position: absolute;
+    width: min(var(--sidebar-width, 320px), 85vw);
+    z-index: 20;
+
+    .sidebar-edge {
+      display: none;
+    }
+
+    + .page {
+      margin-left: 36px;
+    }
+  }
+}

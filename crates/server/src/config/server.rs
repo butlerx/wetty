@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use strum::{EnumString, IntoStaticStr};
+
 use crate::models::Origin;
 
 /// HTTP and terminal transport options.
@@ -64,6 +66,21 @@ impl BasePath {
     pub fn join(&self, path: &str) -> String {
         format!("{}{path}", self.0)
     }
+
+    /// `url` without this base in its path: under `/wetty`,
+    /// `http://host/wetty/ssh/bob` is `http://host/ssh/bob`. A URL that isn't
+    /// under the base is unchanged, since a proxy may have removed it.
+    #[must_use]
+    pub fn strip_from(&self, url: &str) -> String {
+        let path = url
+            .find("://")
+            .and_then(|scheme| Some(scheme + 3 + url[scheme + 3..].find('/')?))
+            .unwrap_or_default();
+        let (origin, path) = url.split_at(path);
+        path.strip_prefix(self.as_str())
+            .filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+            .map_or_else(|| url.to_owned(), |rest| format!("{origin}{rest}"))
+    }
 }
 
 /// Where the server listens.
@@ -73,8 +90,10 @@ pub enum Listen {
     Unix(PathBuf),
 }
 
-/// How the browser reaches its terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How the browser reaches its terminal: the `--transport` value, which the
+/// page also passes to the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum Transport {
     /// A WebSocket, falling back to the event stream when one won't open.
     #[default]
@@ -82,30 +101,8 @@ pub enum Transport {
     /// Only a WebSocket.
     WebSocket,
     /// Only the event stream and POSTs, for proxies that block `WebSockets`.
+    #[strum(serialize = "sse")]
     EventStream,
-}
-
-impl Transport {
-    /// Parses the `--transport` value: `auto`, `websocket` or `sse`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "websocket" => Some(Self::WebSocket),
-            "sse" => Some(Self::EventStream),
-            _ => None,
-        }
-    }
-
-    /// The `--transport` value, as the page passes it to the client.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::WebSocket => "websocket",
-            Self::EventStream => "sse",
-        }
-    }
 }
 
 /// Which sites may embed `WeTTY` in a frame.
@@ -174,9 +171,11 @@ pub enum MissingOrigin {
 }
 
 /// Why a request's origin was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OriginRefusal {
+    #[error("This origin is not allowed to access the terminal")]
     NotAllowed,
+    #[error("An allowed Origin header or same-origin fetch metadata is required")]
     Missing,
 }
 
@@ -257,6 +256,21 @@ mod tests {
     use crate::config::ConfigError;
 
     #[test]
+    fn transports_are_read_and_written_by_their_exact_names() {
+        for (transport, name) in [
+            (Transport::Auto, "auto"),
+            (Transport::WebSocket, "websocket"),
+            (Transport::EventStream, "sse"),
+        ] {
+            assert_eq!(name.parse(), Ok(transport));
+            assert_eq!(<&str>::from(transport), name);
+        }
+        for name in ["", "SSE", "WebSocket", "eventstream"] {
+            assert!(name.parse::<Transport>().is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
     fn framing_follows_the_options() {
         let none: [&str; 0] = [];
         assert_eq!(Framing::new(false, &none).unwrap(), Framing::SameOrigin);
@@ -294,6 +308,41 @@ mod tests {
         assert_eq!(BasePath::parse("wetty").as_str(), "/wetty");
         assert_eq!(BasePath::parse("/").index(), "/");
         assert_eq!(BasePath::parse("/wetty").join("/client"), "/wetty/client");
+    }
+
+    #[test]
+    fn the_base_is_stripped_from_urls_under_it() {
+        for (base, url, stripped) in [
+            ("/ssh/prod", "http://h/ssh/prod", "http://h"),
+            ("/ssh/prod", "http://h/ssh/prod/", "http://h/"),
+            ("/ssh/prod", "http://h/ssh/prod?host=a", "http://h?host=a"),
+            ("/ssh/prod", "http://h/ssh/prod/ssh/bob", "http://h/ssh/bob"),
+            (
+                "/ssh/prod",
+                "http://h/ssh/production",
+                "http://h/ssh/production",
+            ),
+            ("/ssh/prod", "http://h/ssh/bob", "http://h/ssh/bob"),
+            ("/", "http://h/ssh/bob", "http://h/ssh/bob"),
+            ("/", "http://h", "http://h"),
+        ] {
+            assert_eq!(BasePath::parse(base).strip_from(url), stripped, "{url}");
+        }
+    }
+
+    #[test]
+    fn origin_refusals_implement_std_error_with_concrete_messages() {
+        fn message(error: &impl std::error::Error) -> String {
+            error.to_string()
+        }
+        assert_eq!(
+            message(&OriginRefusal::NotAllowed),
+            "This origin is not allowed to access the terminal"
+        );
+        assert_eq!(
+            message(&OriginRefusal::Missing),
+            "An allowed Origin header or same-origin fetch metadata is required"
+        );
     }
 
     #[test]

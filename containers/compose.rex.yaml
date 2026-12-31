@@ -1,0 +1,41 @@
+# For development only: the Rex backend with two accounts, behind nginx.
+#
+#   docker compose -f containers/compose.rex.yaml up --build
+#
+# Open http://localhost:3001 and sign in as alice/alice or bob/bob. The passwords are public, so only this
+# machine can connect. `down` deletes the accounts' sessions and files.
+
+name: wetty-rex
+
+services:
+  # Only builds the image the next service starts from.
+  image:
+    build:
+      context: ..
+      dockerfile: containers/wetty/Dockerfile
+    entrypoint:
+      - 'true'
+
+  wetty:
+    build:
+      context: rex
+      additional_contexts:
+        wetty: service:image
+    init: true
+    volumes:
+      - socket:/run/wetty
+
+  proxy:
+    image: nginx:alpine
+    depends_on:
+      - wetty
+    ports:
+      - '127.0.0.1:3001:80'
+    volumes:
+      - socket:/run/wetty
+      - ./rex/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./rex/wetty-proxy.conf:/etc/nginx/wetty-proxy.conf:ro
+      - ./rex/htpasswd:/etc/nginx/htpasswd:ro
+
+volumes:
+  socket:

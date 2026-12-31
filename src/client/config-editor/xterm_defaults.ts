@@ -41,7 +41,7 @@ export const defaultOptions: Options = {
     cancelEvents: false,
     theme: {
       foreground: '#ffffff',
-      background: '#000000',
+      background: '#0a0d14',
       cursor: '#ffffff',
       cursorAccent: '#000000',
       selection: '#FFFFFF4D',

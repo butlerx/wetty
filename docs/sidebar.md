@@ -9,4 +9,6 @@
 - [flags](flags.md)
 - [https](https.md)
 - [nginx](nginx.md)
+- [proxy sign-in](proxy-auth.md)
 - [service](service.md)
+- [tailscale](tailscale.md)

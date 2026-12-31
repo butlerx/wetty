@@ -60,7 +60,8 @@ server {
     proxy_set_header Host $http_host;
     proxy_set_header X-NginX-Proxy true;
 
-    # Authenticate user via other services (e.g., oauth2 end-points)
+    # Authenticate user via other services (e.g., oauth2 end-points).
+    # Tested examples: https://butlerx.github.io/wetty/#/proxy-auth
     #
     # Configuration :
     #    - Configure a 'auth_request' directive for this server block

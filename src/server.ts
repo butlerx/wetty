@@ -56,6 +56,16 @@ export const start = (
       transport: serverConf.transport,
       allowedOrigins: serverConf.allowedOrigins ?? [],
       allowMissingOrigin: serverConf.allowMissingOrigin ?? false,
+      backend: serverConf.backend ?? 'auto',
+      rex: {
+        ownershipFile: serverConf.rex?.ownershipFile,
+        shell: serverConf.rex?.shell,
+        userSockets: Object.entries(serverConf.rex?.userSockets ?? {}).map(([username, socket]) => ({
+          username,
+          socket,
+        })),
+      },
+      auth: serverConf.auth,
     },
     command,
     forceSsh: forcessh,

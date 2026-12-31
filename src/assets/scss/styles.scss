@@ -1,34 +1,50 @@
 @use '@xterm/xterm/css/xterm.css';
 @use 'toastify-js/src/toastify.css';
-@use './variables';
-@use './overlay';
-@use './options';
+@use '../xterm_config/tokens.css';
+@use './controls';
+@use './notice';
+@use './sidebar';
 @use './terminal';
+@use './workspace';
 
 html,
 body {
-  background-color: variables.$black;
-  font-family:
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    'Helvetica Neue',
-    Arial,
-    sans-serif;
+  background-color: var(--background);
+  color: var(--text);
+  font-family: var(--font);
   height: 100%;
   margin: 0;
   overflow: hidden;
-
-  .toastify {
-    border-radius: 0;
-    color: variables.$black;
-  }
 }
 
-.xterm {
-  .xterm-viewport {
-    overflow-y: hidden;
+body {
+  display: flex;
+  position: relative;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.toastify {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+  box-shadow: none;
+  color: var(--text);
+}
+
+.xterm .xterm-viewport {
+  overflow-y: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
   }
 }

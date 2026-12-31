@@ -1,5 +1,5 @@
 import { isDev } from './environment.js';
-import type { SSH, Server } from './types.js';
+import type { Authentication, SSH, Server } from './types.js';
 
 export const sshDefault: SSH = {
   user: process.env.SSHUSER ?? '',
@@ -8,7 +8,7 @@ export const sshDefault: SSH = {
   pass: process.env.SSHPASS ?? undefined,
   key: process.env.SSHKEY ?? undefined,
   port: parseInt(process.env.SSHPORT ?? '22', 10),
-  knownHosts: process.env.KNOWNHOSTS ?? '/dev/null',
+  knownHosts: process.env.KNOWNHOSTS,
   allowRemoteHosts: false,
   allowRemoteCommand: false,
   config: process.env.SSHCONFIG ?? undefined,
@@ -30,12 +30,40 @@ export const positiveIntOr = (value: string | number | undefined, fallback: numb
   return parsed !== undefined && Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+/**
+ * Resolve a number from an environment variable, leaving its limits to the server
+ *
+ * Only a missing or blank value falls back: anything else is passed on, as `NaN`
+ * when it isn't a number, so that the server refuses it when it starts
+ *
+ * @param value - raw value to parse
+ * @param fallback - value to use when `value` is missing or blank
+ * @returns the number as written
+ *
+ */
+export const numberOr = (value: string | undefined, fallback: number): number =>
+  value === undefined || value.trim() === '' ? fallback : Number(value);
+
+/**
+ * Resolve the port to listen on from an environment variable
+ *
+ * Only a missing variable falls back. `NaN` stands for anything that isn't a
+ * number, blank included, so that the server refuses it when it starts
+ *
+ * @param value - raw value to parse
+ * @param fallback - port to use when `value` is missing
+ * @returns the number as written
+ *
+ */
+export const portOr = (value: string | undefined, fallback: number): number =>
+  value?.trim() === '' ? NaN : Number(value ?? fallback);
+
 export const defaultPingInterval = positiveIntOr(process.env.PINGINTERVAL, 3000);
 export const defaultPingTimeout = positiveIntOr(process.env.PINGTIMEOUT, 7000);
 
 export const serverDefault: Server = {
   base: process.env.BASE ?? '/',
-  port: parseInt(process.env.PORT ?? '3000', 10),
+  port: portOr(process.env.PORT, 3000),
   host: '0.0.0.0',
   socket: false,
   title: process.env.TITLE ?? 'WeTTY - The Web Terminal Emulator',
@@ -52,6 +80,20 @@ export const serverDefault: Server = {
     .map((origin) => origin.trim())
     .filter(Boolean),
   allowMissingOrigin: process.env.ALLOWMISSINGORIGIN === 'true',
+  backend: (process.env.BACKEND ?? 'auto') as Server['backend'],
+  rex: {
+    ownershipFile: process.env.REXOWNERSHIPFILE,
+    shell: process.env.REXSHELL,
+  },
+  auth: {
+    mode: process.env.AUTHMODE as Authentication['mode'],
+    trustedProxies: (process.env.TRUSTEDPROXIES ?? '')
+      .split(',')
+      .map((peer) => peer.trim())
+      .filter(Boolean),
+    sessionTimeout: numberOr(process.env.AUTHSESSIONTIMEOUT, 3600),
+    allowSharedCommand: process.env.ALLOWSHAREDCOMMAND === 'true',
+  },
 };
 
 export const forceSSHDefault = process.env.FORCESSH === 'true';

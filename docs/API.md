@@ -23,7 +23,7 @@ listening; rejects if the configuration is invalid or the address can't be bound
 | [ssh.pass]                  | `string`   |                                       | Optional param of a password to use for ssh                                                                            |
 | [ssh.key]                   | `string`   |                                       | path to an optional client private key (connection will be password-less and insecure!)                                |
 | [ssh.config]                | `string`   |                                       | Specifies an alternative ssh configuration file. For further details see "-F" option in ssh(1)                         |
-| [ssh.knownHosts]            | `string`   | `"/dev/null"`                         | path to known hosts file                                                                                               |
+| [ssh.knownHosts]            | `string`   |                                       | only connect to the hosts in this file; unset remembers each host's first key in `~/.ssh/known_hosts`                  |
 | [ssh.allowRemoteHosts]      | `boolean`  | `false`                               | Allow using the host and port params in a url as ssh destination                                                       |
 | [ssh.allowRemoteCommand]    | `boolean`  | `false`                               | Allow using the command and path params in a url as command and working directory on ssh host                          |
 | [serverConf]                | `Object`   |                                       | Server settings                                                                                                        |

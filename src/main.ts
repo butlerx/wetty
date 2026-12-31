@@ -35,6 +35,33 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
     description: 'path to SSL certificate',
   })
+  .option('backend', {
+    description:
+      'terminal backend: a local program, SSH, or a local Rex workspace; auto (the default) runs login when WeTTY is root and the SSH host is localhost, and SSH otherwise',
+    choices: ['auto', 'pty', 'ssh', 'rex'] as const,
+    type: 'string',
+  })
+  .option('rex-ownership-file', { type: 'string', description: 'private persistent Rex session ownership file' })
+  .option('rex-shell', {
+    type: 'string',
+    description: "shell that new Rex tabs and panes run, such as /bin/zsh; each account's own by default",
+  })
+  .option('auth-mode', {
+    choices: ['proxy', 'disabled'] as const,
+    type: 'string',
+    description:
+      'who signs visitors in before the terminal opens: an authenticating proxy, or nobody (the default for PTY and SSH, which have their own login)',
+  })
+  .option('trusted-proxy', {
+    type: 'string',
+    array: true,
+    description: 'actual proxy peer IP permitted to assert identity',
+  })
+  .option('auth-session-timeout', { type: 'number', description: 'absolute visit authentication lifetime in seconds' })
+  .option('allow-shared-command', {
+    type: 'boolean',
+    description: "let every signed-in user run a custom PTY --command as WeTTY's own account",
+  })
   .option('ssh-host', {
     description: 'ssh server host',
     type: 'string',
@@ -56,7 +83,7 @@ const yargsInstance = yargs(hideBin(process.argv))
     type: 'string',
   })
   .option('ssh-pass', {
-    description: 'ssh password',
+    description: 'ssh password (WeTTY signs in with it, so visitors are not asked for one)',
     type: 'string',
   })
   .option('ssh-key', {

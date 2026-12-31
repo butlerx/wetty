@@ -26,9 +26,10 @@ DNS address of the host you want to connect to.
 
 ## Default User
 
-You can specify the default user used to ssh to a host using the `--ssh-user`. This user can overwritten by going to
-`http://yourserver:3000/ssh/<username>`. If this is left blank a user will be prompted to enter their username when they
-connect.
+You can specify the default user used to ssh to a host using the `--ssh-user`. This user can be overridden by going to
+`http://yourserver:3000/ssh/<username>`, unless WeTTY signs in to SSH with its own key, password or agent: a signed-in
+user can't then pick another account. If this is left blank, the username they signed in to WeTTY with is used; without
+sign-in, users are prompted for one when they connect.
 
 ## SSH Port
 
@@ -38,8 +39,6 @@ flag `--ssh-port`.
 ## WeTTY URL
 
 If you'd prefer an HTTP base prefix other than `/`, you can specify that with `--base`.
-
-**Do not set this to `/ssh/${something}`, as this will break username matching code.**
 
 ## Allowed WebSocket Origins
 
@@ -88,6 +87,8 @@ The `ALLOWMISSINGORIGIN=true` environment variable has the same effect.
 
 By default WeTTY does not allow the `host` and `port` URL parameters to be used as the SSH destination. To enable this,
 use the `--allow-remote-hosts` flag.
+
+WeTTY never sends its own `--ssh-pass` to a host or port chosen this way. The visitor is asked for a password instead.
 
 ## Allow Remote Command
 

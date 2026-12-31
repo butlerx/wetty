@@ -6,7 +6,8 @@
  * - Event stream (`{base}/events`) with POSTs to `{base}/input` (bytes) and
  *   `{base}/control` (JSON), for proxies that block WebSockets. Output comes
  *   as `data` events holding a JSON string; control as `login`/`logout`
- *   events holding their JSON.
+ *   events holding their JSON. An `expired` event comes last when the visit is
+ *   no longer signed in, as close code 4001 does on a WebSocket.
  *
  * `fixtures/messages.json` holds representative messages; the Rust server's
  * tests read the same file.
@@ -22,7 +23,7 @@ export interface TerminalDimensions {
 export type ClientControl = { type: 'resize'; cols: number; rows: number } | { type: 'commit'; size: number };
 
 /** A control message the server sends. */
-export type ServerControl = { type: 'login' } | { type: 'logout' };
+export type ServerControl = { type: 'login' } | { type: 'logout'; reason?: string };
 
 /** The names the server's control messages go by, as event-stream events too. */
 export const serverControlTypes = ['login', 'logout'] as const satisfies ServerControl['type'][];
@@ -45,7 +46,8 @@ export interface ServerToClientEvents {
   connect(): void;
   data(data: string): void;
   login(): void;
-  logout(): void;
+  /** The session is over, for `reason` unless its program ended. */
+  logout(reason?: string): void;
   disconnect(reason?: string): void;
 }
 
@@ -58,8 +60,11 @@ export function parseServerControl(json: string): ServerControl | undefined {
     return undefined;
   }
   if (typeof message !== 'object' || message === null || !('type' in message)) return undefined;
-  const { type } = message;
-  return serverControlTypes.find((known) => known === type) === undefined ? undefined : ({ type } as ServerControl);
+  if (message.type === 'login') return { type: 'login' };
+  if (message.type !== 'logout') return undefined;
+  return 'reason' in message && typeof message.reason === 'string'
+    ? { type: 'logout', reason: message.reason }
+    : { type: 'logout' };
 }
 
 /**

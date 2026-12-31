@@ -3,9 +3,12 @@ import { expect } from 'chai';
 import 'mocha';
 
 import {
-  basePath,
+  AUTH_REQUIRED,
+  REQUEST_REFUSED,
   BUSY_RETRY_MS,
   connect,
+  EventStreamParser,
+  isDropped,
   OPEN_TIMEOUT_MS,
   type Transport,
   type TransportEnvironment,
@@ -34,7 +37,10 @@ class FakeWebSocket extends FakeTarget {
   closed = false;
   readonly sent: unknown[] = [];
 
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols?: string[],
+  ) {
     super();
     FakeWebSocket.opened.push(this);
   }
@@ -127,7 +133,7 @@ function record(transport: Transport) {
   transport.on('connect', () => seen.push(['connect']));
   transport.on('data', (data) => seen.push(['data', data]));
   transport.on('login', () => seen.push(['login']));
-  transport.on('logout', () => seen.push(['logout']));
+  transport.on('logout', (reason) => seen.push(['logout', reason]));
   transport.on('disconnect', (reason) => seen.push(['disconnect', reason]));
   return seen;
 }
@@ -140,10 +146,7 @@ function text(body: BodyInit | null | undefined): string {
 }
 
 describe('terminal transport', () => {
-  it('finds the base path and the mode from the page', () => {
-    expect(basePath('/wetty/ssh/bob')).to.equal('/wetty');
-    expect(basePath('/wetty/')).to.equal('/wetty');
-    expect(basePath('/')).to.equal('');
+  it('finds the mode from the page', () => {
     expect(transportMode('sse')).to.equal('sse');
     expect(transportMode('websocket')).to.equal('websocket');
     expect(transportMode(undefined)).to.equal('auto');
@@ -205,13 +208,13 @@ describe('terminal transport', () => {
       source().event('data', '"hello\\r\\n"');
       source().event('data', 'not json');
       source().event('login', '{"type":"login"}');
-      source().event('logout', '{"type":"logout"}');
+      source().event('logout', '{"type":"logout","reason":"ssh: refused"}');
       source().fire('error');
       expect(seen).to.deep.equal([
         ['connect'],
         ['data', 'hello\r\n'],
         ['login'],
-        ['logout'],
+        ['logout', 'ssh: refused'],
         ['disconnect', 'Connection lost'],
       ]);
       expect(source().closed).to.equal(true);
@@ -260,6 +263,153 @@ describe('terminal transport', () => {
     });
   });
 
+  describe('authorized connections', () => {
+    it('sends the credential only as a fixed WebSocket subprotocol and encodes selectors', () => {
+      const { env } = environment();
+      const transport = connect('/wetty', 'websocket', env, { token: 'abc', sessionId: 's /?', blockId: 'b&1' });
+      expect(socket().protocols).to.deep.equal(['wetty', 'wetty-auth.abc']);
+      expect(socket().url).not.to.contain('abc');
+      const url = new URL(socket().url);
+      expect(url.searchParams.get('session_id')).to.equal('s /?');
+      expect(url.searchParams.get('block_id')).to.equal('b&1');
+      transport.close?.();
+      expect(socket().closed).to.equal(true);
+    });
+
+    it('does not fall back or retry a rejected authorization close', async () => {
+      const { env, fireTimers, posts } = environment();
+      const seen = record(connect('', 'auto', env, { token: 'credential' }));
+      socket().fire('close', { code: 4001, reason: '' });
+      await fireTimers(OPEN_TIMEOUT_MS);
+      expect(seen).to.deep.equal([['disconnect', AUTH_REQUIRED]]);
+      expect(posts).to.have.length(0);
+      expect(FakeEventSource.opened).to.have.length(0);
+    });
+
+    it('treats a heartbeat policy closure as connection loss, not revoked authentication', () => {
+      const { env } = environment();
+      const seen = record(connect('', 'websocket', env, { token: 'a'.repeat(64) }));
+      socket().open();
+      socket().fire('close', { code: 1008, reason: 'no pong within the ping timeout' });
+      expect(seen).to.deep.equal([['connect'], ['disconnect', 'no pong within the ping timeout']]);
+    });
+
+    it('aborts a disposed auto transport before fallback', async () => {
+      const { env, fireTimers, posts } = environment();
+      const transport = connect('', 'auto', env, { token: 'credential' });
+      transport.close?.();
+      await fireTimers(OPEN_TIMEOUT_MS);
+      expect(posts).to.have.length(0);
+      expect(socket().closed).to.equal(true);
+    });
+
+    it('streams incremental UTF-8 SSE and authorizes both POST routes without mixing session tokens', async () => {
+      const { env } = environment();
+      const requests: { url: string; init: RequestInit }[] = [];
+      let stream!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
+      const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        start(controller) {
+          stream = controller;
+        },
+      });
+      env.fetch = (url, init) => {
+        requests.push({ url, init });
+        return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status: 204 });
+      };
+      const transport = connect('/wetty', 'sse', env, { token: 'visit-secret', sessionId: 's1', blockId: 'b1' });
+      const seen = record(transport);
+      await flush();
+      const bytes = new TextEncoder().encode(
+        ': comment\r\nevent: session\r\ndata: routing-token\r\n\r\nevent: data\r\ndata: "é!"\r\n\r\n',
+      );
+      // Byte-by-byte includes split UTF-8, field names and CRLF pairs.
+      for (const byte of bytes) stream.enqueue(new Uint8Array([byte]));
+      await flush();
+      transport.emit('input', 'hello');
+      transport.emit('resize', { rows: 24, cols: 80 });
+      await flush();
+      expect(seen).to.deep.equal([['connect'], ['data', 'é!']]);
+      expect(FakeEventSource.opened).to.have.length(0);
+      expect(requests.map((request) => request.url.split('?')[0])).to.deep.equal([
+        '/wetty/events',
+        '/wetty/input',
+        '/wetty/control',
+      ]);
+      for (const request of requests) {
+        expect(new Headers(request.init.headers).get('Authorization')).to.equal('Bearer visit-secret');
+        expect(request.init.cache).to.equal('no-store');
+        expect(request.url).not.to.contain('visit-secret');
+      }
+      expect(new Headers(requests[1].init.headers).get('X-WeTTY-Session')).to.equal('routing-token');
+      expect(new URL(requests[0].url, 'http://test').searchParams.get('block_id')).to.equal('b1');
+      transport.close?.();
+      expect(requests[0].init.signal?.aborted).to.equal(true);
+      stream.close();
+    });
+
+    it('returns to login only on 401 from either an SSE stream or a POST, with no retries', async () => {
+      for (const [failureRoute, status, reason] of [
+        ['stream', 401, AUTH_REQUIRED],
+        ['post', 401, AUTH_REQUIRED],
+        ['stream', 403, REQUEST_REFUSED],
+        ['post', 403, REQUEST_REFUSED],
+      ] as const) {
+        const { env } = environment();
+        let stream!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
+        const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+          start(controller) {
+            stream = controller;
+          },
+        });
+        let count = 0;
+        env.fetch = (url) => {
+          count += 1;
+          if (failureRoute === 'stream') return Promise.resolve({ status });
+          return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status });
+        };
+        const transport = connect('', 'sse', env, { token: 'visit' });
+        const seen = record(transport);
+        // eslint-disable-next-line no-await-in-loop -- independent rejection scenarios
+        await flush();
+        if (failureRoute === 'post') {
+          stream.enqueue(new TextEncoder().encode('event: session\ndata: route\n\n'));
+          transport.emit('input', 'x');
+          // eslint-disable-next-line no-await-in-loop -- let ordered input POST complete
+          await flush();
+        }
+        expect(seen[seen.length - 1]).to.deep.equal(['disconnect', reason]);
+        expect(count).to.equal(failureRoute === 'stream' ? 1 : 2);
+        transport.close?.();
+        stream.close();
+      }
+    });
+
+    it('returns to login when a live SSE visit is revoked', async () => {
+      const { env } = environment();
+      const events = 'event: session\ndata: route\n\nevent: expired\ndata: Authentication expired\n\n';
+      const { body } = new Response(events);
+      env.fetch = () => Promise.resolve({ status: 200, body });
+      const seen = record(connect('', 'sse', env, { token: 'visit' }));
+      await flush();
+      await flush();
+      expect(seen).to.deep.equal([['connect'], ['disconnect', AUTH_REQUIRED]]);
+    });
+
+    it('parses comments, multiline data, bare CR, empty data, and dispatches only on a blank line', () => {
+      const seen: string[][] = [];
+      const parser = new EventStreamParser((event, data) => {
+        seen.push([event, data]);
+      });
+      parser.push(': ignored\revent: notice\rdata: one\r');
+      parser.push('\ndata: two\r\n\r');
+      parser.push('\ndata:\n\ndata: unfinished');
+      expect(seen).to.deep.equal([
+        ['notice', 'one\ntwo'],
+        ['message', ''],
+      ]);
+    });
+  });
+
   describe('in auto mode', () => {
     it('stays on a WebSocket that opens', async () => {
       const { env, fireTimers } = environment();
@@ -298,5 +448,20 @@ describe('terminal transport', () => {
       expect(seen).to.deep.equal([['connect'], ['disconnect', 'Connection closed']]);
       expect(FakeEventSource.opened).to.have.length(0);
     });
+  });
+
+  it('tells a lost connection from one that ended for good', () => {
+    for (const reason of [undefined, 'Connection lost', 'Connection closed', 'server shutting down']) {
+      expect(isDropped(reason), reason).to.equal(true);
+    }
+    for (const reason of [
+      AUTH_REQUIRED,
+      REQUEST_REFUSED,
+      'Session ended',
+      'session over',
+      'Cannot reach the terminal',
+    ]) {
+      expect(isDropped(reason), reason).to.equal(false);
+    }
   });
 });

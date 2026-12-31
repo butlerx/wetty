@@ -1,68 +1,219 @@
-//! Asking the browser for a username when nothing else names one.
+//! Asking the browser for what a login needs: a username when nothing else names
+//! one, then the SSH server's passwords, codes and passphrases.
 
 use tokio::sync::mpsc;
 
 use super::{Client, Incoming};
-use crate::models::{ClientEvent, SessionEnd};
+use crate::models::{ClientEvent, Dimensions, SessionEnd};
+use crate::services::backends::{Prompter, Terminal};
+use crate::services::commands::escape_username;
 
 /// The longest username accepted, in characters.
 const MAX_USERNAME: usize = 256;
+/// The longest answer to an SSH server's prompt, in characters.
+const MAX_ANSWER: usize = 1024;
+/// The most input kept from before the terminal opened, in bytes.
+const MAX_EARLY_INPUT: usize = 4096;
 const PROMPT: &str = "Enter your username: ";
+const CTRL_C: &[u8] = b"\x03";
+
+/// The username already `named`, or else the one the visitor types. An empty
+/// one is asked for again, unless `optional`: the page's host then decides.
+///
+/// # Errors
+/// As for [`ask`].
+pub async fn settle<C: Client>(
+    client: &C,
+    inbox: &mut mpsc::Receiver<Incoming>,
+    named: Option<String>,
+    optional: bool,
+) -> Result<String, SessionEnd> {
+    if let Some(user) = named.filter(|user| optional || !user.is_empty()) {
+        return Ok(user);
+    }
+    loop {
+        let user = escape_username(&ask(client, inbox).await?);
+        if optional || !user.is_empty() {
+            return Ok(user);
+        }
+    }
+}
 
 /// Prompts for a username, echoing what is typed, until Enter.
 ///
 /// # Errors
 /// The [`SessionEnd`] if the browser leaves, presses Ctrl-C or Ctrl-D, or
 /// types more than [`MAX_USERNAME`] characters.
-pub async fn ask<C: Client>(
+async fn ask<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,
 ) -> Result<String, SessionEnd> {
+    client
+        .data(PROMPT)
+        .map_err(|_| SessionEnd::SocketDisconnect)?;
+    read_line(client, inbox, true, MAX_USERNAME, &mut None).await
+}
+
+/// Reads until Enter. What is typed is never logged, and is shown only if
+/// `echo` is set. The last resize seen is left in `dimensions`.
+async fn read_line<C: Client>(
+    client: &C,
+    inbox: &mut mpsc::Receiver<Incoming>,
+    echo: bool,
+    limit: usize,
+    dimensions: &mut Option<Dimensions>,
+) -> Result<String, SessionEnd> {
     let gone = |_| SessionEnd::SocketDisconnect;
-    client.data(PROMPT).map_err(gone)?;
-    let mut name = String::new();
+    let mut line = String::new();
     loop {
         let text = match inbox.recv().await {
             None | Some(Incoming::Disconnected) => return Err(SessionEnd::SocketDisconnect),
             Some(Incoming::Event(ClientEvent::Input(bytes))) => {
                 String::from_utf8_lossy(&bytes).into_owned()
             }
-            // Resizes and commits mean nothing here.
+            Some(Incoming::Event(ClientEvent::Resize(size))) => {
+                *dimensions = Some(size);
+                continue;
+            }
+            // Commits mean nothing here.
             Some(Incoming::Event(_)) => continue,
         };
-        // Arrow and function keys: escape sequences, not part of a name.
+        // Arrow and function keys: escape sequences, not part of an answer.
         if text.starts_with('\u{1b}') {
             continue;
         }
-        let mut echo = String::new();
+        let mut shown = String::new();
         let outcome = text.chars().find_map(|c| match c {
             '\r' | '\n' => Some(Ok(())),
             '\u{3}' | '\u{4}' => Some(Err(SessionEnd::LoginRejected)),
             '\u{7f}' | '\u{8}' => {
-                if name.pop().is_some() {
-                    echo.push_str("\u{8} \u{8}");
+                if line.pop().is_some() && echo {
+                    shown.push_str("\u{8} \u{8}");
                 }
                 None
             }
             c if c.is_control() => None,
-            _ if name.chars().count() >= MAX_USERNAME => {
-                tracing::warn!("interactive login input exceeded the username limit");
+            _ if line.chars().count() >= limit => {
+                tracing::warn!("interactive login input exceeded the limit");
                 Some(Err(SessionEnd::LoginRejected))
             }
             c => {
-                name.push(c);
-                echo.push(c);
+                line.push(c);
+                if echo {
+                    shown.push(c);
+                }
                 None
             }
         });
         if outcome.is_some() {
-            echo.push_str("\r\n");
+            shown.push_str("\r\n");
         }
-        client.data(&echo).map_err(gone)?;
+        if !shown.is_empty() {
+            client.data(&shown).map_err(gone)?;
+        }
         match outcome {
-            Some(Ok(())) => return Ok(name),
+            Some(Ok(())) => return Ok(line),
             Some(Err(end)) => return Err(end),
             None => {}
+        }
+    }
+}
+
+/// What the browser sent before the terminal was ready for it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Early {
+    input: Vec<u8>,
+    dimensions: Option<Dimensions>,
+}
+
+impl Early {
+    /// Passes it on, now that there is a terminal.
+    pub fn replay(self, terminal: &Terminal) {
+        if let Some(dimensions) = self.dimensions {
+            terminal.resize(dimensions);
+        }
+        if !self.input.is_empty() && terminal.write(self.input).is_err() {
+            tracing::warn!("input typed before the terminal opened was dropped");
+        }
+    }
+}
+
+/// The person at the browser, while an SSH login is in progress.
+pub struct Visitor<'a, C> {
+    client: &'a C,
+    inbox: &'a mut mpsc::Receiver<Incoming>,
+    early: Early,
+}
+
+impl<'a, C: Client> Visitor<'a, C> {
+    pub fn new(client: &'a C, inbox: &'a mut mpsc::Receiver<Incoming>) -> Self {
+        Self::resume(client, inbox, Early::default())
+    }
+
+    /// Goes on after another one, with what the browser had sent by then.
+    pub fn resume(client: &'a C, inbox: &'a mut mpsc::Receiver<Incoming>, early: Early) -> Self {
+        Self {
+            client,
+            inbox,
+            early,
+        }
+    }
+
+    pub fn into_early(self) -> Early {
+        self.early
+    }
+}
+
+impl<C: Client> Prompter for Visitor<'_, C> {
+    fn show(&mut self, text: &str) -> Result<(), SessionEnd> {
+        self.client
+            .data(text)
+            .map_err(|_| SessionEnd::SocketDisconnect)
+    }
+
+    async fn ask(&mut self, prompt: &str, echo: bool) -> Result<String, SessionEnd> {
+        // Keys pressed before the question can't have been the answer to it.
+        self.early.input.clear();
+        self.show(prompt)?;
+        read_line(
+            self.client,
+            self.inbox,
+            echo,
+            MAX_ANSWER,
+            &mut self.early.dimensions,
+        )
+        .await
+    }
+
+    fn size(&self) -> Option<Dimensions> {
+        self.early.dimensions
+    }
+
+    async fn attend<T: Send>(
+        &mut self,
+        work: impl Future<Output = T> + Send,
+    ) -> Result<T, SessionEnd> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut work => return Ok(result),
+                incoming = self.inbox.recv() => match incoming {
+                    None | Some(Incoming::Disconnected) => return Err(SessionEnd::SocketDisconnect),
+                    Some(Incoming::Event(ClientEvent::Input(input))) if input == CTRL_C => {
+                        return Err(SessionEnd::LoginRejected);
+                    }
+                    Some(Incoming::Event(ClientEvent::Input(input))) => {
+                        if self.early.input.len() + input.len() <= MAX_EARLY_INPUT {
+                            self.early.input.extend(input);
+                        }
+                    }
+                    Some(Incoming::Event(ClientEvent::Resize(dimensions))) => {
+                        self.early.dimensions = Some(dimensions);
+                    }
+                    Some(Incoming::Event(ClientEvent::Commit(_))) => {}
+                },
+            }
         }
     }
 }
@@ -70,6 +221,7 @@ pub async fn ask<C: Client>(
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use super::*;
     use crate::services::sessions::Gone;
@@ -85,10 +237,18 @@ mod tests {
         fn login(&self) -> Result<(), Gone> {
             Ok(())
         }
-        fn logout(&self) {}
+        fn logout(&self, _reason: Option<&str>) {}
     }
 
     async fn type_keys(keys: &[&str]) -> (Result<String, SessionEnd>, String) {
+        settle_with(None, false, keys).await
+    }
+
+    async fn settle_with(
+        named: Option<&str>,
+        optional: bool,
+        keys: &[&str],
+    ) -> (Result<String, SessionEnd>, String) {
         let (tx, mut rx) = mpsc::channel(16);
         for key in keys {
             tx.send(Incoming::Event(ClientEvent::Input(key.as_bytes().to_vec())))
@@ -97,7 +257,7 @@ mod tests {
         }
         drop(tx);
         let screen = Screen::default();
-        let result = ask(&screen, &mut rx).await;
+        let result = settle(&screen, &mut rx, named.map(str::to_owned), optional).await;
         (result, screen.0.into_inner().expect("screen lock"))
     }
 
@@ -106,6 +266,29 @@ mod tests {
         let (result, screen) = type_keys(&["a", "l", "ice", "\r"]).await;
         assert_eq!(result, Ok("alice".into()));
         assert_eq!(screen, "Enter your username: alice\r\n");
+    }
+
+    #[tokio::test]
+    async fn an_empty_name_is_asked_for_again() {
+        // The second has no character an account name may contain.
+        let (result, screen) = type_keys(&["\r", "!!\r", "alice\r"]).await;
+        assert_eq!(result, Ok("alice".into()));
+        assert_eq!(
+            screen,
+            "Enter your username: \r\nEnter your username: !!\r\nEnter your username: alice\r\n"
+        );
+        let (result, screen) = settle_with(Some(""), false, &["bob\r"]).await;
+        assert_eq!(result, Ok("bob".into()));
+        assert_eq!(screen, "Enter your username: bob\r\n");
+    }
+
+    #[tokio::test]
+    async fn a_usable_name_is_not_asked_for_and_the_pages_host_needs_none() {
+        let (result, screen) = settle_with(Some("alice"), false, &[]).await;
+        assert_eq!((result, screen.as_str()), (Ok("alice".into()), ""));
+        let (result, screen) = settle_with(None, true, &["\r"]).await;
+        assert_eq!(result, Ok(String::new()));
+        assert_eq!(screen, "Enter your username: \r\n");
     }
 
     #[tokio::test]
@@ -140,5 +323,68 @@ mod tests {
     async fn the_browser_leaving_ends_the_prompt() {
         let (result, _) = type_keys(&["al"]).await;
         assert_eq!(result, Err(SessionEnd::SocketDisconnect));
+    }
+
+    fn input(text: &str) -> Incoming {
+        Incoming::Event(ClientEvent::Input(text.as_bytes().to_vec()))
+    }
+
+    #[tokio::test]
+    async fn a_hidden_answer_is_not_shown_and_earlier_keys_are_not_part_of_it() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let screen = Screen::default();
+        let mut visitor = Visitor::new(&screen, &mut rx);
+        tx.send(input("too early\r")).await.expect("queued");
+        visitor
+            .attend(tokio::time::sleep(Duration::from_millis(50)))
+            .await
+            .expect("still here");
+        tx.send(input("secrex\u{7f}t\r")).await.expect("queued");
+        assert_eq!(visitor.ask("Password: ", false).await, Ok("secret".into()));
+        assert_eq!(visitor.into_early(), Early::default());
+        assert_eq!(
+            screen.0.into_inner().expect("screen lock"),
+            "Password: \r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_ends_when_the_browser_leaves_or_ctrl_c_is_pressed() {
+        for (event, end) in [
+            (Incoming::Disconnected, SessionEnd::SocketDisconnect),
+            (input("\u{3}"), SessionEnd::LoginRejected),
+        ] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let screen = Screen::default();
+            tx.send(event).await.expect("queued");
+            let mut visitor = Visitor::new(&screen, &mut rx);
+            assert_eq!(visitor.attend(std::future::pending::<()>()).await, Err(end));
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_and_resizes_from_before_the_terminal_opened_are_kept_for_it() {
+        let size = Dimensions {
+            cols: 101,
+            rows: 33,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        let screen = Screen::default();
+        tx.send(input("ls\r")).await.expect("queued");
+        tx.send(Incoming::Event(ClientEvent::Resize(size)))
+            .await
+            .expect("queued");
+        let mut visitor = Visitor::new(&screen, &mut rx);
+        visitor
+            .attend(tokio::time::sleep(Duration::from_millis(50)))
+            .await
+            .expect("still here");
+        assert_eq!(
+            visitor.into_early(),
+            Early {
+                input: b"ls\r".to_vec(),
+                dimensions: Some(size)
+            }
+        );
     }
 }

@@ -1,5 +1,6 @@
-export function mobileKeyboard(): void {
-  const screen = document.querySelector('.xterm-screen');
+/** Lets a touch keyboard type into the terminal inside `container`. */
+export function mobileKeyboard(container: ParentNode = document): void {
+  const screen = container.querySelector('.xterm-screen');
   if (screen == null) return;
   screen.setAttribute('contenteditable', 'true');
   screen.setAttribute('spellcheck', 'false');

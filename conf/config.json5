@@ -3,7 +3,6 @@
     host: 'localhost',
     auth: 'password',
     port: 22,
-    knownHosts: '/dev/null',
     allowRemoteHosts: false,
     allowRemoteCommand: false,
   },

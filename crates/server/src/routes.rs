@@ -1,17 +1,20 @@
 //! The HTTP surface: the router, and serving it.
 
 pub mod assets;
+pub mod auth;
 pub mod metrics;
 pub mod pages;
 pub mod problem;
 pub mod terminals;
+pub mod workspace;
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
+use axum_server::tls_rustls::RustlsConfig;
 use http::StatusCode;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
@@ -53,7 +56,26 @@ pub fn router(state: AppState, server: &ServerConfig) -> Router {
     Router::new()
         // Beside the page stack, not in it: its timeout would cut sessions
         // off, and its compression would hold back the event stream.
-        .merge(terminals::routes(&server.base))
+        .merge(
+            Router::new()
+                .merge(terminals::routes(&server.base))
+                .merge(
+                    workspace::routes(&server.base).layer(TimeoutLayer::with_status_code(
+                        StatusCode::REQUEST_TIMEOUT,
+                        REQUEST_TIMEOUT,
+                    )),
+                )
+                .route_layer(from_fn_with_state(
+                    Arc::clone(&state),
+                    middleware::auth_guard::check,
+                )),
+        )
+        .merge(
+            auth::routes(&server.base).layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                REQUEST_TIMEOUT,
+            )),
+        )
         .merge(pages)
         // A browser on another site never reaches a terminal.
         .layer(from_fn_with_state(
@@ -69,7 +91,7 @@ pub fn router(state: AppState, server: &ServerConfig) -> Router {
 /// A bound listener, ready to serve.
 pub enum Listener {
     Tcp(tokio::net::TcpListener),
-    Tls(std::net::TcpListener, axum_server::tls_rustls::RustlsConfig),
+    Tls(TcpListener, RustlsConfig),
     #[cfg(unix)]
     Unix(tokio::net::UnixListener),
 }

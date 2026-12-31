@@ -13,12 +13,25 @@ export interface NativeSshOptions {
   host: string;
   auth: string;
   port: number;
-  knownHosts: string;
+  knownHosts?: string;
   allowRemoteHosts: boolean;
   allowRemoteCommand: boolean;
   pass?: string;
   key?: string;
   config?: string;
+}
+
+export interface NativeAuthOptions {
+  mode?: string;
+  trustedProxies?: string[];
+  sessionTimeout?: number;
+  allowSharedCommand?: boolean;
+}
+
+export interface NativeRexOptions {
+  ownershipFile?: string;
+  shell?: string;
+  userSockets?: { username: string; socket: string }[];
 }
 
 /** Server options, as the addon takes them. */
@@ -35,6 +48,9 @@ export interface NativeServerOptions {
   transport?: string;
   allowedOrigins: string[];
   allowMissingOrigin: boolean;
+  backend: string;
+  rex?: NativeRexOptions;
+  auth?: NativeAuthOptions;
 }
 
 export interface NativeStartOptions {

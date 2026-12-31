@@ -9,7 +9,7 @@
 //! Everything from the browser may be malformed or out of range: each parser
 //! returns `None` for anything unusable, and the caller drops it.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Most terminal input accepted in one message, in bytes: large pastes keep working.
 pub const MAX_TERMINAL_INPUT_BYTES: usize = 1_000_000;
@@ -63,31 +63,36 @@ enum Control {
 }
 
 /// A control message the server sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerControl {
     /// The terminal is ready.
     Login,
     /// The session is over.
-    Logout,
+    Logout {
+        /// Why, when it isn't that its program ended.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 impl ServerControl {
     /// The message's name: the SSE event, and the JSON `type`.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub const fn name(&self) -> &'static str {
         match self {
             Self::Login => "login",
-            Self::Logout => "logout",
+            Self::Logout { .. } => "logout",
         }
     }
 
     /// The message as a WebSocket text frame.
+    ///
+    /// # Panics
+    /// Never: a name and a reason are always valid JSON.
     #[must_use]
-    pub const fn json(self) -> &'static str {
-        match self {
-            Self::Login => r#"{"type":"login"}"#,
-            Self::Logout => r#"{"type":"logout"}"#,
-        }
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("a name and a reason are always valid JSON")
     }
 }
 
@@ -147,6 +152,16 @@ mod tests {
         ClientEvent::control(json.as_bytes())
     }
 
+    fn server_messages() -> [ServerControl; 3] {
+        [
+            ServerControl::Login,
+            ServerControl::Logout { reason: None },
+            ServerControl::Logout {
+                reason: Some("ssh: connect to host db port 22: Connection refused".into()),
+            },
+        ]
+    }
+
     #[test]
     fn the_shared_contract_parses() {
         let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -158,9 +173,9 @@ mod tests {
         let input = contract["clientToServer"]["input"][0].as_str().unwrap();
         assert!(ClientEvent::input(input.as_bytes().to_vec()).is_some());
 
-        let server: Vec<Value> = [ServerControl::Login, ServerControl::Logout]
+        let server: Vec<Value> = server_messages()
             .iter()
-            .map(|message| serde_json::from_str(message.json()).unwrap())
+            .map(|message| serde_json::from_str(&message.json()).unwrap())
             .collect();
         assert_eq!(
             contract["serverToClient"]["control"].as_array().unwrap(),
@@ -170,8 +185,8 @@ mod tests {
 
     #[test]
     fn server_control_names_match_their_json_type() {
-        for message in [ServerControl::Login, ServerControl::Logout] {
-            let json: Value = serde_json::from_str(message.json()).unwrap();
+        for message in server_messages() {
+            let json: Value = serde_json::from_str(&message.json()).unwrap();
             assert_eq!(json["type"], message.name());
         }
     }

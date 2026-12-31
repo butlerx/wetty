@@ -6,7 +6,8 @@ export interface SSH {
   host: string;
   auth: string;
   port: number;
-  knownHosts: string;
+  /** Unset remembers each host's first key. */
+  knownHosts?: string;
   allowRemoteHosts: boolean;
   allowRemoteCommand: boolean;
   pass?: string;
@@ -24,8 +25,24 @@ export interface SSLBuffer {
   cert?: Buffer;
 }
 
+export interface Authentication {
+  /** Unset means `proxy` for Rex, and `disabled` otherwise. */
+  mode?: 'proxy' | 'disabled';
+  trustedProxies?: string[];
+  /** Absolute browser-visit lifetime, in seconds. */
+  sessionTimeout?: number;
+  /** Let every signed-in user run a custom PTY command as WeTTY's own account. */
+  allowSharedCommand?: boolean;
+}
+
+export interface Rex {
+  ownershipFile?: string;
+  /** The shell new tabs and panes run. Each account's own when unset. */
+  shell?: string;
+  userSockets?: Record<string, string>;
+}
+
 export interface Server {
-  [s: string]: string | number | boolean | string[] | undefined;
   port: number;
   host: string;
   socket: string | boolean;
@@ -40,6 +57,11 @@ export interface Server {
   transport?: string;
   allowedOrigins?: string[];
   allowMissingOrigin?: boolean;
+  /** `auto`, the default, runs `login` for root on localhost and SSH otherwise. */
+  backend?: 'auto' | 'pty' | 'ssh' | 'rex';
+  rex?: Rex;
+  /** Browser authentication settings, independent of backend credentials. */
+  auth?: Authentication;
 }
 
 export interface Config {

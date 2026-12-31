@@ -21,7 +21,6 @@ block WebSockets.
 
 - node `^22.23.4 || ^24.22.1 || >=26.12.1` — only the Node lines that carry the fix for the Brotli decoder RCE
   (CVE-2026-111497); 18, 20, 23 and 25 are EOL and never get it
-- an `ssh` client (OpenSSH), and `sshpass` if you use `--ssh-pass`
 - one of the platforms WeTTY ships a prebuilt server for, installed automatically with the package:
   - Linux x64, arm64 or armv7, with glibc 2.17 or later, or musl (Alpine)
   - macOS x64 or arm64
@@ -145,6 +144,8 @@ Check out the [docs](https://github.com/butlerx/wetty/tree/main/docs)
 - [HTTPS Support](https://butlerx.github.io/wetty/https)
   - [Using NGINX](https://butlerx.github.io/wetty/nginx)
   - [Using Apache](https://butlerx.github.io/wetty/apache)
+- [Signing In Through a Proxy](https://butlerx.github.io/wetty/proxy-auth)
+- [Running on a Tailnet](https://butlerx.github.io/wetty/tailscale)
 - [Automatic Login](https://butlerx.github.io/wetty/auto-login)
 - [Downloading Files](https://butlerx.github.io/wetty/downloading-files)
 

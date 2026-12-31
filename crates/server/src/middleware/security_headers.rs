@@ -132,6 +132,7 @@ pub async fn apply(State(state): State<Arc<AppState>>, request: Request, next: N
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Origin;
 
     fn headers(policy: &SecurityHeaders, host: &str) -> http::HeaderMap {
         let mut response = Response::default();
@@ -191,7 +192,7 @@ mod tests {
     #[test]
     fn listed_frame_ancestors_join_the_page_origin() {
         let origins = ["https://portal.example.com", "http://localhost:8080"]
-            .map(|origin| crate::models::Origin::parse(origin).expect("valid"));
+            .map(|origin| Origin::parse(origin).expect("valid"));
         let headers = headers(
             &SecurityHeaders::new(&Framing::Origins(origins.to_vec()), false),
             "h",

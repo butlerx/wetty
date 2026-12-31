@@ -261,6 +261,20 @@ describe('browser terminal session lifecycle', () => {
     controller.dispose();
   });
 
+  it('reports each disconnect once, before and after the session starts', () => {
+    const { term } = createTerminalHarness();
+    for (const connects of [false, true]) {
+      const harness = createSessionHarness([term]);
+      const showDisconnected = sinon.spy();
+      const controller = createSessionController({ ...harness.dependencies, showDisconnected });
+      if (connects) harness.socket.trigger('connect');
+      harness.socket.trigger('disconnect', 'gone');
+      expect(showDisconnected.args).to.deep.equal([['gone']]);
+      controller.dispose();
+      expect(harness.socket.listenerCount('disconnect')).to.equal(0);
+    }
+  });
+
   it('releases earlier subscriptions when later initialization fails', () => {
     const firstListenerDispose = sinon.spy();
     const term = {

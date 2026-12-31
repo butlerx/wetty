@@ -2,8 +2,8 @@
 
 WeTTY can be installed from source or from npm.
 
-The only prerequisite is [mise](https://mise.jdx.dev/getting-started.html). It installs the pinned Node, pnpm, Rust and
-the other tools the build uses, so you don't need any of them installed already.
+[mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. See
+[backend and authentication setup](backends.md) before running it.
 
 To install from source run:
 
@@ -21,8 +21,8 @@ To run WeTTY in dev mode you can run `mise run dev`.
 
 WeTTY will then be served from `http://localhost:3000` on your machine.
 
-The server will be using the [`conf/config.json5`](../conf/config.json5) config file and be pointing at `localhost` on
-port `22`.
+The server uses [`conf/config.json5`](../conf/config.json5). It opens an SSH terminal to this machine, or `login` when
+run as root; see [terminal backends](backends.md).
 
 The sample config explicitly allows `http://localhost:3000`. Update `server.allowedOrigins` if you access the
 development server through another hostname or port. Production deployments must configure their browser-facing origins
@@ -38,6 +38,20 @@ Building needs a Rust toolchain as well as Node: the HTTP and terminal server is
 
 The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and
 `crates/server` is the Rust server, each with its own tasks. `mise tasks --all` lists them.
+
+### Rex backend
+
+The Rex backend needs root, sign-in through a proxy, and an account per user, so there is a container setup for it:
+
+```sh
+docker compose -f containers/compose.rex.yaml up --build
+```
+
+Open `http://localhost:3001` and sign in as `alice` or `bob`; each password is the same as the name. Each has an account
+with its own Rex server. Run the command again after a change to rebuild and restart WeTTY. That, like `down`, deletes
+the accounts' sessions and files.
+
+To change to the other user, sign out and in again.
 
 ## Source Ownership
 
@@ -94,6 +108,10 @@ release workflow can publish it.
 
 The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
 `cargo zigbuild`.
+
+Define project-owned Rust errors with `thiserror::Error`, concrete variants, and typed sources. Preserve structured
+errors until the HTTP or NAPI boundary; do not erase causes into arbitrary strings or `Box<dyn Error>`. Value and
+lifecycle enums are not errors and should use ordinary formatting traits.
 
 Lifecycle state should follow the same pattern across runtimes: keep a small discriminated state inside a functional
 closure, expose named transitions, and make disposal idempotent. Use string-literal `status` unions instead of runtime

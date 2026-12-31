@@ -2,16 +2,31 @@ import { readFile } from 'node:fs/promises';
 import path from 'path';
 import JSON5 from 'json5';
 import { sshDefault, serverDefault, forceSSHDefault, defaultCommand, defaultLogLevel } from './defaults.js';
-import type { Config, SSH, Server, SSL } from './types.js';
+import type { Authentication, Config, Rex, SSH, Server, SSL } from './types.js';
 import type winston from 'winston';
 import type { Arguments } from 'yargs';
 
-type confValue = boolean | string | number | string[] | undefined | SSH | Server | SSL;
+type confValue =
+  boolean | string | number | string[] | Record<string, string> | undefined | Authentication | Rex | SSH | Server | SSL;
 
 const cloneSSH = (ssh: SSH): SSH => ({ ...ssh });
 const cloneServer = (server: Server): Server => ({
   ...server,
   allowedOrigins: server.allowedOrigins === undefined ? undefined : [...server.allowedOrigins],
+  auth:
+    server.auth === undefined
+      ? undefined
+      : {
+          ...server.auth,
+          trustedProxies: server.auth.trustedProxies === undefined ? undefined : [...server.auth.trustedProxies],
+        },
+  rex:
+    server.rex === undefined
+      ? undefined
+      : {
+          ...server.rex,
+          userSockets: server.rex.userSockets === undefined ? undefined : { ...server.rex.userSockets },
+        },
 });
 
 /**
@@ -67,7 +82,12 @@ export async function loadConfigFile(filepath?: string): Promise<Config> {
   }> = JSON5.parse(content.toString());
   return {
     ssh: cloneSSH({ ...sshDefault, ...parsed.ssh }),
-    server: cloneServer({ ...serverDefault, ...parsed.server }),
+    server: cloneServer({
+      ...serverDefault,
+      ...parsed.server,
+      auth: { ...serverDefault.auth, ...parsed.server?.auth },
+      rex: { ...serverDefault.rex, ...parsed.server?.rex },
+    }),
     command: parsed.command ?? defaultCommand,
     forceSSH: parsed.forceSSH === undefined ? forceSSHDefault : ensureBoolean(parsed.forceSSH),
     ssl: parsed.ssl,
@@ -83,10 +103,10 @@ export async function loadConfigFile(filepath?: string): Promise<Config> {
  * @returns merged object
  *
  */
-const objectAssign = (target: SSH | Server, source: Record<string, confValue>): SSH | Server =>
-  Object.fromEntries(
-    Object.entries(source).map(([key, value]) => [key, source[key] === undefined ? target[key] : value]),
-  ) as SSH | Server;
+const objectAssign = <T extends object>(target: T, source: Record<string, confValue>): T => ({
+  ...target,
+  ...Object.fromEntries(Object.entries(source).filter(([, value]) => value !== undefined)),
+});
 
 /**
  * Merge CLI arguments with config object
@@ -102,7 +122,7 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
     cert: opts['ssl-cert'] as string | undefined,
     ...config.ssl,
   };
-  const ssh = objectAssign(config.ssh, {
+  const ssh = objectAssign<SSH>(config.ssh, {
     user: opts['ssh-user'],
     host: opts['ssh-host'],
     auth: opts['ssh-auth'],
@@ -113,9 +133,9 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
     allowRemoteCommand: opts['allow-remote-command'],
     config: opts['ssh-config'],
     knownHosts: opts['known-hosts'],
-  } as Record<string, confValue>) as SSH;
+  } as Record<string, confValue>);
   const server = cloneServer(
-    objectAssign(config.server, {
+    objectAssign<Server>(config.server, {
       base: opts.base,
       host: opts.host,
       socket: opts.socket,
@@ -128,7 +148,18 @@ export function mergeCliConf(opts: Arguments, config: Config): Config {
       transport: opts.transport,
       allowedOrigins: opts['allowed-origin'],
       allowMissingOrigin: opts['allow-missing-origin'],
-    } as Record<string, confValue>) as Server,
+      backend: opts.backend,
+      rex: objectAssign<Rex>(config.server.rex ?? {}, {
+        ownershipFile: opts['rex-ownership-file'],
+        shell: opts['rex-shell'],
+      } as Record<string, confValue>),
+      auth: objectAssign<Authentication>(config.server.auth ?? {}, {
+        mode: opts['auth-mode'],
+        trustedProxies: opts['trusted-proxy'],
+        sessionTimeout: opts['auth-session-timeout'],
+        allowSharedCommand: opts['allow-shared-command'],
+      } as Record<string, confValue>),
+    } as Record<string, confValue>),
   );
   return {
     ssh,
