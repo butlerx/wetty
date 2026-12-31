@@ -1,3 +1,4 @@
+import { defaultOptions, loadOptions } from '../load';
 import type { Term } from '../index';
 import type { Options } from '../options';
 import type { Terminal } from '@xterm/xterm';
@@ -24,5 +25,15 @@ export function applySettings(term: Term, options: Options): boolean {
   } catch (error) {
     console.error('Configuration Error', error); // eslint-disable-line no-console
     return false;
+  }
+}
+
+/** Gives a new terminal the saved options, or the defaults when it refuses them: it has to open for them to be changed. */
+export function restoreOptions(term: Parameters<typeof setOptions>[0]): void {
+  try {
+    setOptions(term, loadOptions());
+  } catch (error) {
+    console.error('Configuration Error', error); // eslint-disable-line no-console
+    setOptions(term, defaultOptions);
   }
 }
