@@ -40,8 +40,6 @@ flag `--ssh-port`.
 
 If you'd prefer an HTTP base prefix other than `/`, you can specify that with `--base`.
 
-**Do not set this to `/ssh/${something}`, as this will break username matching code.**
-
 ## Allowed WebSocket Origins
 
 Name every browser origin users open WeTTY from with `--allowed-origin`, `ALLOWEDORIGINS`, or `server.allowedOrigins` in

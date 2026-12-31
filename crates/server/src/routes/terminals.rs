@@ -219,13 +219,16 @@ impl FromRequestParts<Arc<AppState>> for Browser {
                 })
                 .unwrap_or_default();
             let connection = Connection {
-                referer: page(parts.uri.query()).or_else(|| {
-                    parts
-                        .headers
-                        .get("referer")
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned)
-                }),
+                referer: page(parts.uri.query())
+                    .or_else(|| {
+                        parts
+                            .headers
+                            .get("referer")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned)
+                    })
+                    // Or a base of `/ssh/prod` would read as a page naming the user `prod`.
+                    .map(|url| state.page().base().strip_from(&url)),
                 remote_address: peer.map(|peer| peer.ip()),
                 remote_user,
                 // Identity comes from AuthService, never a browser-provided username header.

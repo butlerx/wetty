@@ -16,7 +16,7 @@ import './wetty/serviceWorker';
 import { terminal, type Term } from './wetty/term/index';
 import { createSessionController } from './wetty/term/session';
 import { resetTitle } from './wetty/title';
-import { AUTH_REQUIRED, basePath, browserEnvironment, connect, transportMode } from './wetty/transport';
+import { AUTH_REQUIRED, browserEnvironment, connect, transportMode } from './wetty/transport';
 import { mountWorkspace, type WorkspacePane } from './wetty/workspace';
 
 library.add(faCogs, faKeyboard);
@@ -24,7 +24,8 @@ dom.watch();
 
 const root = document.getElementById('app');
 const notifier = new Notifier();
-const base = basePath(window.location.pathname);
+// From the server: a base path may itself look like `/ssh/<user>`.
+const base = document.body.dataset.base ?? '';
 const mode = transportMode(document.body.dataset.transport);
 let disposeUI: (() => void) | undefined;
 let unloading = false;

@@ -5,7 +5,6 @@ import 'mocha';
 import {
   AUTH_REQUIRED,
   REQUEST_REFUSED,
-  basePath,
   BUSY_RETRY_MS,
   connect,
   EventStreamParser,
@@ -146,10 +145,7 @@ function text(body: BodyInit | null | undefined): string {
 }
 
 describe('terminal transport', () => {
-  it('finds the base path and the mode from the page', () => {
-    expect(basePath('/wetty/ssh/bob')).to.equal('/wetty');
-    expect(basePath('/wetty/')).to.equal('/wetty');
-    expect(basePath('/')).to.equal('');
+  it('finds the mode from the page', () => {
     expect(transportMode('sse')).to.equal('sse');
     expect(transportMode('websocket')).to.equal('websocket');
     expect(transportMode(undefined)).to.equal('auto');

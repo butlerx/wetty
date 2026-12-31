@@ -19,8 +19,12 @@ use crate::{ORIGIN, command_config, server_config};
 const WAIT: Duration = Duration::from_secs(10);
 
 async fn server(user: Option<&str>) -> Running {
+    server_under("/", user).await
+}
+
+async fn server_under(base: &str, user: Option<&str>) -> Running {
     wetty_server::start(StartConfig {
-        server: server_config("/"),
+        server: server_config(base),
         commands: command_config(user),
         backend: Backend::Auto,
         rex: RexConfig::default(),
@@ -178,6 +182,24 @@ mod websocket {
         assert!(
             output.to_lowercase().contains("connection refused"),
             "{output}"
+        );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn a_base_path_that_looks_like_a_user_page_names_no_user() {
+        let running = server_under("/ssh/prod", None).await;
+        let mut socket = open_path(
+            address(&running),
+            "/ssh/prod/ws?page=%2Fssh%2Fprod",
+            Some(ORIGIN),
+        )
+        .await
+        .expect("allowed origin connects");
+        let prompt = next_seen(&mut seen(&mut socket)).await;
+        assert!(
+            matches!(&prompt, Seen::Data(text) if text.contains("Enter your username: ")),
+            "{prompt:?}"
         );
         running.trigger.fire();
     }

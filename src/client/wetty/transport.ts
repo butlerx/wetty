@@ -76,12 +76,6 @@ interface Channel {
   close(): void;
 }
 
-/** The terminal's base URL path, from the page's: `/wetty/ssh/bob` is `/wetty`. */
-export function basePath(pathname: string): string {
-  const trim = (path: string): string => path.replace(/\/*$/, '');
-  return trim(trim(pathname).replace(/ssh\/[^/]+$/, ''));
-}
-
 /**
  * `?page=` naming the page the terminal is on, path and query. The server
  * reads the user from `/ssh/<user>` and the session's URL options from it;

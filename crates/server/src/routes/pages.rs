@@ -27,7 +27,10 @@ struct IndexTemplate<'a> {
 
 /// The rendered page. The same for every request, so rendered once.
 #[derive(Debug, Clone)]
-pub struct Page(Bytes);
+pub struct Page {
+    html: Bytes,
+    base: BasePath,
+}
 
 impl Page {
     /// Renders the page for `base`, titled `title`.
@@ -59,7 +62,16 @@ impl Page {
             reason = "rendering strings into a string can't fail"
         )]
         let html = template.render().expect("render the terminal page");
-        Self(Bytes::from(html))
+        Self {
+            html: Bytes::from(html),
+            base: base.clone(),
+        }
+    }
+
+    /// The path the page is served under.
+    #[must_use]
+    pub fn base(&self) -> &BasePath {
+        &self.base
     }
 }
 
@@ -72,7 +84,7 @@ pub fn routes(base: &BasePath) -> Router<Arc<AppState>> {
 
 /// The terminal page. A `/ssh/{user}` page names the user; the session reads it from the referer.
 async fn get_page(State(state): State<Arc<AppState>>) -> Html<Bytes> {
-    Html(state.page().0.clone())
+    Html(state.page().html.clone())
 }
 
 #[cfg(test)]
@@ -80,7 +92,7 @@ mod tests {
     use super::*;
 
     fn html(page: &Page) -> &str {
-        std::str::from_utf8(&page.0).expect("utf-8 page")
+        std::str::from_utf8(&page.html).expect("utf-8 page")
     }
 
     #[test]
@@ -94,6 +106,7 @@ mod tests {
         );
         assert!(html(&page).contains(r#"href="/wetty/client/wetty.css""#));
         assert!(html(&page).contains(r#"src="/wetty/client/wetty.js""#));
+        assert!(html(&page).contains(r#"data-base="/wetty""#));
         assert!(!html(&page).contains("dev.js"));
     }
 
@@ -156,6 +169,9 @@ mod tests {
             AssetMode::Production,
             AuthMode::Disabled,
         );
-        assert!(html(&page).contains(r#"<body data-transport="sse" data-auth="disabled">"#));
+        assert!(
+            html(&page)
+                .contains(r#"<body data-transport="sse" data-auth="disabled" data-base="">"#)
+        );
     }
 }
