@@ -20,8 +20,8 @@ COPY crates /usr/src/app/crates
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-target-$TARGETPLATFORM,target=/usr/src/app/target \
     target="$(cat /rust-target)" && \
-    cargo zigbuild --release --locked -p wetty-server --features node --target "$target" && \
-    cp "target/$target/release/libwetty_server.so" /wetty_server.node
+    cargo zigbuild --release --locked -p wetty-node --target "$target" && \
+    cp "target/$target/release/libwetty_node.so" /wetty_server.node
 
 # ---------- Build: the client and the CLI ----------
 FROM --platform=$BUILDPLATFORM node:22.23.4-alpine AS build

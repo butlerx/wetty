@@ -3,12 +3,11 @@
  * @module WeTTy
  *
  * The HTTP and terminal server is written in Rust (`crates/server`) and
- * loaded as a native addon; this module keeps the JavaScript API.
+ * loaded as a native addon (`crates/node`); this module keeps the JavaScript API.
  */
-import { sshDefault, serverDefault, forceSSHDefault, defaultCommand } from './server/config/defaults.js';
 import { isDev } from './server/config/environment.js';
 import { buildDir, loadAddon } from './server/native/addon.js';
-import { level } from './server/observability/logger.js';
+import { defaultLogLevel } from './server/observability/logger.js';
 import type { SSH, SSL, Server } from './server/config/types.js';
 import type { ServerHandle } from './server/native/addon.js';
 
@@ -16,61 +15,28 @@ export * from './server/config/types.js';
 export type { ServerHandle } from './server/native/addon.js';
 export { logger as getLogger } from './server/observability/logger.js';
 
-const optional = (value: string | undefined): string | undefined => (value === '' ? undefined : value);
-
 /**
  * Starts WeTTy Server
+ *
+ * A setting left out comes from the environment, such as `SSHHOST` or
+ * `ALLOWEDORIGINS`, and otherwise has its default.
  * @name startServer
  * @returns Promise that resolves once the server is listening
  */
 export const start = (
-  ssh: SSH = sshDefault,
-  serverConf: Server = serverDefault,
-  command: string = defaultCommand,
-  forcessh: boolean = forceSSHDefault,
+  ssh?: SSH,
+  serverConf?: Server,
+  command?: string,
+  forcessh?: boolean,
   ssl?: SSL,
 ): Promise<ServerHandle> =>
   loadAddon().start({
-    ssh: {
-      user: ssh.user,
-      host: ssh.host,
-      auth: ssh.auth,
-      port: ssh.port,
-      knownHosts: ssh.knownHosts,
-      allowRemoteHosts: ssh.allowRemoteHosts,
-      allowRemoteCommand: ssh.allowRemoteCommand,
-      pass: optional(ssh.pass),
-      key: optional(ssh.key),
-      config: optional(ssh.config),
-    },
-    server: {
-      base: serverConf.base,
-      port: serverConf.port,
-      host: serverConf.host,
-      socket: typeof serverConf.socket === 'string' ? optional(serverConf.socket) : undefined,
-      title: serverConf.title,
-      allowIframe: serverConf.allowIframe,
-      frameAncestors: serverConf.frameAncestors ?? [],
-      pingInterval: serverConf.pingInterval,
-      pingTimeout: serverConf.pingTimeout,
-      transport: serverConf.transport,
-      allowedOrigins: serverConf.allowedOrigins ?? [],
-      allowMissingOrigin: serverConf.allowMissingOrigin ?? false,
-      backend: serverConf.backend ?? 'auto',
-      rex: {
-        ownershipFile: serverConf.rex?.ownershipFile,
-        shell: serverConf.rex?.shell,
-        userSockets: Object.entries(serverConf.rex?.userSockets ?? {}).map(([username, socket]) => ({
-          username,
-          socket,
-        })),
-      },
-      auth: serverConf.auth,
-    },
+    ssh,
+    server: serverConf,
     command,
     forceSsh: forcessh,
     ssl,
-    logLevel: level(),
+    logLevel: defaultLogLevel,
     buildDir,
     development: isDev,
   });

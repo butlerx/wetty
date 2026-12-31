@@ -1,19 +1,20 @@
 //! The `WeTTY` server: HTTP pages, and a terminal per browser over a
 //! WebSocket or an event stream.
 //!
-//! Node.js loads it as a native addon ([`node`]); [`start`] is the same entry
-//! point without Node, for tests.
+//! `crates/cli` makes it the standalone `wetty` program and `crates/node` a
+//! Node.js addon. Both run the `wetty` command, [`cli::run`]; [`start`] starts
+//! a server from code.
 
+pub mod cli;
 pub mod config;
 pub mod error;
 pub mod metrics;
 pub mod middleware;
 pub mod models;
-#[cfg(feature = "node")]
-pub mod node;
 mod random;
 pub mod routes;
 pub mod services;
+pub mod settings;
 pub mod shutdown;
 pub mod state;
 pub mod telemetry;
@@ -266,7 +267,7 @@ async fn bind(server: &ServerConfig, signs_in: bool) -> Result<Listener, Error> 
         }
         #[cfg(unix)]
         (Listen::Unix(path), None) => {
-            remove_stale_socket(path);
+            remove_socket(path);
             bind_socket(path, signs_in)
                 .map(Listener::Unix)
                 .map_err(|source| Error::Bind {
@@ -344,9 +345,9 @@ fn bind_socket(path: &Path, private: bool) -> io::Result<tokio::net::UnixListene
     tokio::net::UnixListener::from_std(socket.into())
 }
 
-/// Removes a socket file left by a previous run. Anything else at the path is left alone.
+/// Removes the socket file a server listened on. Anything else at the path is left alone.
 #[cfg(unix)]
-fn remove_stale_socket(path: &Path) {
+pub fn remove_socket(path: &Path) {
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
         let _ = std::fs::remove_file(path);
     }

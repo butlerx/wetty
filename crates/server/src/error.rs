@@ -32,7 +32,8 @@ pub enum Error {
 
 /// An error and its causes as one line, for the operator. A cause that the
 /// text before it already includes isn't repeated.
-pub(crate) fn describe(error: &(dyn StdError + 'static)) -> String {
+#[must_use]
+pub fn describe(error: &(dyn StdError + 'static)) -> String {
     successors(error.source(), |&error| error.source())
         .map(ToString::to_string)
         .fold(error.to_string(), |text, cause| {

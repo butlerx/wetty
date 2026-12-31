@@ -1,66 +1,21 @@
 /**
- * Loads the Rust server, the native addon built from `crates/server`.
+ * Loads the Rust server, the native addon built from `crates/node`.
  */
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findUpSync } from 'find-up';
+import type { SSH, SSL, Server } from '../config/types.js';
 
-/** SSH options, as the addon takes them. */
-export interface NativeSshOptions {
-  user: string;
-  host: string;
-  auth: string;
-  port: number;
-  knownHosts?: string;
-  allowRemoteHosts: boolean;
-  allowRemoteCommand: boolean;
-  pass?: string;
-  key?: string;
-  config?: string;
-}
-
-export interface NativeAuthOptions {
-  mode?: string;
-  trustedProxies?: string[];
-  header?: string;
-  users?: Record<string, string>;
-  sessionTimeout?: number;
-  allowSharedCommand?: boolean;
-}
-
-export interface NativeRexOptions {
-  ownershipFile?: string;
-  shell?: string;
-  userSockets?: { username: string; socket: string }[];
-}
-
-/** Server options, as the addon takes them. */
-export interface NativeServerOptions {
-  base: string;
-  port: number;
-  host: string;
-  socket?: string;
-  title: string;
-  allowIframe: boolean;
-  frameAncestors: string[];
-  pingInterval?: number;
-  pingTimeout?: number;
-  transport?: string;
-  allowedOrigins: string[];
-  allowMissingOrigin: boolean;
-  backend: string;
-  rex?: NativeRexOptions;
-  auth?: NativeAuthOptions;
-}
-
+/** What the addon's `start` takes. */
 export interface NativeStartOptions {
-  ssh: NativeSshOptions;
-  server: NativeServerOptions;
-  command: string;
-  forceSsh: boolean;
-  ssl?: { key: string; cert: string };
+  /** Each of these comes from the environment when missing. */
+  ssh?: SSH;
+  server?: Server;
+  command?: string;
+  forceSsh?: boolean;
+  ssl?: SSL;
   logLevel: string;
   buildDir: string;
   development: boolean;
@@ -75,6 +30,8 @@ export interface ServerHandle {
 }
 
 interface Addon {
+  /** Runs the `wetty` command until it stops, and resolves to its exit code. */
+  cli(args: string[], version: string, buildDir: string): Promise<number>;
   start(options: NativeStartOptions): Promise<ServerHandle>;
 }
 

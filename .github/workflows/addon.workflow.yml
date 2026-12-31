@@ -83,7 +83,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           FLAGS: ${{ matrix.flags }}
           OUT: ${{ runner.temp }}/addon/wetty_server.node
-        run: mise run //crates/server:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
+        run: mise run //crates/node:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

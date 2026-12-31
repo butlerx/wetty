@@ -1,5 +1,10 @@
 import 'mocha';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { expect } from 'chai';
 
 const runCli = (args: string[], env: NodeJS.ProcessEnv = {}) =>
@@ -19,7 +24,7 @@ describe('CLI origin configuration', () => {
     const result = runCli(['--host', '127.0.0.1', '--port', '0']);
     expect(result.error).to.equal(undefined);
     expect(result.status).to.equal(1);
-    expect(result.stdout).to.include('Configure at least one allowed origin');
+    expect(result.stderr).to.include('Configure at least one allowed origin');
     expect(result.stdout).not.to.include('Server started');
   });
 
@@ -27,7 +32,7 @@ describe('CLI origin configuration', () => {
     const result = runCli(['--host', '127.0.0.1', '--port', '0', '--allowed-origin', 'https://terminal.example/path']);
     expect(result.error).to.equal(undefined);
     expect(result.status).to.equal(1);
-    expect(result.stdout).to.include('Invalid allowed origin');
+    expect(result.stderr).to.include('Invalid allowed origin');
     expect(result.stdout).not.to.include('Server started');
   });
 
@@ -35,8 +40,8 @@ describe('CLI origin configuration', () => {
     it(`refuses --port ${port} rather than choosing another port`, () => {
       const result = runCli(['--host', '127.0.0.1', `--port=${port}`, '--allowed-origin', 'http://localhost:3000']);
       expect(result.error).to.equal(undefined);
-      expect(result.status).to.equal(1);
-      expect(result.stdout).to.include('is not a port number: use 0 to 65535');
+      expect(result.status).to.equal(2);
+      expect(result.stderr).to.include('--port <PORT>');
     });
   }
 
@@ -45,7 +50,7 @@ describe('CLI origin configuration', () => {
       const result = runCli(['--host', '127.0.0.1', '--allowed-origin', 'http://localhost:3000'], { PORT: port });
       expect(result.error).to.equal(undefined);
       expect(result.status).to.equal(1);
-      expect(result.stdout).to.include('is not a port number: use 0 to 65535');
+      expect(result.stderr).to.include('is not a port number: use 0 to 65535');
     });
   }
 
@@ -57,8 +62,31 @@ describe('CLI origin configuration', () => {
       const result = runCli(['--port', '0', '--allowed-origin', 'http://localhost:3000', ...args], env);
       expect(result.error).to.equal(undefined);
       expect(result.status).to.equal(1);
-      expect(result.stdout).to.include('is not a header name');
+      expect(result.stderr).to.include('is not a header name');
     });
+  }
+
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    it(`shuts down gracefully on one ${signal}`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'wetty-cli-'));
+      const socket = join(directory, 'wetty.sock');
+      const child = spawn(
+        process.execPath,
+        ['--import', 'tsx', 'src/main.ts', '--socket', socket, '--allowed-origin', 'http://localhost:3000'],
+        { stdio: ['ignore', 'pipe', 'inherit'] },
+      );
+      try {
+        const exited = once(child, 'exit');
+        for await (const line of createInterface(child.stdout)) {
+          if (line.includes('server started')) child.kill(signal);
+        }
+        expect(await exited).to.deep.equal([0, null]);
+        expect(existsSync(socket)).to.equal(false);
+      } finally {
+        child.kill('SIGKILL');
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }).timeout(10_000);
   }
 
   it('prints help without requiring an origin', () => {
@@ -66,5 +94,10 @@ describe('CLI origin configuration', () => {
     expect(result.error).to.equal(undefined);
     expect(result.status).to.equal(0);
     expect(result.stdout).to.include('--allowed-origin');
+  });
+
+  it('reports the package version', () => {
+    const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
+    expect(runCli(['--version']).stdout).to.equal(`wetty ${version}\n`);
   });
 });

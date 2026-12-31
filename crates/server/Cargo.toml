@@ -3,18 +3,10 @@ name                   = "wetty-server"
 version                = "0.1.0"
 edition.workspace      = true
 rust-version.workspace = true
-description            = "The WeTTY HTTP and terminal server, loaded by the Node.js CLI as a native addon"
+description            = "The WeTTY HTTP and terminal server"
 repository.workspace   = true
 license.workspace      = true
 publish                = false
-
-[features]
-node = ["dep:napi", "dep:napi-build", "dep:napi-derive"]
-
-[lib]
-# cdylib: the .node addon Node.js loads. rlib: what tests/ link against.
-crate-type = ["cdylib", "rlib"]
-name       = "wetty_server"
 
 [dependencies]
 # portable-pty exposes anyhow::Error; retain that concrete vendor type as a typed source.
@@ -23,12 +15,14 @@ askama                      = { version = "0.16", default-features = false, feat
 axum                        = { version = "0.8", features = ["macros", "ws"] }
 axum-server                 = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
+clap                        = { version = "4", features = ["derive", "string", "wrap_help"] }
 data-encoding               = "2"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
 glob                        = "0.3"
 hmac                        = "0.13"
 http                        = "1"
+json5                       = "1"
 libc                        = "0.2"
 metrics                     = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
@@ -51,10 +45,6 @@ tracing                     = "0.1"
 tracing-subscriber          = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url                         = "2"
 
-# The Node.js bridge. Only the .node build turns it on (`--features node`):
-# `cargo test` links without Node's C symbols.
-napi                  = { version = "3", default-features = false, features = ["async", "napi6"], optional = true }
-napi-derive           = { version = "3", optional = true }
 opentelemetry         = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp    = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
 opentelemetry_sdk     = { version = "0.33", default-features = false, features = ["trace"] }
@@ -66,9 +56,6 @@ reqwest           = { version = "0.13", default-features = false, features = ["j
 rex-rs            = { version = "0.1", features = ["testing"] }
 tokio             = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
-
-[build-dependencies]
-napi-build = { version = "2", optional = true }
 
 # metrics-process samples the process only on these systems; elsewhere, such as
 # NetBSD, the server builds without process metrics.

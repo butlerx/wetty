@@ -1,7 +1,16 @@
 import 'mocha';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from 'chai';
@@ -9,6 +18,7 @@ import { ESLint } from 'eslint';
 import { JSDOM } from 'jsdom';
 import { compile } from 'sass';
 import { compileAsync } from 'sass-embedded';
+import { platformPackage } from './server/native/addon.js';
 
 const buildModule = pathToFileURL(resolve('build.js')).href;
 const clientOutput = resolve('build/client');
@@ -210,6 +220,12 @@ describe('build process execution', () => {
       );
       expect(api.status, api.stderr).to.equal(0);
       expect(api.stdout.trim()).to.equal('getLogger,start');
+      // The addon ships in the per-platform packages, not in wetty itself.
+      expect(existsSync(resolve(packageRoot, 'build/wetty_server.node'))).to.equal(false);
+      const platformRoot = resolve(packageRoot, 'node_modules', platformPackage());
+      mkdirSync(platformRoot, { recursive: true });
+      writeFileSync(resolve(platformRoot, 'package.json'), '{"main":"wetty_server.node"}');
+      copyFileSync(resolve('build/wetty_server.node'), resolve(platformRoot, 'wetty_server.node'));
       const cli = spawnSync(process.execPath, [resolve(packageRoot, 'build/main.js'), '--help'], {
         encoding: 'utf8',
         timeout: 30_000,
@@ -225,8 +241,6 @@ describe('build process execution', () => {
       ]) {
         expect(existsSync(resolve(packageRoot, asset)), asset).to.equal(true);
       }
-      // The addon ships in the per-platform packages, not in wetty itself.
-      expect(existsSync(resolve(packageRoot, 'build/wetty_server.node'))).to.equal(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

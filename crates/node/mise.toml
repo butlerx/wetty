@@ -1,0 +1,3 @@
+# The Node.js addon, as a mise monorepo project: run its tasks as
+# //crates/node:<task>. //crates/server's test, lint and format cover the whole
+# Cargo workspace, this crate included.

@@ -27,5 +27,8 @@ line in `wetty.conf` file, something like this:
 exec sudo -u root wetty -p 80 >> /var/log/wetty.log 2>&1
 ```
 
+The [standalone program](../README.md#without-nodejs)'s archive has `wetty.service` too. Copy it to
+`/etc/systemd/system`, set `--allowed-origin` in it, and run `systemctl enable --now wetty` as root.
+
 Systemd requires an absolute path for a unit's WorkingDirectory, consequently `$HOME` will need updating to an absolute
 path in the `wetty.service` file.

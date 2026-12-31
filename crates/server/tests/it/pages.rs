@@ -4,7 +4,7 @@ use axum::body::Body;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
-use wetty_server::config::{AuthConfig, AuthMode};
+use wetty_server::config::{AuthConfig, AuthMode, ClientFiles, EmbeddedFile, ServerConfig};
 use wetty_server::middleware::{OriginGuard, SecurityHeaders};
 use wetty_server::routes::terminals::Terminals;
 use wetty_server::routes::{self, pages::Page};
@@ -16,7 +16,10 @@ use wetty_server::state::AppState;
 use crate::{command_config, server_config};
 
 fn app(base: &str) -> axum::Router {
-    let server = server_config(base);
+    app_with(&server_config(base))
+}
+
+fn app_with(server: &ServerConfig) -> axum::Router {
     let state = AppState::builder()
         .sessions(SessionService::new(command_config(None), false))
         .page(Page::new(
@@ -36,7 +39,7 @@ fn app(base: &str) -> axum::Router {
         ))
         .auth(AuthService::new(AuthConfig::default()))
         .build();
-    routes::router(state, &server)
+    routes::router(state, server)
 }
 
 async fn get(app: axum::Router, path: &str) -> http::Response<Body> {
@@ -100,6 +103,60 @@ async fn client_assets_and_the_service_worker_are_served() {
     assert!(text(response).await.contains("console.log"));
     let response = get(app("/wetty"), "/wetty/sw.js").await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// The page stack over an embedded client holding one script and `sw.js`.
+fn embedded_app() -> axum::Router {
+    app_with(&ServerConfig {
+        client: ClientFiles::Embedded(|path| {
+            matches!(path, "client/wetty.js" | "sw.js").then(|| EmbeddedFile {
+                body: b"console.log('embedded');".as_slice().into(),
+                content_type: "text/javascript".into(),
+                sha256: [0xab; 32],
+            })
+        }),
+        ..server_config("/wetty")
+    })
+}
+
+#[tokio::test]
+async fn an_embedded_client_is_served_like_a_directory() {
+    for path in ["/wetty/client/wetty.js", "/wetty/sw.js"] {
+        let response = get(embedded_app(), path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert!(text(response).await.contains("embedded"));
+    }
+    for path in ["/wetty/client/missing.js", "/wetty/client/../sw.js"] {
+        let response = get(embedded_app(), path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_embedded_file_is_not_sent_again() {
+    let first = get(embedded_app(), "/wetty/sw.js").await;
+    let request = |tag: &http::HeaderValue| {
+        Request::get("/wetty/sw.js")
+            .header(header::HOST, "localhost:3000")
+            .header(header::IF_NONE_MATCH, tag)
+            .body(Body::empty())
+            .expect("request")
+    };
+    let again = embedded_app()
+        .oneshot(request(&first.headers()[header::ETAG]))
+        .await
+        .expect("infallible");
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    let changed = embedded_app()
+        .oneshot(request(&http::HeaderValue::from_static("W/\"old\"")))
+        .await
+        .expect("infallible");
+    assert_eq!(changed.status(), StatusCode::OK);
 }
 
 #[tokio::test]

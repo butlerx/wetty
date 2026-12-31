@@ -180,7 +180,7 @@ describe('release source selection', () => {
 
   it('passes the resolved release SHA to publishing and reusable artifact builds', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
-    expect(workflow.match(/ref: \$\{\{ needs\.release-ref\.outputs\.sha \}\}/g)).to.have.length(3);
+    expect(workflow.match(/ref: \$\{\{ needs\.release-ref\.outputs\.sha \}\}/g)).to.have.length(4);
     expect(readFileSync('.github/workflows/addon.workflow.yml', 'utf8')).to.match(/ref: \$\{\{ inputs\.ref \}\}/);
     const docker = readFileSync('.github/workflows/docker.workflow.yml', 'utf8');
     expect(docker.match(/ref: \$\{\{ inputs\.ref \}\}/g)).to.have.length(2);
@@ -191,7 +191,19 @@ describe('release source selection', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
     expect(workflow).to.include("github.event_name == 'workflow_dispatch'");
     expect(workflow).to.include("github.ref == 'refs/heads/main'");
-    expect(workflow.match(/!cancelled\(\) && needs\.release-ref\.result == 'success'/g)).to.have.length(3);
+    expect(workflow.match(/!cancelled\(\) && needs\.release-ref\.result == 'success'/g)).to.have.length(5);
     expect(workflow).to.include("needs.addon.result == 'success'");
+    expect(workflow).to.include("needs.binary.result == 'success'");
+  });
+
+  it('builds the standalone program for every platform the addon is built for', () => {
+    const matrix = (name: string) => {
+      const workflow = readFileSync(`.github/workflows/${name}.workflow.yml`, 'utf8');
+      return [...workflow.matchAll(/- platform: (\S+)\n\s+target: (\S+)/g)].map(
+        ([, platform, target]) => `${platform} ${target}`,
+      );
+    };
+    expect(matrix('addon')).to.have.length(10);
+    expect(matrix('binary')).to.deep.equal(matrix('addon'));
   });
 });

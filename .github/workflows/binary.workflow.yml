@@ -1,0 +1,152 @@
+name: Standalone Binary
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit or tag to build; defaults to the workflow source
+        type: string
+        default: ""
+env:
+  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
+jobs:
+  client:
+    name: Build the browser client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # A release artifact; don't build it from a cache another workflow could have written.
+          cache: false
+
+      - name: Install dependencies
+        run: mise run install
+
+      - name: Build the client
+        run: mise run build:js
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client
+          path: |
+            build/client
+            build/sw.js
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: client
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    # The same platforms as addon.workflow.yml; a test checks that they agree.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds cross-compile with zig; gnu targets link against glibc 2.17 so they run on old distros.
+          - platform: linux-x64-gnu
+            target: x86_64-unknown-linux-gnu.2.17
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: linux-arm64-gnu
+            target: aarch64-unknown-linux-gnu.2.17
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: linux-arm-gnueabihf
+            target: armv7-unknown-linux-gnueabihf.2.17
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: linux-x64-musl
+            target: x86_64-unknown-linux-musl
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: linux-arm64-musl
+            target: aarch64-unknown-linux-musl
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: linux-arm-musleabihf
+            target: armv7-unknown-linux-musleabihf
+            flags: --zig
+            runner: ubuntu-latest
+          # zig cross-compiles the BSDs too. Their arm64 Rust targets are tier 3, with no prebuilt std, and
+          # OpenBSD's x64 target is tier 3 as well: those build from source.
+          - platform: freebsd-x64
+            target: x86_64-unknown-freebsd
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: netbsd-x64
+            target: x86_64-unknown-netbsd
+            flags: --zig
+            runner: ubuntu-latest
+          - platform: darwin-x64
+            target: x86_64-apple-darwin
+            flags: ''
+            runner: macos-latest
+          - platform: darwin-arm64
+            target: aarch64-apple-darwin
+            flags: ''
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # A release artifact; don't build it from a cache another workflow could have written.
+          cache: false
+
+      - name: Download the client
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client
+          path: build
+
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          FLAGS: ${{ matrix.flags }}
+          OUT: ${{ runner.temp }}/package/wetty
+        run: mise run //crates/cli:build "$TARGET" ${FLAGS:+"$FLAGS"} --out "$OUT"
+
+      # The runner can only run its own platform's programs.
+      - name: Check that it runs and serves the client
+        if: ${{ startsWith(matrix.platform, 'linux-x64') || matrix.platform == 'darwin-arm64' }}
+        env:
+          WETTY: ${{ runner.temp }}/package/wetty
+        run: |
+          "$WETTY" --version
+          "$WETTY" --host 127.0.0.1 --port 3999 &
+          trap 'kill %1' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused \
+            --output served.js http://127.0.0.1:3999/client/wetty.js
+          cmp served.js build/client/wetty.js
+
+      - name: Package
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PACKAGE: ${{ runner.temp }}/package
+        run: |
+          cp LICENSE README.md conf/config.json5 conf/wetty.service "$PACKAGE"
+          tar -czf "$RUNNER_TEMP/wetty-$PLATFORM.tar.gz" -C "$PACKAGE" \
+            wetty LICENSE README.md config.json5 wetty.service
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.platform }}
+          path: ${{ runner.temp }}/wetty-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1

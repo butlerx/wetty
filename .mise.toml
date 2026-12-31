@@ -1,7 +1,7 @@
 monorepo_root = true
 
 [monorepo]
-config_roots = ["crates/server"]
+config_roots = ["crates/server", "crates/cli", "crates/node"]
 lockfile     = true
 
 [tools]
@@ -28,7 +28,7 @@ run         = "pnpm install --frozen-lockfile"
 
 [tasks.build]
 description = "Build the client, the CLI and the native server"
-depends     = ["build:js", "//crates/server:build"]
+depends     = ["build:js", "//crates/node:build"]
 alias       = "b"
 
 [tasks."build:js"]
@@ -89,7 +89,7 @@ depends     = ["dev:addon", "dev:js", "dev:serve"]
 quiet       = true
 description = "Build the debug addon, client and CLI once"
 hide        = true
-run         = ["mise run //crates/server:build --debug", "node build.js"]
+run         = ["mise run //crates/node:build --debug", "node build.js"]
 
 # --postpone: dev:prepare has just built it.
 [tasks."dev:addon"]
@@ -97,7 +97,7 @@ quiet       = true
 description = "Rebuild the debug addon when the Rust server changes"
 hide        = true
 depends     = ["dev:prepare"]
-run         = "watchexec --postpone --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/server:build --debug"
+run         = "watchexec --postpone --on-busy-update queue --debounce 500ms -w crates -w Cargo.toml -w Cargo.lock -e rs,toml,html -- mise run //crates/node:build --debug"
 
 [tasks."dev:js"]
 quiet       = true

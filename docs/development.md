@@ -1,6 +1,6 @@
 # Installation from Source
 
-WeTTY can be installed from source or from npm.
+WeTTY can be installed from source, from npm, or as a [single program](../README.md#without-nodejs).
 
 [mise](https://mise.jdx.dev/getting-started.html) installs the pinned Node, pnpm, Rust and other build tools. See
 [backend and authentication setup](backends.md) before running it.
@@ -34,10 +34,14 @@ be killed and the user logged out.
 
 Building needs a Rust toolchain as well as Node: the HTTP and terminal server is a Rust crate loaded as a native addon.
 `mise install` sets up both. `mise run build` compiles the client and CLI, and the addon to `build/wetty_server.node`
-(`mise run //crates/server:build --debug` for a faster, unoptimised addon).
+(`mise run //crates/node:build --debug` for a faster, unoptimised addon).
 
-The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and
-`crates/server` is the Rust server, each with its own tasks. `mise tasks --all` lists them.
+`mise run build:js`, then `mise run //crates/cli:build`, builds the standalone `wetty` program, which needs no Node to
+run, and prints where it is.
+
+The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package,
+`crates/server` is the Rust server and `crates/cli` the standalone program, each with its own tasks. `mise tasks --all`
+lists them.
 
 ### Rex backend
 
@@ -57,13 +61,16 @@ To change to the other user, sign out and in again.
 
 - `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
   follows [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`,
-  `services/` (no HTTP), `models/`, and `node.rs`, the bridge Node.js loads.
+  `services/` (no HTTP), `models/`, `cli/`, the `wetty` command, `options.rs`, which checks its options, and `node.rs`,
+  the bridge Node.js loads.
+- `crates/cli/` is the standalone program: the same server with the browser client embedded. The command itself (flags,
+  config file and environment) is `crates/server/src/cli/`, which the npm package's `wetty` runs too, through the addon.
 - `src/client/` contains browser-only implementation.
   - `api/` holds the requests to the server, and `state/` what the page knows and how it changes. Neither touches the
     DOM; ESLint enforces it.
   - `ui/` holds [Preact](https://preactjs.com/) components, which read the signals in `state/` and call its actions.
   - `wetty/` runs the terminals and signs visitors in.
-- `src/server/` contains Node-only configuration, logging, and the addon loader.
+- `src/server/` contains the JavaScript API's types, logging, and the addon loader.
 - `src/protocol/` holds the wire protocol the client speaks (`messages.ts`). `src/protocol/fixtures/messages.json` is
   the contract: the TypeScript tests check it against those types, and the Rust tests parse it with
   `crates/server/src/models/protocol.rs`, so a change on either side that breaks the other fails a test.
@@ -109,6 +116,9 @@ npm users don't build Rust. Each release builds the addon for every platform in 
 To support a new platform, add a matrix entry to the addon workflow and teach `platformPackage` its name; a test checks
 the two agree. Publish a new package once by hand and add this repository as its npm trusted publisher before the
 release workflow can publish it.
+
+Each release also builds the standalone program for the same platforms (`.github/workflows/binary.workflow.yml`; a test
+checks that the two lists agree) and attaches the archives and their `SHA256SUMS` to the GitHub release.
 
 The container image doesn't use these packages: its Dockerfile cross-compiles the addon for each image platform with
 `cargo zigbuild`.
