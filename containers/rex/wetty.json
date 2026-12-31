@@ -1,0 +1,16 @@
+{
+  "server": {
+    "base": "/",
+    "socket": "/run/wetty/wetty.sock",
+    "allowedOrigins": ["http://localhost:3001"],
+    "backend": "rex",
+    "auth": { "mode": "proxy" },
+    "rex": {
+      "userSockets": {
+        "alice": "/run/rex-accounts/alice/server.sock",
+        "bob": "/run/rex-accounts/bob/server.sock"
+      },
+      "ownershipFile": "/var/lib/wetty/rex-owners.json"
+    }
+  }
+}

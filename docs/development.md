@@ -39,6 +39,20 @@ Building needs a Rust toolchain as well as Node: the HTTP and terminal server is
 The repository is a [mise monorepo](https://mise.jdx.dev/tasks/monorepo.html): the root is the npm package and
 `crates/server` is the Rust server, each with its own tasks. `mise tasks --all` lists them.
 
+### Rex backend
+
+The Rex backend needs root, sign-in through a proxy, and an account per user, so there is a container setup for it:
+
+```sh
+docker compose -f containers/compose.rex.yaml up --build
+```
+
+Open `http://localhost:3001` and sign in as `alice` or `bob`; each password is the same as the name. Each has an account
+with its own Rex server. Run the command again after a change to rebuild and restart WeTTY. That, like `down`, deletes
+the accounts' sessions and files.
+
+To change to the other user, sign out and in again.
+
 ## Source Ownership
 
 - `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
