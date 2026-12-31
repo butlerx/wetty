@@ -62,8 +62,10 @@ wetty --socket /run/wetty/wetty.sock --auth-mode proxy --base /wetty --allowed-o
 ```
 
 Anyone who can open the socket can claim to be anyone, so let only the proxy's account open it. The systemd unit in
-[Apache](apache.md#auto-login) shows the permissions. WeTTY refuses to trust loopback addresses such as `127.0.0.1`,
-because every local user can connect from them. The Rex backend works only with a socket.
+[Apache](apache.md#auto-login) shows the permissions. With sign-in on, WeTTY removes the socket's access for accounts
+outside its owner and group, whatever the umask, so give the proxy access through the group. WeTTY refuses to trust
+loopback addresses such as `127.0.0.1`, because every local user can connect from them. The Rex backend works only with
+a socket.
 
 ### Another machine or container: an IP address
 

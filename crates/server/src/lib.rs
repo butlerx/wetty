@@ -17,10 +17,12 @@ pub mod shutdown;
 pub mod state;
 pub mod telemetry;
 
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 #[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 #[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
@@ -35,6 +37,10 @@ use error::{Error, describe};
 use routes::Listener;
 use shutdown::{Shutdown, Trigger};
 use tokio::task::JoinHandle;
+
+/// Connections that may wait to be accepted on a Unix socket, as std has it.
+#[cfg(unix)]
+const SOCKET_BACKLOG: i32 = 128;
 
 /// Everything [`start`] needs.
 #[derive(Debug, Clone)]
@@ -108,6 +114,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         server.assets,
         auth.mode,
     );
+    let signs_in = auth.mode != AuthMode::Disabled;
     let authentication = services::auth::AuthService::new(auth);
     let rex = if backend == BackendKind::Rex {
         Some(
@@ -119,7 +126,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         None
     };
     let metrics = metrics::install()?;
-    let listener = bind(&server).await?;
+    let listener = bind(&server, signs_in).await?;
     let local_addr = listener.local_addr();
 
     let (trigger, shutdown) = Shutdown::new();
@@ -209,7 +216,8 @@ fn check_trusted_proxies(proxies: &[IpAddr]) -> Result<(), AuthConfigError> {
         .map_or(Ok(()), |proxy| Err(AuthConfigError::LoopbackProxy(*proxy)))
 }
 
-async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
+/// `signs_in` says whether whoever connects may name the visitor.
+async fn bind(server: &ServerConfig, signs_in: bool) -> Result<Listener, Error> {
     match (&server.listen, &server.tls) {
         (Listen::Tcp { host, port }, None) => {
             let bind_error = |source| Error::Bind {
@@ -249,7 +257,7 @@ async fn bind(server: &ServerConfig) -> Result<Listener, Error> {
         #[cfg(unix)]
         (Listen::Unix(path), None) => {
             remove_stale_socket(path);
-            tokio::net::UnixListener::bind(path)
+            bind_socket(path, signs_in)
                 .map(Listener::Unix)
                 .map_err(|source| Error::Bind {
                     address: path.display().to_string(),
@@ -311,6 +319,21 @@ fn refuse_shadowed_loopback(bound: SocketAddr) -> io::Result<()> {
     })
 }
 
+/// Listens on a Unix socket. If `private`, accounts outside its owner and group
+/// are kept out whatever the umask, before anyone can connect.
+#[cfg(unix)]
+fn bind_socket(path: &Path, private: bool) -> io::Result<tokio::net::UnixListener> {
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.bind(&socket2::SockAddr::unix(path)?)?;
+    if private {
+        let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+        std::fs::set_permissions(path, Permissions::from_mode(mode & 0o770))?;
+    }
+    socket.listen(SOCKET_BACKLOG)?;
+    socket.set_nonblocking(true)?;
+    tokio::net::UnixListener::from_std(socket.into())
+}
+
 /// Removes a socket file left by a previous run. Anything else at the path is left alone.
 #[cfg(unix)]
 fn remove_stale_socket(path: &Path) {
@@ -330,4 +353,31 @@ fn running_as_root() -> bool {
 #[cfg(not(unix))]
 fn running_as_root() -> bool {
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_private_socket_loses_access_for_other_accounts() {
+        for private in [true, false] {
+            let path = std::env::temp_dir().join(format!("wetty-{}-{private}", std::process::id()));
+            let ordinary = path.with_extension("std");
+            let _std = std::os::unix::net::UnixListener::bind(&ordinary).expect("binds");
+            let _listener = bind_socket(&path, private).expect("binds");
+            let mode = |path: &Path| {
+                let meta = std::fs::symlink_metadata(path).expect("socket");
+                meta.permissions().mode() & 0o777
+            };
+            let kept = if private { 0o770 } else { 0o777 };
+            assert_eq!(mode(&path), mode(&ordinary) & kept);
+            tokio::net::UnixStream::connect(&path)
+                .await
+                .expect("its owner can connect");
+            for path in [path, ordinary] {
+                std::fs::remove_file(path).expect("cleanup");
+            }
+        }
+    }
 }
