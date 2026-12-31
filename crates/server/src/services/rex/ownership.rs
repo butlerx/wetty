@@ -298,11 +298,14 @@ mod tests {
     fn persistence_is_private_atomic_and_bound() {
         let dir = TestDir::new();
         let mut store = dir.load().expect("store");
-        let old_inode = fs::metadata(dir.file()).expect("metadata").ino();
+        // Kept open, so that its inode number can't be given to a new file.
+        let old = File::open(dir.file()).expect("first file");
+        let old_inode = old.metadata().expect("metadata").ino();
         store.bind(Some("host-one".into())).expect("bind");
         store.assign("alice", "session:one").expect("assign");
         store.assign("bob", "session:two").expect("assign");
         assert_ne!(old_inode, fs::metadata(dir.file()).expect("metadata").ino());
+        drop(old);
         assert_eq!(
             fs::metadata(dir.file()).expect("metadata").mode() & 0o777,
             0o600
