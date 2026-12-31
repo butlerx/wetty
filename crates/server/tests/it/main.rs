@@ -8,6 +8,7 @@
 
 mod auth;
 mod pages;
+mod ssh;
 mod terminals;
 
 use std::path::PathBuf;

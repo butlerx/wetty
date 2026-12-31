@@ -80,6 +80,7 @@ fn state_folder(configured: Option<PathBuf>, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SshConfig;
 
     #[test]
     fn only_an_absolute_xdg_state_home_is_used() {
@@ -110,5 +111,37 @@ mod tests {
         for name in ["", "SSH", "login"] {
             assert!(name.parse::<Backend>().is_err(), "{name:?}");
         }
+    }
+
+    fn commands() -> CommandConfig {
+        CommandConfig {
+            ssh: SshConfig {
+                user: None,
+                host: "ssh.example.com".into(),
+                auth: "password".into(),
+                port: 22,
+                known_hosts: Some("/dev/null".into()),
+                allow_remote_hosts: false,
+                allow_remote_command: false,
+                pass: None,
+                key: None,
+                config: None,
+            },
+            command: "login".into(),
+            force_ssh: false,
+        }
+    }
+
+    #[test]
+    fn only_root_on_localhost_without_force_ssh_runs_login_locally() {
+        let mut config = commands();
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
+        config.ssh.host = "localhost".into();
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Pty);
+        assert_eq!(Backend::Auto.resolve(&config, false), BackendKind::Ssh);
+        config.force_ssh = true;
+        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
+        assert_eq!(Backend::Pty.resolve(&config, false), BackendKind::Pty);
+        assert_eq!(Backend::Rex.resolve(&config, false), BackendKind::Rex);
     }
 }

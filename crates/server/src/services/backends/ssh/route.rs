@@ -6,17 +6,21 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use russh::Disconnect;
 use russh::client::{self, Handle};
 use ssh2_config::AddressFamily;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
+use tokio::time::timeout;
 
 use super::config::{self, CommandLine, Files, MatchExec, Proxy, Resolved};
+use super::error::closed;
 use super::host_keys::{HostKeyCheck, ServerHandler};
 use super::notices::Notices;
-use super::{BackendError, SshBackendError, WINDOW_SIZE, closed};
+use super::{BackendError, SshBackendError, WINDOW_SIZE};
 
+pub(super) const DISCONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 /// How many servers a connection may pass through, its destination included.
 const MAX_HOPS: usize = 8;
 /// The longest line taken from a proxy command's error output, in bytes.
@@ -102,20 +106,25 @@ pub(super) struct Connected {
     _carrier: Carrier,
 }
 
+impl Connected {
+    /// Tells the server goodbye, without waiting long for it to hear.
+    pub(super) async fn disconnect(&self) {
+        let _ = timeout(
+            DISCONNECT_TIMEOUT,
+            self.handle
+                .disconnect(Disconnect::ByApplication, "terminal detached", ""),
+        )
+        .await;
+    }
+}
+
 /// Connects to `hop`, through `via` when it is the server before it.
 pub(super) async fn connect(
     hop: &Resolved,
     via: Option<Connected>,
     notices: &Notices,
 ) -> Result<Connected, BackendError> {
-    let check = HostKeyCheck {
-        host: hop.host.clone(),
-        port: hop.port,
-        alias: hop.host_key_alias.clone(),
-        known_hosts: hop.known_hosts.clone(),
-        system_known_hosts: hop.system_known_hosts.clone(),
-        policy: hop.policy,
-    };
+    let check = HostKeyCheck::from(hop);
     let preferred = check.preferred(hop.preferred.clone()).await?;
     let (stream, carrier): (Box<dyn Stream>, _) = match (via, &hop.proxy) {
         (Some(via), _) => {

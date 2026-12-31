@@ -88,6 +88,8 @@ The `ALLOWMISSINGORIGIN=true` environment variable has the same effect.
 By default WeTTY does not allow the `host` and `port` URL parameters to be used as the SSH destination. To enable this,
 use the `--allow-remote-hosts` flag.
 
+WeTTY never sends its own `--ssh-pass` to a host or port chosen this way. The visitor is asked for a password instead.
+
 ## Allow Remote Command
 
 By default WeTTY does not allow the `command` and `path` URL parameters to specify the command and working directory on

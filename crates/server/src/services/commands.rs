@@ -2,13 +2,12 @@
 //! connection's details.
 
 mod shell;
-mod ssh;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 
 pub use shell::escape_username;
-pub(crate) use ssh::remote_command;
+pub(crate) use shell::quote;
 
 use crate::config::CommandConfig;
 use crate::services::auth::Authorized;
@@ -16,7 +15,8 @@ use crate::services::auth::Authorized;
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
 pub struct Connection {
-    /// The `Referer` of the request that opened the terminal: the page the terminal is on.
+    /// The `Referer` of the request that opened the terminal: the page the
+    /// terminal is on, without the server's base path.
     pub referer: Option<String>,
     /// The peer's address; `None` on a Unix socket.
     pub remote_address: Option<IpAddr>,
@@ -89,11 +89,11 @@ pub(crate) fn username<'a>(
 
 /// The user from a referer ending in `/ssh/<user>`, without its query.
 fn user_from_path(referer: &str) -> Option<&str> {
-    let (before, user) = referer.rsplit_once("/ssh/")?;
-    if before.is_empty() || user.is_empty() || user.contains('/') {
-        return None;
-    }
-    Some(user.split('?').next().unwrap_or(user))
+    // The query first: its values may have slashes of their own.
+    let page = referer.split(['?', '#']).next()?;
+    page.rsplit_once("/ssh/")
+        .filter(|(before, user)| !before.is_empty() && !user.is_empty() && !user.contains('/'))
+        .map(|(_, user)| user)
 }
 
 /// The query parameters of the referer the config lets choose the session.
@@ -123,46 +123,13 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::config::{Backend, BackendKind, SshConfig};
     use crate::services::auth::testing::signed_in;
-
-    fn config(user: Option<&str>) -> CommandConfig {
-        CommandConfig {
-            ssh: SshConfig {
-                user: user.map(str::to_owned),
-                host: "ssh.example.com".into(),
-                auth: "password".into(),
-                port: 22,
-                known_hosts: Some("/dev/null".into()),
-                allow_remote_hosts: false,
-                allow_remote_command: false,
-                pass: None,
-                key: None,
-                config: None,
-            },
-            command: "login".into(),
-            force_ssh: false,
-        }
-    }
 
     fn referer(url: &str) -> Connection {
         Connection {
             referer: Some(url.into()),
             ..Connection::default()
         }
-    }
-
-    #[test]
-    fn only_root_on_localhost_without_force_ssh_runs_login_locally() {
-        let mut config = config(None);
-        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
-        config.ssh.host = "localhost".into();
-        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Pty);
-        assert_eq!(Backend::Auto.resolve(&config, false), BackendKind::Ssh);
-        config.force_ssh = true;
-        assert_eq!(Backend::Auto.resolve(&config, true), BackendKind::Ssh);
-        assert_eq!(Backend::Pty.resolve(&config, false), BackendKind::Pty);
-        assert_eq!(Backend::Rex.resolve(&config, false), BackendKind::Rex);
     }
 
     #[test]
@@ -231,6 +198,16 @@ mod tests {
         assert_eq!(user_from_path("https://w.example.com/ssh/"), None);
         assert_eq!(user_from_path("/ssh/bob"), None);
         assert_eq!(user_from_path("https://w.example.com/"), None);
+    }
+
+    #[test]
+    fn slashes_in_the_query_do_not_change_the_user() {
+        let user = user_from_path("https://w.example.com/ssh/bob?path=/srv/www");
+        assert_eq!(user, Some("bob"));
+        assert_eq!(
+            user_from_path("https://w.example.com/?path=/ssh/keys"),
+            None
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use russh::keys;
 
 use crate::config::{CommandConfig, SshConfig};
+use crate::services::commands::Connection;
 
 pub(super) fn config() -> CommandConfig {
     CommandConfig {
@@ -25,6 +26,16 @@ pub(super) fn config() -> CommandConfig {
         },
         command: "login".into(),
         force_ssh: true,
+    }
+}
+
+/// A visitor on a page with these query parameters.
+pub(super) fn referer(pairs: &[(&str, &str)]) -> Connection {
+    let mut url = url::Url::parse("https://wetty.example.com/ssh/alice").expect("valid URL");
+    url.query_pairs_mut().extend_pairs(pairs.iter().copied());
+    Connection {
+        referer: Some(url.to_string()),
+        ..Connection::default()
     }
 }
 

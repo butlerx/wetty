@@ -1,230 +1,25 @@
 //! Whole logins against an SSH server running in the test.
 #![allow(unknown_lints, clippy::unused_async_trait_impl)]
 
-use std::borrow::Cow;
+mod server;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use russh::keys::ssh_key::{LineEnding, private::Ed25519Keypair};
-use russh::keys::{PrivateKey, PublicKey};
-use russh::server::{self, Auth, Msg, Session};
-use russh::{Channel, ChannelId, MethodKind, MethodSet};
+use russh::MethodKind;
+use russh::keys::{self, ssh_key::LineEnding};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
+use wetty_server::config::{CommandConfig, Secret, SshConfig};
+use wetty_server::models::SessionEnd;
+use wetty_server::services::backends::ssh::{SshBackendError, spawn};
+use wetty_server::services::backends::{BackendError, Prompter, Spawned};
+use wetty_server::services::commands;
 
-use super::*;
-use crate::config::{CommandConfig, Secret, SshConfig};
-use crate::models::SessionEnd;
-
-const PASSWORD: &str = "correct horse";
-const CODE: &str = "123456";
-
-/// What the server lets in.
-#[derive(Clone, Default)]
-struct Rules {
-    methods: Vec<MethodKind>,
-    /// Ask for a code after a correct password.
-    second_factor: bool,
-    key: Option<PublicKey>,
-    banner: Option<String>,
-    /// Accept certificates signed by this key.
-    authority: Option<PublicKey>,
-}
-
-#[derive(Clone)]
-struct Account {
-    rules: Rules,
-    password_ok: bool,
-}
-
-impl Account {
-    fn reject(&self) -> Auth {
-        Auth::Reject {
-            proceed_with_methods: Some(MethodSet::from(&self.rules.methods[..])),
-            partial_success: false,
-        }
-    }
-}
-
-impl server::Handler for Account {
-    type Error = russh::Error;
-
-    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
-        Ok(self.rules.banner.clone())
-    }
-
-    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        Ok(self.reject())
-    }
-
-    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if user != "alice" || password != PASSWORD {
-            return Ok(self.reject());
-        }
-        self.password_ok = true;
-        Ok(if self.rules.second_factor {
-            Auth::Reject {
-                proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
-                partial_success: true,
-            }
-        } else {
-            Auth::Accept
-        })
-    }
-
-    async fn auth_publickey_offered(
-        &mut self,
-        _user: &str,
-        offer: server::PublicKeyOffer<'_>,
-    ) -> Result<Auth, Self::Error> {
-        let wanted = self
-            .rules
-            .key
-            .as_ref()
-            .is_some_and(|key| key.key_data() == offer.public_key.key_data());
-        // A certificate's own key is offered here before the certificate.
-        let wanted = wanted || self.rules.authority.is_some();
-        Ok(if wanted { Auth::Accept } else { self.reject() })
-    }
-
-    async fn auth_publickey(
-        &mut self,
-        _user: &str,
-        key: server::VerifiedPublicKey<'_>,
-    ) -> Result<Auth, Self::Error> {
-        let wanted = self
-            .rules
-            .key
-            .as_ref()
-            .is_some_and(|wanted| wanted.key_data() == key.public_key.key_data());
-        Ok(if wanted { Auth::Accept } else { self.reject() })
-    }
-
-    async fn auth_keyboard_interactive<'a>(
-        &'a mut self,
-        _user: &str,
-        _submethods: &str,
-        response: Option<server::Response<'a>>,
-    ) -> Result<Auth, Self::Error> {
-        let (prompt, wanted) = if self.password_ok {
-            (("Code: ", true), CODE)
-        } else {
-            (("Password: ", false), PASSWORD)
-        };
-        let Some(mut response) = response else {
-            return Ok(Auth::Partial {
-                name: "".into(),
-                instructions: "Sign in to continue".into(),
-                prompts: Cow::Owned(vec![(prompt.0.into(), prompt.1)]),
-            });
-        };
-        let answered = response
-            .next()
-            .is_some_and(|text| text == wanted.as_bytes());
-        Ok(if answered {
-            Auth::Accept
-        } else {
-            self.reject()
-        })
-    }
-
-    async fn channel_open_session(
-        &mut self,
-        _channel: Channel<Msg>,
-        reply: server::ChannelOpenHandle,
-        _session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        reply.accept().await;
-        Ok(())
-    }
-
-    async fn pty_request(
-        &mut self,
-        channel: ChannelId,
-        _term: &str,
-        _columns: u32,
-        _rows: u32,
-        _width: u32,
-        _height: u32,
-        _modes: &[(russh::Pty, u32)],
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        session.channel_success(channel)
-    }
-
-    async fn shell_request(
-        &mut self,
-        channel: ChannelId,
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        session.channel_success(channel)?;
-        session.data(channel, "welcome")
-    }
-
-    async fn env_request(
-        &mut self,
-        channel: ChannelId,
-        name: &str,
-        value: &str,
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        session.data(channel, format!("{name}={value};"))
-    }
-
-    /// `exit` ends as a shell does; anything else is repeated back.
-    async fn exec_request(
-        &mut self,
-        channel: ChannelId,
-        command: &[u8],
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        session.channel_success(channel)?;
-        if command == b"exit" {
-            session.exit_status_request(channel, 0)?;
-            session.close(channel)
-        } else {
-            session.data(channel, command.to_vec())
-        }
-    }
-
-    async fn auth_openssh_certificate(
-        &mut self,
-        _user: &str,
-        certificate: &keys::Certificate,
-    ) -> Result<Auth, Self::Error> {
-        let trusted = self
-            .rules
-            .authority
-            .as_ref()
-            .is_some_and(|key| key.key_data() == certificate.signature_key());
-        Ok(if trusted { Auth::Accept } else { self.reject() })
-    }
-
-    async fn channel_open_direct_tcpip(
-        &mut self,
-        channel: Channel<Msg>,
-        host: &str,
-        port: u32,
-        _originator: &str,
-        _originator_port: u32,
-        reply: server::ChannelOpenHandle,
-        _session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        let port = u16::try_from(port).expect("a port");
-        let mut target = tokio::net::TcpStream::connect((host, port)).await?;
-        reply.accept().await;
-        tokio::spawn(async move {
-            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut target).await;
-        });
-        Ok(())
-    }
-}
-
-fn key(seed: u8) -> PrivateKey {
-    PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]))
-}
+use server::{CODE, PASSWORD, Rules, key, listen};
 
 /// A running server, its client configuration and a folder for its files.
 struct Fixture {
@@ -238,32 +33,6 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.task.abort();
         let _ = std::fs::remove_dir_all(&self.folder);
-    }
-}
-
-async fn listen(
-    listener: TcpListener,
-    host_key: PrivateKey,
-    rules: Rules,
-    connections: Arc<AtomicUsize>,
-) {
-    let mut config = server::Config::default();
-    config.methods = MethodSet::from(&rules.methods[..]);
-    config.keys = vec![host_key];
-    config.auth_rejection_time = Duration::ZERO;
-    let config = Arc::new(config);
-    while let Ok((stream, _)) = listener.accept().await {
-        connections.fetch_add(1, Ordering::Relaxed);
-        let account = Account {
-            rules: rules.clone(),
-            password_ok: false,
-        };
-        let config = Arc::clone(&config);
-        tokio::spawn(async move {
-            if let Ok(session) = server::run_stream(config, stream, account).await {
-                let _ = session.await;
-            }
-        });
     }
 }
 
@@ -350,18 +119,22 @@ impl Fixture {
     }
 
     async fn login(&self, answers: &[&str]) -> (Result<Spawned, BackendError>, String) {
+        self.login_from(&commands::Connection::default(), answers)
+            .await
+    }
+
+    async fn login_from(
+        &self,
+        connection: &commands::Connection,
+        answers: &[&str],
+    ) -> (Result<Spawned, BackendError>, String) {
         let mut script = Script {
             answers: answers.iter().map(|answer| (*answer).to_owned()).collect(),
             screen: String::new(),
         };
         let result = timeout(
             Duration::from_secs(20),
-            spawn(
-                &self.config,
-                &commands::Connection::default(),
-                "alice",
-                &mut script,
-            ),
+            spawn(&self.config, connection, "alice", &mut script),
         )
         .await
         .expect("login finishes");
@@ -512,6 +285,42 @@ async fn a_configured_password_answers_a_keyboard_interactive_password_prompt() 
 }
 
 #[tokio::test]
+async fn a_configured_password_is_never_sent_to_a_server_the_page_chose() {
+    for (auth, method) in [
+        ("password", MethodKind::Password),
+        ("keyboard-interactive", MethodKind::KeyboardInteractive),
+    ] {
+        let mut server = Fixture::new(
+            auth,
+            Rules {
+                methods: vec![method],
+                ..Rules::default()
+            },
+        )
+        .await;
+        let port = server.config.ssh.port;
+        server.config.ssh.pass = Some(Secret::new(PASSWORD.into()));
+        server.config.ssh.allow_remote_hosts = true;
+        server.config.ssh.host = "configured.invalid".into();
+        let connection = commands::Connection {
+            referer: Some(format!(
+                "http://localhost/wetty?host=alice%40127.0.0.1&port={port}"
+            )),
+            ..commands::Connection::default()
+        };
+        // The server would have let the configured password in.
+        let (result, screen) = server.login_from(&connection, &[]).await;
+        assert!(matches!(
+            result,
+            Err(BackendError::Abandoned(SessionEnd::LoginRejected))
+        ));
+        assert!(screen.contains("assword: <hidden>"), "{auth}: {screen}");
+        let (result, _) = server.login_from(&connection, &[PASSWORD]).await;
+        assert!(result.is_ok(), "{auth}: {:?}", result.err());
+    }
+}
+
+#[tokio::test]
 async fn a_method_the_server_does_not_offer_is_not_asked_about() {
     let server = Fixture::new(
         "password",
@@ -630,12 +439,8 @@ async fn a_first_host_key_is_remembered_and_a_changed_one_refused_before_any_pro
     .expect("replace the record");
     let (result, screen) = server.login(&[PASSWORD]).await;
     let error = result.err().expect("refused").to_string();
-    for line in [
-        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
-        "Offending ED25519 key in ",
-        "Host key verification failed.",
-    ] {
-        assert!(error.contains(line), "{error}");
+    for part in ["has changed", "known_hosts has a different ED25519 key"] {
+        assert!(error.contains(part), "{error}");
     }
     assert_eq!(screen, "");
 }
