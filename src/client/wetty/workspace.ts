@@ -406,6 +406,8 @@ export function mountWorkspace(
           offline = false;
           toast.clear();
           registry.reconnect();
+        } else if (!isDisposed()) {
+          registry.retry();
         }
         void ensureSession();
       }

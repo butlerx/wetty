@@ -2,13 +2,14 @@ import { decodeEditorMessage } from '../../config-editor/messages';
 import { editor } from '../disconnect/elements';
 import { copySelected, copyShortcut } from './configuration/clipboard';
 import { onInput } from './configuration/editor';
+import { setOptions } from './configuration/settings';
 import { loadOptions } from './load';
 import type { Term } from './index';
 
 export function configureTerm(term: Term): () => void {
   const options = loadOptions();
   try {
-    term.options = options.xterm;
+    setOptions(term, options);
   } catch {
     /* Do nothing */
   }

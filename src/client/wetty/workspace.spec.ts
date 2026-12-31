@@ -58,6 +58,7 @@ describe('Rex workspace', () => {
   let activations: Map<string, boolean>;
   let fits: Map<string, number>;
   let reconnects: Map<string, number>;
+  let retries: Map<string, number>;
   let workspaceError: Response | undefined;
   let sessions: SessionSummary[] | undefined;
   let listError: boolean;
@@ -76,6 +77,7 @@ describe('Rex workspace', () => {
     activations = new Map();
     fits = new Map();
     reconnects = new Map();
+    retries = new Map();
     workspaceError = undefined;
     sessions = undefined;
     listError = false;
@@ -133,6 +135,9 @@ describe('Rex workspace', () => {
         },
         reconnect(): void {
           reconnects.set(blockId, (reconnects.get(blockId) ?? 0) + 1);
+        },
+        retry(): void {
+          retries.set(blockId, (retries.get(blockId) ?? 0) + 1);
         },
         dispose(): void {
           disposals.set(blockId, (disposals.get(blockId) ?? 0) + 1);
@@ -217,6 +222,16 @@ describe('Rex workspace', () => {
     expect(reconnects.get('b1')).to.equal(1);
     expect(creations.get('b1')).to.equal(1);
     expect(root.querySelector('[data-block-id="b1"]')).to.equal(first);
+  });
+
+  it('offers panes a retry after each poll that succeeds, and not after one that fails', async () => {
+    const before = retries.get('b1') ?? 0;
+    await refresh();
+    expect(retries.get('b1')).to.equal(before + 1);
+    listError = true;
+    await refresh();
+    expect(retries.get('b1')).to.equal(before + 1);
+    expect(reconnects.get('b1')).to.equal(undefined);
   });
 
   it('keeps terminals and their DOM on unchanged polls and authoritative layout updates, fitting only the visible tab', async () => {

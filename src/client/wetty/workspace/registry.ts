@@ -6,6 +6,8 @@ export interface WorkspacePane {
   focus?(): void;
   /** Reattach a disconnected block without changing the authoritative layout. */
   reconnect?(): void;
+  /** Called while the server answers: reattach if the connection dropped by itself. */
+  retry?(): void;
   dispose(): void;
 }
 
@@ -15,6 +17,7 @@ export interface PaneRegistry {
   get(id: string, sessionId: string, container: HTMLElement): WorkspacePane;
   find(id: string): WorkspacePane | undefined;
   reconnect(): void;
+  retry(): void;
   retain(ids: Set<string>): void;
   activate(id?: string): void;
   dispose(): void;
@@ -37,6 +40,9 @@ export function createPaneRegistry(create: PaneFactory): PaneRegistry {
     },
     reconnect(): void {
       for (const pane of panes.values()) pane.reconnect?.();
+    },
+    retry(): void {
+      for (const pane of panes.values()) pane.retry?.();
     },
     retain(ids): void {
       for (const [id, pane] of panes) {

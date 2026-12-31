@@ -8,6 +8,7 @@ import {
   BUSY_RETRY_MS,
   connect,
   EventStreamParser,
+  isDropped,
   OPEN_TIMEOUT_MS,
   type Transport,
   type TransportEnvironment,
@@ -447,5 +448,20 @@ describe('terminal transport', () => {
       expect(seen).to.deep.equal([['connect'], ['disconnect', 'Connection closed']]);
       expect(FakeEventSource.opened).to.have.length(0);
     });
+  });
+
+  it('tells a lost connection from one that ended for good', () => {
+    for (const reason of [undefined, 'Connection lost', 'Connection closed', 'server shutting down']) {
+      expect(isDropped(reason), reason).to.equal(true);
+    }
+    for (const reason of [
+      AUTH_REQUIRED,
+      REQUEST_REFUSED,
+      'Session ended',
+      'session over',
+      'Cannot reach the terminal',
+    ]) {
+      expect(isDropped(reason), reason).to.equal(false);
+    }
   });
 });
