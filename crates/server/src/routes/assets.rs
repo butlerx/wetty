@@ -45,14 +45,18 @@ fn respond(file: Option<EmbeddedFile>, request: &HeaderMap) -> Response {
     let Some(file) = file else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let tag = format!("W/\"{}\"", HEXLOWER.encode(&file.sha256));
+    let strong = format!("\"{}\"", HEXLOWER.encode(&file.sha256));
+    // `*` is any version. Weak and strong tags compare equal here: RFC 9110, 13.1.2.
     let unchanged = request
-        .get(header::IF_NONE_MATCH)
-        .and_then(|tags| tags.to_str().ok())
-        .is_some_and(|tags| tags.split(',').any(|known| known.trim() == tag));
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|tags| tags.to_str().ok())
+        .flat_map(|tags| tags.split(','))
+        .map(str::trim)
+        .any(|known| known == "*" || known.strip_prefix("W/").unwrap_or(known) == strong);
     // no-cache: keep a copy, but ask whether an upgrade changed it.
     let caching = [
-        (header::ETAG, tag),
+        (header::ETAG, format!("W/{strong}")),
         (header::CACHE_CONTROL, "no-cache".to_owned()),
     ];
     if unchanged {

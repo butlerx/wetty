@@ -140,23 +140,24 @@ async fn an_embedded_client_is_served_like_a_directory() {
 #[tokio::test]
 async fn an_unchanged_embedded_file_is_not_sent_again() {
     let first = get(embedded_app(), "/wetty/sw.js").await;
-    let request = |tag: &http::HeaderValue| {
-        Request::get("/wetty/sw.js")
+    let tag = first.headers()[header::ETAG].to_str().expect("ascii");
+    let strong = tag.strip_prefix("W/").expect("a weak tag");
+    for (known, status) in [
+        (tag, StatusCode::NOT_MODIFIED),
+        (strong, StatusCode::NOT_MODIFIED),
+        ("*", StatusCode::NOT_MODIFIED),
+        (&format!("\"old\", {tag}"), StatusCode::NOT_MODIFIED),
+        ("W/\"old\"", StatusCode::OK),
+        ("", StatusCode::OK),
+    ] {
+        let request = Request::get("/wetty/sw.js")
             .header(header::HOST, "localhost:3000")
-            .header(header::IF_NONE_MATCH, tag)
+            .header(header::IF_NONE_MATCH, known)
             .body(Body::empty())
-            .expect("request")
-    };
-    let again = embedded_app()
-        .oneshot(request(&first.headers()[header::ETAG]))
-        .await
-        .expect("infallible");
-    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
-    let changed = embedded_app()
-        .oneshot(request(&http::HeaderValue::from_static("W/\"old\"")))
-        .await
-        .expect("infallible");
-    assert_eq!(changed.status(), StatusCode::OK);
+            .expect("request");
+        let response = embedded_app().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status(), status, "{known}");
+    }
 }
 
 #[tokio::test]
