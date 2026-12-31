@@ -1,6 +1,6 @@
 //! The server's configuration, as checked types.
 //!
-//! [`crate::cli`] reads the config file, environment and flags; [`crate::settings`] turns what it passes into
+//! The `wetty` command reads the config file, environment and flags; [`crate::settings`] turns what it passes into
 //! these types, refusing what can't work.
 
 pub mod auth;

@@ -61,10 +61,11 @@ To change to the other user, sign out and in again.
 
 - `crates/server/` is the server: HTTP pages, the WebSocket and event-stream transports, sessions and terminals. It
   follows [the axum layout](https://github.com/butlerx/wetty/tree/main/crates/server): `routes/`, `middleware/`,
-  `services/` (no HTTP), `models/`, `cli/`, the `wetty` command, `options.rs`, which checks its options, and `node.rs`,
-  the bridge Node.js loads.
-- `crates/cli/` is the standalone program: the same server with the browser client embedded. The command itself (flags,
-  config file and environment) is `crates/server/src/cli/`, which the npm package's `wetty` runs too, through the addon.
+  `services/` (no HTTP), `models/`, and `settings.rs`, which checks the settings it is given.
+- `crates/command/` is the `wetty` command: flags, config file and signals. The next two share it.
+- `crates/cli/` is the standalone program: the command with the browser client embedded.
+- `crates/node/` is the addon Node.js loads: the command for the npm package's `wetty`, and `start()` for the JavaScript
+  API.
 - `src/client/` contains browser-only implementation.
   - `api/` holds the requests to the server, and `state/` what the page knows and how it changes. Neither touches the
     DOM; ESLint enforces it.

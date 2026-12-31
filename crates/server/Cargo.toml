@@ -15,14 +15,12 @@ askama                      = { version = "0.16", default-features = false, feat
 axum                        = { version = "0.8", features = ["macros", "ws"] }
 axum-server                 = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes                       = "1"
-clap                        = { version = "4", features = ["derive", "string", "wrap_help"] }
 data-encoding               = "2"
 futures-util                = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom                   = "0.4"
 glob                        = "0.3"
 hmac                        = "0.13"
 http                        = "1"
-json5                       = "1"
 libc                        = "0.2"
 metrics                     = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
@@ -52,6 +50,7 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 
 [dev-dependencies]
 http-body-util    = "0.1"
+json5             = "1"
 reqwest           = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rex-rs            = { version = "0.1", features = ["testing"] }
 tokio             = { version = "1", features = ["full"] }

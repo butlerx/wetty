@@ -3,9 +3,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{ArgAction, CommandFactory as _, FromArgMatches as _, Parser};
-
-use crate::settings::{Auth, Rex, Server, Settings, Ssh, Ssl};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{ArgAction, ArgMatches, Command, CommandFactory as _, FromArgMatches as _, Parser};
+use wetty_server::settings::{Auth, Rex, Server, Settings, Ssh, Ssl};
 
 /// Terminal access in a browser, over HTTP or HTTPS.
 ///
@@ -145,6 +145,29 @@ pub struct Flags {
     /// Log level: error, warn, info, http, verbose, debug or silly
     #[arg(long, value_name = "LEVEL")]
     log_level: Option<String>,
+
+    /// Stands in for an unknown flag, and takes its value: left in place, the
+    /// value would join the list of the flag before it, such as --allowed-origin
+    #[arg(long = UNKNOWN, hide = true, num_args = 0..=1, action = ArgAction::Append)]
+    unknown_flag: Vec<OsString>,
+    /// Arguments that belong to no flag
+    #[arg(hide = true)]
+    stray: Vec<OsString>,
+    /// What was ignored, for a warning
+    #[arg(skip)]
+    pub unknown: Vec<Unknown>,
+}
+
+/// The hidden flag that replaces unknown ones.
+const UNKNOWN: &str = "wetty-unknown-flag";
+
+/// An argument `wetty` doesn't have.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unknown {
+    /// The flag without its value, which may be a secret.
+    pub text: String,
+    /// The flag it looks like.
+    pub suggestion: Option<String>,
 }
 
 impl Flags {
@@ -152,12 +175,13 @@ impl Flags {
     /// `--version` are errors that print to stdout and exit with 0.
     ///
     /// Also takes the spellings yargs gave the npm CLI: `--sshHost` for
-    /// `--ssh-host`, and `--no-force-ssh` for `--force-ssh=false`.
+    /// `--ssh-host`, and `--no-force-ssh` for `--force-ssh=false`. Like yargs,
+    /// it ignores arguments it doesn't know, but lists them in `unknown`.
     pub fn from_args(
         args: impl IntoIterator<Item = OsString>,
         version: String,
     ) -> Result<Self, clap::Error> {
-        let command = Self::command().version(version).mut_args(|arg| {
+        let mut command = Self::command().version(version).mut_args(|arg| {
             match arg.get_long().filter(|name| name.contains('-')) {
                 Some(name) => {
                     let alias = camel_case(name);
@@ -180,8 +204,60 @@ impl Flags {
                     .map_or(arg, |(_, off)| off.into())
             }))
             .collect();
-        Self::from_arg_matches(&command.try_get_matches_from(args)?)
+        let (matches, mut unknown) = parse(&mut command, args)?;
+        let mut flags = Self::from_arg_matches(&matches)?;
+        unknown.extend(flags.stray.drain(..).map(|_| Unknown {
+            text: "a value that belongs to no flag".to_owned(),
+            suggestion: None,
+        }));
+        flags.unknown = unknown;
+        Ok(flags)
     }
+}
+
+/// Parses `args`, replacing each unknown flag with [`UNKNOWN`] until there are
+/// none. Every round replaces one, so it ends.
+fn parse(
+    command: &mut Command,
+    mut args: Vec<OsString>,
+) -> Result<(ArgMatches, Vec<Unknown>), clap::Error> {
+    let mut unknown = Vec::new();
+    loop {
+        let error = match command.try_get_matches_from_mut(&args) {
+            Ok(matches) => return Ok((matches, unknown)),
+            Err(error) => error,
+        };
+        let context = |kind| match error.get(kind) {
+            Some(ContextValue::String(text)) => Some(text.clone()),
+            _ => None,
+        };
+        let Some((flag, index)) = (error.kind() == ErrorKind::UnknownArgument)
+            .then(|| context(ContextKind::InvalidArg))
+            .flatten()
+            .and_then(|flag| {
+                let index = args.iter().position(|arg| is_flag(arg, &flag))?;
+                Some((flag, index))
+            })
+        else {
+            return Err(error);
+        };
+        args[index] = match args[index].to_string_lossy().split_once('=') {
+            Some((_, value)) => format!("--{UNKNOWN}={value}").into(),
+            None => format!("--{UNKNOWN}").into(),
+        };
+        unknown.push(Unknown {
+            suggestion: context(ContextKind::SuggestedArg),
+            text: flag,
+        });
+    }
+}
+
+/// Whether `arg` is `flag`, perhaps with a value: `--flag=value`, or `-fvalue`
+/// for a short one.
+fn is_flag(arg: &OsString, flag: &str) -> bool {
+    arg.to_str()
+        .and_then(|arg| arg.strip_prefix(flag))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('=') || !flag.starts_with("--"))
 }
 
 /// `ssh-host` as `sshHost`.
@@ -253,13 +329,13 @@ impl From<Flags> for Settings {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<Settings, clap::Error> {
+    fn settings(args: &[&str]) -> Result<Settings, clap::Error> {
         Flags::from_args(args.iter().map(OsString::from), "1.2.3".into()).map(Settings::from)
     }
 
     #[test]
     fn list_flags_repeat_and_take_several_values() {
-        let settings = parse(&[
+        let settings = settings(&[
             "--allowed-origin",
             "https://a.example",
             "https://b.example",
@@ -286,20 +362,20 @@ mod tests {
             (&["--no-force-ssh"], Some(false)),
             (&["--forceSsh"], Some(true)),
         ] {
-            assert_eq!(parse(args).expect("valid flags").force_ssh, value);
+            assert_eq!(settings(args).expect("valid flags").force_ssh, value);
         }
     }
 
     #[test]
     fn a_socket_replaces_the_host_and_port() {
-        assert!(parse(&["--socket", "/run/wetty.sock"]).is_ok());
-        assert!(parse(&["--socket", "/run/wetty.sock", "--port", "1"]).is_err());
-        assert!(parse(&["--socket", "/run/wetty.sock", "--host", "::"]).is_err());
+        assert!(settings(&["--socket", "/run/wetty.sock"]).is_ok());
+        assert!(settings(&["--socket", "/run/wetty.sock", "--port", "1"]).is_err());
+        assert!(settings(&["--socket", "/run/wetty.sock", "--host", "::"]).is_err());
     }
 
     #[test]
     fn camel_case_names_are_taken_too() {
-        let settings = parse(&["--sshHost", "a", "--sslKey=key.pem"]).expect("valid flags");
+        let settings = settings(&["--sshHost", "a", "--sslKey=key.pem"]).expect("valid flags");
         assert_eq!(settings.ssh.host.as_deref(), Some("a"));
         assert_eq!(settings.ssl.key.as_deref(), Some("key.pem"));
     }
@@ -307,10 +383,81 @@ mod tests {
     #[test]
     fn help_and_version_are_not_failures() {
         for flag in ["-h", "--help", "--version"] {
-            let message = parse(&[flag]).expect_err("printed instead");
+            let message = settings(&[flag]).expect_err("printed instead");
             assert_eq!(message.exit_code(), 0, "{flag}");
         }
-        let version = parse(&["--version"]).expect_err("printed instead");
+        let version = settings(&["--version"]).expect_err("printed instead");
         assert_eq!(version.to_string(), "wetty 1.2.3\n");
+    }
+
+    fn unknown(args: &[&str]) -> (Settings, Vec<(String, Option<String>)>) {
+        let mut flags =
+            Flags::from_args(args.iter().map(OsString::from), "1.2.3".into()).expect("ignored");
+        let unknown = std::mem::take(&mut flags.unknown)
+            .into_iter()
+            .map(|unknown| (unknown.text, unknown.suggestion))
+            .collect();
+        (flags.into(), unknown)
+    }
+
+    #[test]
+    fn unknown_flags_are_ignored_and_listed() {
+        let (settings, unknown) = unknown(&[
+            "--ssh-hst",
+            "typo",
+            "-x",
+            "--port",
+            "8080",
+            "--nope=1",
+            "--nope",
+        ]);
+        assert_eq!(settings.server.port, Some(8080.0));
+        assert_eq!(settings.ssh.host, None);
+        assert_eq!(
+            unknown,
+            [
+                ("--ssh-hst".to_owned(), Some("--ssh-host".to_owned())),
+                ("-x".to_owned(), None),
+                ("--nope".to_owned(), None),
+                ("--nope".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_flags_value_never_becomes_a_trusted_origin() {
+        for args in [
+            &[
+                "--allowed-origin",
+                "https://a.example",
+                "--other-origin",
+                "https://evil.example",
+            ][..],
+            &[
+                "--allowed-origin",
+                "https://a.example",
+                "--other-origin=https://evil.example",
+            ],
+        ] {
+            let (settings, unknown) = unknown(args);
+            assert_eq!(
+                settings.server.allowed_origins.expect("origins"),
+                ["https://a.example"]
+            );
+            assert_eq!(unknown.len(), 1, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn a_stray_value_is_ignored_without_repeating_it() {
+        let (settings, unknown) = unknown(&["hunter2", "--port", "1"]);
+        assert_eq!(settings.server.port, Some(1.0));
+        assert_eq!(unknown.len(), 1);
+        assert!(!unknown[0].0.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_known_flag_with_a_bad_value_is_still_refused() {
+        assert!(settings(&["--nope", "--port", "abc"]).is_err());
     }
 }

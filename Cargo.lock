@@ -4432,6 +4432,19 @@ dependencies = [
  "rust-embed",
  "serde_json",
  "tokio",
+ "wetty-command",
+ "wetty-server",
+]
+
+[[package]]
+name = "wetty-command"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "json5",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "wetty-server",
 ]
 
@@ -4444,6 +4457,7 @@ dependencies = [
  "napi-derive",
  "serde",
  "tokio",
+ "wetty-command",
  "wetty-server",
 ]
 
@@ -4456,7 +4470,6 @@ dependencies = [
  "axum",
  "axum-server",
  "bytes",
- "clap",
  "data-encoding",
  "futures-util",
  "getrandom 0.4.4",

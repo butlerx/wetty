@@ -3,6 +3,7 @@
 //!
 //! The standalone program and the npm package's `wetty` both run this.
 
+mod file;
 mod flags;
 
 use std::ffi::OsString;
@@ -10,11 +11,13 @@ use std::path::PathBuf;
 
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::config::{ClientFiles, ConfigError, Listen};
-use crate::error::describe;
-use crate::settings::{FileError, Settings};
-use crate::telemetry::{self, LogFormat};
-use crate::{Running, remove_socket, start};
+use wetty_server::config::{ClientFiles, ConfigError, Listen};
+use wetty_server::error::describe;
+use wetty_server::settings::Settings;
+use wetty_server::telemetry::{self, LogFormat};
+use wetty_server::{Running, remove_socket, start};
+
+use file::FileError;
 use flags::Flags;
 
 /// Why the command stopped.
@@ -25,7 +28,7 @@ enum Error {
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
-    Server(#[from] crate::error::Error),
+    Server(#[from] wetty_server::error::Error),
     #[error("couldn't listen for signals")]
     Signals(#[source] std::io::Error),
     #[error("the server crashed")]
@@ -60,11 +63,12 @@ fn development() -> bool {
     std::env::var("NODE_ENV").is_ok_and(|env| env == "development")
 }
 
-async fn serve(flags: Flags, client: ClientFiles) -> Result<(), Error> {
+async fn serve(mut flags: Flags, client: ClientFiles) -> Result<(), Error> {
+    let unknown = std::mem::take(&mut flags.unknown);
     let file = flags
         .conf
         .as_deref()
-        .map(Settings::from_file)
+        .map(file::read)
         .transpose()?
         .unwrap_or_default();
     let settings = Settings::from(flags)
@@ -77,6 +81,13 @@ async fn serve(flags: Flags, client: ClientFiles) -> Result<(), Error> {
         LogFormat::Json
     };
     telemetry::init(settings.log_level(development), format);
+    for argument in unknown {
+        tracing::warn!(
+            argument = argument.text,
+            did_you_mean = argument.suggestion,
+            "ignoring an argument wetty doesn't have"
+        );
+    }
 
     let config = settings.into_config(client, development)?;
     let socket = match &config.server.listen {

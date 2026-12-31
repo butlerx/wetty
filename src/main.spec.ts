@@ -96,6 +96,12 @@ describe('CLI origin configuration', () => {
     expect(result.stdout).to.include('--allowed-origin');
   });
 
+  it('warns about an unknown flag and carries on', () => {
+    const result = runCli(['--port', '0', '--ssh-hst', 'typo']);
+    expect(result.stdout).to.include("ignoring an argument wetty doesn't have").and.to.include('--ssh-host');
+    expect(result.stderr).to.include('Configure at least one allowed origin');
+  });
+
   it('reports the package version', () => {
     const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
     expect(runCli(['--version']).stdout).to.equal(`wetty ${version}\n`);

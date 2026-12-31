@@ -8,7 +8,6 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde::Deserialize;
 use tokio::task::JoinHandle;
-use wetty_server::cli;
 use wetty_server::config::ClientFiles;
 use wetty_server::error::{Error as ServerError, describe};
 use wetty_server::settings::{Server, Settings, Ssh, Ssl};
@@ -89,7 +88,7 @@ impl ServerHandle {
 pub async fn cli(args: Vec<String>, version: String, build_dir: String) -> u32 {
     let args = args.into_iter().map(Into::into).collect();
     let client = ClientFiles::Directory(PathBuf::from(build_dir));
-    cli::run(args, version, client).await.into()
+    wetty_command::run(args, version, client).await.into()
 }
 
 /// Starts the server. Resolves once it is listening.

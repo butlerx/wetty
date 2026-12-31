@@ -14,9 +14,10 @@ name = "wetty"
 path = "src/main.rs"
 
 [dependencies]
-rust-embed   = { version = "8", features = ["include-exclude", "mime-guess"] }
-tokio        = { version = "1", features = ["macros", "rt-multi-thread"] }
-wetty-server = { path = "../server" }
+rust-embed    = { version = "8", features = ["include-exclude", "mime-guess"] }
+tokio         = { version = "1", features = ["macros", "rt-multi-thread"] }
+wetty-command = { path = "../command" }
+wetty-server  = { path = "../server" }
 
 [dev-dependencies]
 libc = "0.2"

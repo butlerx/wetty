@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
@@ -23,23 +23,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// winston's level names, from when the CLI logged with it.
 const LOG_LEVELS: [&str; 7] = ["error", "warn", "info", "http", "verbose", "debug", "silly"];
-
-/// A config file that can't be used.
-#[derive(Debug, thiserror::Error)]
-pub enum FileError {
-    #[error("couldn't read the config file {path:?}")]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("the config file {path:?} isn't valid")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: json5::Error,
-    },
-}
 
 /// The config file's shape, which the JavaScript API's options share. `None` leaves a setting to the next source.
 #[derive(Debug, Default, Deserialize)]
@@ -128,21 +111,6 @@ pub struct Ssl {
 }
 
 impl Settings {
-    /// Reads a JSON5 config file.
-    ///
-    /// # Errors
-    /// [`FileError`] when it can't be read or isn't valid.
-    pub fn from_file(path: &Path) -> Result<Self, FileError> {
-        let text = std::fs::read_to_string(path).map_err(|source| FileError::Read {
-            path: path.to_owned(),
-            source,
-        })?;
-        json5::from_str(&text).map_err(|source| FileError::Parse {
-            path: path.to_owned(),
-            source,
-        })
-    }
-
     /// Reads the environment.
     #[must_use]
     pub fn from_process_env() -> Self {
