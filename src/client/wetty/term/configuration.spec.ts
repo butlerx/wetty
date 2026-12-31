@@ -9,11 +9,23 @@ import type { Term } from './index';
 import type { Options } from './options';
 
 function createTermHarness() {
+  let current = {} as Options['xterm'];
   return {
+    cols: 100,
+    rows: 40,
     attachCustomKeyEventHandler: sinon.spy(),
     getSelection: () => 'selected',
     hasSelection: () => true,
-    options: {} as Options['xterm'],
+    get options(): Options['xterm'] {
+      return current;
+    },
+    // As xterm.js does.
+    set options(options) {
+      for (const name of ['cols', 'rows']) {
+        if (name in options) throw new Error(`Option "${name}" can only be set in the constructor`);
+      }
+      current = options;
+    },
     resize: sinon.spy(),
     resizeTerm: sinon.spy(),
   };
@@ -58,8 +70,46 @@ describe('terminal configuration lifecycle', () => {
   it("sets the terminal's size when it isn't fitted to the page", () => {
     const term = createTermHarness();
     const dispose = configureTerm(term as unknown as Term);
-    settingsTarget.value?.apply({ wettyFitTerminal: false, wettyVoid: 0, xterm: { fontSize: 14, cols: 80, rows: 24 } });
+    const fixed = { wettyFitTerminal: false, wettyVoid: 0, xterm: { fontSize: 14, cols: 80, rows: 24 } };
+    expect(settingsTarget.value?.apply(fixed)).to.equal(true);
     expect(term.resize.calledOnceWith(80, 24)).to.equal(true);
+    expect(localStorage.options).to.equal(JSON.stringify(fixed, null, 2));
+    dispose();
+
+    // On the next visit too.
+    const next = createTermHarness();
+    configureTerm(next as unknown as Term)();
+    expect(next.options).to.deep.equal({ fontSize: 14 });
+    expect(next.resize.calledOnceWith(80, 24)).to.equal(true);
+  });
+
+  it('has saved whether the terminal fits the page by the time it is fitted', () => {
+    const term = createTermHarness();
+    const fits: boolean[] = [];
+    term.resizeTerm = sinon.spy(() => {
+      fits.push((JSON.parse(localStorage.options as string) as Options).wettyFitTerminal);
+    });
+    const dispose = configureTerm(term as unknown as Term);
+    for (const wettyFitTerminal of [false, true]) {
+      settingsTarget.value?.apply({ wettyFitTerminal, wettyVoid: 0, xterm: { fontSize: 14 } });
+    }
+    expect(fits).to.deep.equal([false, true]);
+    dispose();
+  });
+
+  it('sets one side alone, and neither while the page decides the size', () => {
+    const term = createTermHarness();
+    const dispose = configureTerm(term as unknown as Term);
+    const apply = (wettyFitTerminal: boolean, xterm: Partial<Options['xterm']>): boolean | undefined =>
+      settingsTarget.value?.apply({ wettyFitTerminal, wettyVoid: 0, xterm: { fontSize: 14, ...xterm } });
+    expect(apply(true, { cols: 80 })).to.equal(true);
+    expect(term.resize.called).to.equal(false);
+    apply(false, { cols: 80 });
+    apply(false, { cols: 0, rows: 24 });
+    expect(term.resize.args).to.deep.equal([
+      [80, 40],
+      [100, 24],
+    ]);
     dispose();
   });
 

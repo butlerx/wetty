@@ -1,6 +1,6 @@
 import { settingsTarget, type SettingsTarget } from '../../state/settings';
 import { copySelected, copyShortcut } from './configuration/clipboard';
-import { applySettings } from './configuration/settings';
+import { applySettings, setOptions } from './configuration/settings';
 import { loadOptions } from './load';
 import type { Term } from './index';
 
@@ -11,7 +11,7 @@ export const inSettings = (event: Event): boolean =>
 /** Makes `term` the one that takes new settings, and copies what is selected in it. Returns how to stop. */
 export function configureTerm(term: Term): () => void {
   try {
-    term.options = loadOptions().xterm;
+    setOptions(term, loadOptions());
   } catch {
     /* Do nothing */
   }

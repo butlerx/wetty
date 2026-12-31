@@ -3,6 +3,7 @@ import { signal } from '@preact/signals';
 import { FileDownloader } from './download';
 import { FlowControlClient } from './flowcontrol';
 import { mobileKeyboard } from './mobile';
+import { setOptions } from './term/configuration/settings';
 import { terminal, type Term } from './term/index';
 import { loadOptions } from './term/load';
 import { createSessionController } from './term/session';
@@ -42,8 +43,7 @@ export function paneFactory({ base, mode, auth, notifier }: PaneDependencies): P
     function onOptions(): void {
       if (term === undefined) return;
       if (!active) {
-        const { cols: _cols, rows: _rows, ...options } = loadOptions().xterm;
-        term.options = options;
+        setOptions(term, loadOptions());
         term.resizeTerm();
       }
       background.value = backgroundOf(term);
