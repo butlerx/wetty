@@ -105,6 +105,7 @@ export const start = (
     command,
     forceSsh: forcessh,
     ssl: plain(ssl, sslFields),
+    env: { ...process.env },
     logLevel: defaultLogLevel,
     buildDir,
     development: isDev,

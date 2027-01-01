@@ -1,6 +1,7 @@
 //! The Node.js addon: `cli(args)`, which is the `wetty` command, and the
 //! JavaScript API's `start(options)` with the `ServerHandle` it resolves to.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -27,6 +28,8 @@ struct StartOptions {
     command: Option<String>,
     force_ssh: Option<bool>,
     ssl: Option<Ssl>,
+    /// The caller's `process.env`: a worker thread's may differ from the process's.
+    env: HashMap<String, String>,
     /// A winston level name.
     log_level: String,
     /// The compiled client: `<package>/build`.
@@ -143,7 +146,7 @@ async fn serve(options: StartOptions) -> Result<ServerHandle> {
     if let Some(Ssl { key: None, .. } | Ssl { cert: None, .. }) = &options.ssl {
         return Err(napi_error(&ConfigError::HalfOfSsl));
     }
-    let env = Settings::from_process_env();
+    let env = Settings::from_env(|name| options.env.get(name).cloned());
     let config = Settings {
         ssh: options.ssh.unwrap_or(env.ssh),
         server: options.server.unwrap_or(env.server),

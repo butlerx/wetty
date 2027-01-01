@@ -133,6 +133,35 @@ describe('public server facade', () => {
     }
   }).timeout(15_000);
 
+  it("takes defaults from a worker thread's own environment", () => {
+    const facadeModule = pathToFileURL(resolve('build/server.js')).href;
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+          import { Worker } from 'node:worker_threads';
+          const code = \`
+            import(${JSON.stringify(facadeModule)})
+              .then(({ start }) => start())
+              .then(() => console.error('started'), (err) => console.error(err.message))
+              .then(() => process.exit());
+          \`;
+          new Worker(code, { eval: true, env: { PORT: 'from-the-worker' } });
+        `,
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, PORT: '0', ALLOWEDORIGINS: 'http://localhost:3000' },
+      },
+    );
+
+    expect(result.error).to.equal(undefined);
+    expect(result.stderr).to.include('is not a port number');
+  }).timeout(15_000);
+
   it('preserves the runtime exports and getLogger behavior', () => {
     const result = inspectPublicFacade();
 

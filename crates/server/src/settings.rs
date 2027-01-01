@@ -116,13 +116,15 @@ pub struct Ssl {
 }
 
 impl Settings {
-    /// Reads the environment.
+    /// Reads this process's environment.
     #[must_use]
     pub fn from_process_env() -> Self {
         Self::from_env(|name| std::env::var(name).ok())
     }
 
-    fn from_env(env: impl Fn(&str) -> Option<String>) -> Self {
+    /// Reads the environment variables that `env` looks up.
+    #[must_use]
+    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Self {
         let list = |name| {
             env(name).map(|value| {
                 value

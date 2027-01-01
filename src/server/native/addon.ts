@@ -16,6 +16,8 @@ export interface NativeStartOptions {
   command?: string;
   forceSsh?: boolean;
   ssl?: SSL;
+  /** `process.env`, which a worker thread can have its own of. */
+  env: NodeJS.ProcessEnv;
   logLevel: string;
   buildDir: string;
   development: boolean;
