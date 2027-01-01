@@ -226,7 +226,8 @@ impl OriginPolicy {
     }
 
     /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`,
-    /// and whether it has the header only `WeTTY`'s own client sends.
+    /// and whether it has the header only `WeTTY`'s own client sends, and isn't
+    /// known to come over HTTPS.
     ///
     /// # Errors
     /// [`OriginRefusal`] when the request may not open a terminal.
@@ -235,7 +236,7 @@ impl OriginPolicy {
         origin: Option<&str>,
         fetch_site: Option<&str>,
         host: Option<&str>,
-        from_client: bool,
+        from_http_client: bool,
     ) -> Result<(), OriginRefusal> {
         match origin {
             Some(origin) => Origin::parse(origin)
@@ -257,7 +258,7 @@ impl OriginPolicy {
                     // and forms can't set one, and another site's script needs a
                     // CORS preflight that WeTTY never grants. The page is on plain
                     // HTTP, so an HTTPS origin doesn't allow it.
-                    None => from_client && self.allows_host(host, &["http"]),
+                    None => from_http_client && self.allows_host(host, &["http"]),
                 })
                 .then_some(())
                 .ok_or(OriginRefusal::Missing),
@@ -433,7 +434,7 @@ mod tests {
         .expect("valid policy");
         let host = Some("192.168.1.78:3030");
         assert_eq!(policy.check(None, None, host, true), Ok(()));
-        for (site, host, from_client) in [
+        for (site, host, from_http_client) in [
             (None, host, false),
             (None, None, true),
             (None, Some("rebound.evil.example:3030"), true),
@@ -442,9 +443,9 @@ mod tests {
             (None, Some("wetty.example.com"), true),
         ] {
             assert_eq!(
-                policy.check(None, site, host, from_client),
+                policy.check(None, site, host, from_http_client),
                 Err(OriginRefusal::Missing),
-                "{site:?} {host:?} {from_client}"
+                "{site:?} {host:?} {from_http_client}"
             );
         }
         assert_eq!(

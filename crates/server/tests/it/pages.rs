@@ -29,7 +29,11 @@ fn app_with(server: &ServerConfig) -> axum::Router {
             server.assets,
             AuthMode::Disabled,
         ))
-        .origin_guard(OriginGuard::new(server.origins.clone(), &server.base))
+        .origin_guard(OriginGuard::new(
+            server.origins.clone(),
+            &server.base,
+            false,
+        ))
         .security_headers(SecurityHeaders::new(&server.framing, false))
         .metrics(wetty_server::metrics::install().expect("metrics recorder"))
         .terminals(Terminals::new(
