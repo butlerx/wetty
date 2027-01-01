@@ -196,7 +196,10 @@ impl Flags {
             .get_arguments()
             .filter(|arg| arg.get_value_names().is_some_and(|names| names == ["BOOL"]))
             .filter_map(|arg| arg.get_long())
-            .map(|name| (format!("--no-{name}"), format!("--{name}=false")))
+            .flat_map(|name| {
+                [name.to_owned(), name.to_lower_camel_case()]
+                    .map(|spelling| (format!("--no-{spelling}"), format!("--{name}=false")))
+            })
             .collect();
         let args: Vec<_> = std::iter::once("wetty".into())
             .chain(join_password(args).map(|arg| {
@@ -259,15 +262,36 @@ fn parse(
         else {
             return Err(error);
         };
-        args[index] = match args[index].to_string_lossy().split_once('=') {
-            Some((_, value)) => format!("--{UNKNOWN}={value}").into(),
-            None => format!("--{UNKNOWN}").into(),
+        let arg = args[index].to_string_lossy();
+        let others = arg
+            .strip_prefix(&flag)
+            .filter(|rest| !flag.starts_with("--") && ends_in_known(command, rest));
+        args[index] = match (others, arg.split_once('=')) {
+            (Some(others), _) => format!("-{others}").into(),
+            (None, Some((_, value))) => format!("--{UNKNOWN}={value}").into(),
+            (None, None) => format!("--{UNKNOWN}").into(),
         };
         unknown.push(Unknown {
             suggestion: context(ContextKind::SuggestedArg),
             text: flag,
         });
     }
+}
+
+/// Whether `rest`, which follows an unknown short flag in the same argument, is
+/// more short flags and not its value: the `p8080` of `-xp8080`. Of its letters,
+/// only the last may be a flag `wetty` has, since those take a value themselves.
+fn ends_in_known(command: &Command, rest: &str) -> bool {
+    let known = |letter| {
+        command
+            .get_arguments()
+            .any(|arg| arg.get_short() == Some(letter))
+    };
+    let letters = rest
+        .find(|letter: char| !letter.is_ascii_alphabetic())
+        .map_or(rest, |end| &rest[..end]);
+    let mut backwards = letters.chars().rev();
+    backwards.next().is_some_and(known) && !backwards.any(known)
 }
 
 /// Whether `arg` is `flag`, perhaps with a value: `--flag=value`, or `-fvalue`
@@ -368,6 +392,7 @@ mod tests {
             (&["--force-ssh", "false"], Some(false)),
             (&["--no-force-ssh"], Some(false)),
             (&["--forceSsh"], Some(true)),
+            (&["--no-forceSsh"], Some(false)),
         ] {
             assert_eq!(settings(args).expect("valid flags").force_ssh, value);
         }
@@ -467,6 +492,25 @@ mod tests {
                 ("--nope".to_owned(), None),
             ]
         );
+    }
+
+    #[test]
+    fn an_unknown_short_flag_leaves_the_known_one_bundled_with_it() {
+        for (args, port, names) in [
+            (&["-xp", "8080"][..], Some(8080.0), &["-x"][..]),
+            (&["-xp8080"], Some(8080.0), &["-x"]),
+            (&["-xp=8080"], Some(8080.0), &["-x"]),
+            (&["-xyp", "8080"], Some(8080.0), &["-x", "-y"]),
+            (&["-x8080"], None, &["-x"]),
+            (&["-xpc8080"], None, &["-x"]),
+            (&["-x=p8080"], None, &["-x"]),
+        ] {
+            let (settings, unknown) = unknown(args);
+            assert_eq!(settings.server.port, port, "{args:?}");
+            assert_eq!(settings.command, None, "{args:?}");
+            let listed: Vec<_> = unknown.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(listed, names, "{args:?}");
+        }
     }
 
     #[test]
