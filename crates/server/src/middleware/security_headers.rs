@@ -20,11 +20,13 @@ pub struct SecurityHeaders {
     /// `X-Frame-Options: SAMEORIGIN`. It can't name other origins, so it's
     /// sent only when the page may be framed by its own origin alone.
     same_origin_only: bool,
-    /// `wss://` when serving HTTPS, `ws://` otherwise: for `connect-src`.
-    websocket_scheme: &'static str,
+    /// Whether `WeTTY` serves HTTPS itself. Only then may a header send the
+    /// browser to `https://`: over plain HTTP nothing answers there. A proxy
+    /// that adds HTTPS sets its own `Strict-Transport-Security`.
+    tls: bool,
 }
 
-const FIXED: [(HeaderName, HeaderValue); 10] = [
+const FIXED: [(HeaderName, HeaderValue); 9] = [
     (
         HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
@@ -40,10 +42,6 @@ const FIXED: [(HeaderName, HeaderValue); 10] = [
     (
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer-when-downgrade"),
-    ),
-    (
-        header::STRICT_TRANSPORT_SECURITY,
-        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     ),
     (
         header::X_CONTENT_TYPE_OPTIONS,
@@ -84,19 +82,23 @@ impl SecurityHeaders {
         Self {
             frame_ancestors,
             same_origin_only: *framing == Framing::SameOrigin,
-            websocket_scheme: if tls { "wss://" } else { "ws://" },
+            tls,
         }
     }
 
     /// The Content-Security-Policy for a page served to `host`.
     fn csp(&self, host: &str) -> Option<HeaderValue> {
         let frame_ancestors = &self.frame_ancestors;
+        let (upgrade, websocket_scheme) = if self.tls {
+            ("upgrade-insecure-requests;", "wss://")
+        } else {
+            ("", "ws://")
+        };
         HeaderValue::try_from(format!(
             "default-src 'self';base-uri 'self';font-src 'self' data:;form-action 'self';{frame_ancestors}\
              img-src 'self' data:;object-src 'none';script-src 'self' 'unsafe-inline' 'unsafe-eval';\
-             script-src-attr 'none';style-src 'self' 'unsafe-inline';upgrade-insecure-requests;\
-             connect-src 'self' {}{host}",
-            self.websocket_scheme
+             script-src-attr 'none';style-src 'self' 'unsafe-inline';{upgrade}\
+             connect-src 'self' {websocket_scheme}{host}"
         ))
         .ok()
     }
@@ -111,15 +113,21 @@ impl SecurityHeaders {
                 HeaderValue::from_static("SAMEORIGIN"),
             )
         });
+        let transport = self.tls.then(|| {
+            (
+                header::STRICT_TRANSPORT_SECURITY,
+                HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+            )
+        });
         response
             .headers_mut()
-            .extend(FIXED.into_iter().chain(csp).chain(frame));
+            .extend(FIXED.into_iter().chain(csp).chain(frame).chain(transport));
     }
 }
 
 /// Adds the security headers to the response.
 pub async fn apply(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
-    let host = browser_host(state.auth().config(), request.headers())
+    let host = browser_host(state.auth().config(), request.uri(), request.headers())
         .unwrap_or_default()
         .to_owned();
     let mut response = next.run(request).await;
@@ -161,6 +169,22 @@ mod tests {
                 .expect("ascii")
                 .contains("wss://example.com")
         );
+    }
+
+    #[test]
+    fn only_a_server_with_tls_sends_the_browser_to_https() {
+        for tls in [false, true] {
+            let headers = headers(
+                &SecurityHeaders::new(&Framing::SameOrigin, tls),
+                "192.168.1.78:3030",
+            );
+            let upgrades = headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .expect("ascii")
+                .contains("upgrade-insecure-requests;");
+            assert_eq!(upgrades, tls);
+            assert_eq!(headers.contains_key(header::STRICT_TRANSPORT_SECURITY), tls);
+        }
     }
 
     #[test]

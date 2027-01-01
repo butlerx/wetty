@@ -59,7 +59,7 @@ pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: N
     match guard.policy.check(
         header(ORIGIN.as_str()),
         header(SEC_FETCH_SITE),
-        browser_host(state.auth().config(), headers),
+        browser_host(state.auth().config(), request.uri(), headers),
     ) {
         Ok(()) => next.run(request).await,
         Err(refusal) => {

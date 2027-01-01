@@ -96,6 +96,31 @@ async fn pages_carry_the_security_headers() {
     );
 }
 
+/// A same-origin request as HTTP/2 delivers it: the host is in the URI, and
+/// there is no `Host` header.
+async fn get_http2(uri: &str) -> http::Response<Body> {
+    let request = Request::get(uri)
+        .version(http::Version::HTTP_2)
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::empty())
+        .expect("request");
+    app("/").oneshot(request).await.expect("infallible")
+}
+
+#[tokio::test]
+async fn http2_requests_are_known_by_their_authority() {
+    let page = get_http2("https://localhost:3000/").await;
+    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("ascii");
+    assert!(csp.ends_with("ws://localhost:3000"), "{csp}");
+
+    let allowed = get_http2("https://localhost:3000/events?page=%2F").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let refused = get_http2("https://evil.example.com/events?page=%2F").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn client_assets_and_the_service_worker_are_served() {
     let response = get(app("/wetty"), "/wetty/client/wetty.js").await;
