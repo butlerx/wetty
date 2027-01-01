@@ -1,8 +1,8 @@
-//! The Node.js addon: `Command`, which is the `wetty` command, and the
+//! The Node.js addon: `cli(args)`, which is the `wetty` command, and the
 //! JavaScript API's `start(options)` with the `ServerHandle` it resolves to.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -83,68 +83,39 @@ impl ServerHandle {
     }
 }
 
-/// The `wetty` command. Node.js handles the process's signals, and passes them
-/// on through [`Command::signal`]: two handlers in one process would each
-/// replace or repeat the other's.
-#[napi]
-pub struct Command {
-    signals: mpsc::Sender<()>,
-    /// Taken by the first `run()`.
-    input: Mutex<Option<CommandInput>>,
-}
-
-struct CommandInput {
-    args: Vec<String>,
-    version: String,
-    build_dir: PathBuf,
-    signals: wetty_cli::Signals,
-}
-
-#[napi]
-impl Command {
-    /// `args` leave out the program's name.
-    #[napi(constructor)]
-    #[must_use]
-    pub fn new(args: Vec<String>, version: String, build_dir: String) -> Self {
+/// The signals [`signal`] has passed on, and where [`cli`] takes them from.
+/// There is one process, so there is one of these.
+static SIGNALS: LazyLock<(mpsc::Sender<()>, Mutex<Option<wetty_cli::Signals>>)> =
+    LazyLock::new(|| {
         let (sender, signals) = mpsc::channel(wetty_cli::SIGNALS);
-        Self {
-            signals: sender,
-            input: Mutex::new(Some(CommandInput {
-                args,
-                version,
-                build_dir: build_dir.into(),
-                signals,
-            })),
-        }
-    }
+        (sender, Mutex::new(Some(signals)))
+    });
 
-    /// Passes on a SIGINT or SIGTERM. One from before `run()` counts too.
-    #[napi]
-    pub fn signal(&self) {
-        // Full when two are waiting, and a third adds nothing.
-        let _ = self.signals.try_send(());
-    }
+/// Passes on a SIGINT or SIGTERM, which Node.js handles: two handlers in one
+/// process would each replace or repeat the other's. One from before `cli()`
+/// counts too.
+#[napi]
+pub fn signal() {
+    // Full when two are waiting, and a third adds nothing.
+    let _ = SIGNALS.0.try_send(());
+}
 
-    /// Runs the command until it stops, and resolves to its exit code.
-    ///
-    /// # Errors
-    /// When it has run before.
-    #[napi]
-    pub async fn run(&self) -> Result<u32> {
-        let input = self
-            .input
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let Some(input) = input else {
-            return Err(Error::from_reason("the command has run already"));
-        };
-        let args = input.args.into_iter().map(Into::into).collect();
-        let client = ClientFiles::Directory(input.build_dir);
-        Ok(wetty_cli::run(args, input.version, client, input.signals)
-            .await
-            .into())
-    }
+/// Runs the `wetty` command until it stops, and resolves to its exit code.
+/// `args` leave out the program's name.
+///
+/// # Errors
+/// When it has run before.
+#[napi]
+pub async fn cli(args: Vec<String>, version: String, build_dir: String) -> Result<u32> {
+    let signals = SIGNALS
+        .1
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| Error::from_reason("the command has run already"))?;
+    let args = args.into_iter().map(Into::into).collect();
+    let client = ClientFiles::Directory(PathBuf::from(build_dir));
+    Ok(wetty_cli::run(args, version, client, signals).await.into())
 }
 
 /// Starts the server. Resolves once it is listening.

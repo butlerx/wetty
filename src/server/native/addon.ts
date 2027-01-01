@@ -29,16 +29,11 @@ export interface ServerHandle {
   wait(): Promise<void>;
 }
 
-/** The `wetty` command. */
-interface Command {
-  /** Passes on a SIGINT or SIGTERM: the first stops it gracefully, a second at once. */
-  signal(): void;
-  /** Runs it until it stops, and resolves to its exit code. */
-  run(): Promise<number>;
-}
-
 interface Addon {
-  Command: new (args: string[], version: string, buildDir: string) => Command;
+  /** Runs the `wetty` command until it stops, and resolves to its exit code. */
+  cli(args: string[], version: string, buildDir: string): Promise<number>;
+  /** Passes on a SIGINT or SIGTERM to `cli`: the first stops it gracefully, a second at once. */
+  signal(): void;
   start(options: NativeStartOptions): Promise<ServerHandle>;
 }
 

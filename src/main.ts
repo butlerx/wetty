@@ -12,14 +12,13 @@ import { buildDir, loadAddon } from './server/native/addon.js';
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 
 try {
-  const { Command } = loadAddon();
-  const command = new Command(process.argv.slice(2), version, buildDir);
+  const addon = loadAddon();
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
-      command.signal();
+      addon.signal();
     });
   }
-  process.exitCode = await command.run();
+  process.exitCode = await addon.cli(process.argv.slice(2), version, buildDir);
 } catch (err: unknown) {
   process.stderr.write(`wetty: ${err instanceof Error ? err.message : String(err)}\n`);
   process.exitCode = 1;
