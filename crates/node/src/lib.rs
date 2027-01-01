@@ -1,4 +1,4 @@
-//! The Node.js addon: `cli(args)`, which is the `wetty` command, and the
+//! The Node.js addon: `Command`, which is the `wetty` command, and the
 //! JavaScript API's `start(options)` with the `ServerHandle` it resolves to.
 
 use std::path::PathBuf;
@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde::Deserialize;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use wetty_server::config::ClientFiles;
 use wetty_server::error::{Error as ServerError, describe};
@@ -82,13 +83,68 @@ impl ServerHandle {
     }
 }
 
-/// Runs the `wetty` command until it stops, and resolves to its exit code.
-/// `args` leave out the program's name.
+/// The `wetty` command. Node.js handles the process's signals, and passes them
+/// on through [`Command::signal`]: two handlers in one process would each
+/// replace or repeat the other's.
 #[napi]
-pub async fn cli(args: Vec<String>, version: String, build_dir: String) -> u32 {
-    let args = args.into_iter().map(Into::into).collect();
-    let client = ClientFiles::Directory(PathBuf::from(build_dir));
-    wetty_cli::run(args, version, client).await.into()
+pub struct Command {
+    signals: mpsc::Sender<()>,
+    /// Taken by the first `run()`.
+    input: Mutex<Option<CommandInput>>,
+}
+
+struct CommandInput {
+    args: Vec<String>,
+    version: String,
+    build_dir: PathBuf,
+    signals: wetty_cli::Signals,
+}
+
+#[napi]
+impl Command {
+    /// `args` leave out the program's name.
+    #[napi(constructor)]
+    #[must_use]
+    pub fn new(args: Vec<String>, version: String, build_dir: String) -> Self {
+        let (sender, signals) = mpsc::channel(wetty_cli::SIGNALS);
+        Self {
+            signals: sender,
+            input: Mutex::new(Some(CommandInput {
+                args,
+                version,
+                build_dir: build_dir.into(),
+                signals,
+            })),
+        }
+    }
+
+    /// Passes on a SIGINT or SIGTERM. One from before `run()` counts too.
+    #[napi]
+    pub fn signal(&self) {
+        // Full when two are waiting, and a third adds nothing.
+        let _ = self.signals.try_send(());
+    }
+
+    /// Runs the command until it stops, and resolves to its exit code.
+    ///
+    /// # Errors
+    /// When it has run before.
+    #[napi]
+    pub async fn run(&self) -> Result<u32> {
+        let input = self
+            .input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(input) = input else {
+            return Err(Error::from_reason("the command has run already"));
+        };
+        let args = input.args.into_iter().map(Into::into).collect();
+        let client = ClientFiles::Directory(input.build_dir);
+        Ok(wetty_cli::run(args, input.version, client, input.signals)
+            .await
+            .into())
+    }
 }
 
 /// Starts the server. Resolves once it is listening.

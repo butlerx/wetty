@@ -11,10 +11,11 @@ use wetty_server::settings::{Auth, Rex, Server, Settings, Ssh, Ssl};
 /// Terminal access in a browser, over HTTP or HTTPS.
 ///
 /// A flag wins over the config file, and the file over environment variables.
-/// An on/off flag also takes a value: --force-ssh=false.
+/// An on/off flag also takes a value: --force-ssh=false. When a flag that
+/// takes one value is repeated, the last one counts.
 #[expect(clippy::doc_markdown, reason = "--help shows backticks as they are")]
 #[derive(Debug, Parser)]
-#[command(name = "wetty", max_term_width = 100)]
+#[command(name = "wetty", max_term_width = 100, args_override_self = true)]
 pub struct Flags {
     /// Config file (JSON5) to load
     #[arg(long, value_name = "FILE")]
@@ -384,6 +385,30 @@ mod tests {
             }
         }
         assert!(settings(&["--ssh-pass"]).is_err());
+    }
+
+    #[test]
+    fn the_last_of_a_repeated_flag_counts() {
+        let flags = |args: &[&str]| {
+            Flags::from_args(args.iter().map(OsString::from), "1.2.3".into()).expect("valid flags")
+        };
+        let conf = flags(&["--conf", "/etc/wetty.json", "--conf", "mine.json"]).conf;
+        assert_eq!(conf, Some("mine.json".into()));
+        let settings = Settings::from(flags(&[
+            "--port",
+            "1",
+            "-p2",
+            "--sshHost=a",
+            "--ssh-host=b",
+        ]));
+        assert_eq!(settings.server.port, Some(2.0));
+        assert_eq!(settings.ssh.host.as_deref(), Some("b"));
+        for (args, value) in [
+            (["--force-ssh", "--no-force-ssh"], false),
+            (["--no-force-ssh", "--force-ssh"], true),
+        ] {
+            assert_eq!(Settings::from(flags(&args)).force_ssh, Some(value));
+        }
     }
 
     #[test]

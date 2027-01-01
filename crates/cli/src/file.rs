@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use tokio::sync::oneshot;
 use wetty_server::settings::Settings;
 
 /// A config file that can't be used.
@@ -21,8 +22,19 @@ pub enum FileError {
     },
 }
 
-/// Reads the settings in the file at `path`.
-pub fn read(path: &Path) -> Result<Settings, FileError> {
+/// Reads the settings in the file at `path`. It may be a pipe that nobody
+/// writes to, so this can be dropped at any time: the thread it leaves behind
+/// doesn't keep the process from ending, as one of tokio's would.
+pub async fn load(path: PathBuf) -> Result<Settings, FileError> {
+    let (sender, settings) = oneshot::channel();
+    std::thread::spawn(move || {
+        // Fails when nobody is waiting any more.
+        let _ = sender.send(read(&path));
+    });
+    settings.await.expect("the thread sends what it read")
+}
+
+fn read(path: &Path) -> Result<Settings, FileError> {
     let text = std::fs::read_to_string(path).map_err(|source| FileError::Read {
         path: path.to_owned(),
         source,

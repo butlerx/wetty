@@ -121,12 +121,46 @@ fn a_signal_during_startup_stops_it() {
             .spawn()
             .expect("wetty starts"),
     );
-    // Opens once wetty is reading its config file, which waits for the rest.
-    let mut writer = std::fs::File::create(&conf).expect("opened");
+    // Opens once wetty is reading its config file, which never ends.
+    let _writer = std::fs::File::create(&conf).expect("opened");
     signal(&server, libc::SIGTERM);
-    writer.write_all(b"{}").expect("written");
-    drop(writer);
     let status = server.0.wait().expect("exits");
     std::fs::remove_file(&conf).expect("removed");
     assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_second_signal_cuts_a_slow_trace_export_short() {
+    // Accepts the export, and never answers it.
+    let collector = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+    let endpoint = format!("http://{}", collector.local_addr().expect("address"));
+    let socket: PathBuf =
+        std::env::temp_dir().join(format!("wetty-cli-{}.otel", std::process::id()));
+    let mut server = Server(
+        wetty(&["--allowed-origin", "http://localhost:3000", "--socket"])
+            .arg(&socket)
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+            // Only the flush at the end exports.
+            .env("OTEL_BSP_SCHEDULE_DELAY", "600000")
+            .env("OTEL_EXPORTER_OTLP_TIMEOUT", "60000")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("wetty starts"),
+    );
+    let mut log = BufReader::new(server.0.stdout.take().expect("piped")).lines();
+    assert!(log.any(|line| line.expect("utf-8 log").contains("server started")));
+    let mut connection = UnixStream::connect(&socket).expect("listening");
+    connection
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost:3000\r\nConnection: close\r\n\r\n")
+        .expect("sent");
+    connection
+        .read_to_string(&mut String::new())
+        .expect("answered");
+
+    signal(&server, libc::SIGTERM);
+    let _export = collector.accept().expect("the flush has started");
+    signal(&server, libc::SIGTERM);
+    let status = server.0.wait().expect("exits");
+    assert_eq!(status.code(), Some(1), "{status}");
+    assert!(!socket.exists(), "the socket file is left behind");
 }

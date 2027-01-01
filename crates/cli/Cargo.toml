@@ -13,7 +13,7 @@ clap         = { version = "4", features = ["derive", "string", "wrap_help"] }
 heck         = "0.5"
 json5        = "1"
 thiserror    = "2"
-tokio        = { version = "1", features = ["macros", "rt", "signal"] }
+tokio        = { version = "1", features = ["macros", "rt", "signal", "sync"] }
 tracing      = "0.1"
 wetty-server = { path = "../server" }
 

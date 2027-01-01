@@ -2,6 +2,7 @@ import 'mocha';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -88,6 +89,24 @@ describe('CLI origin configuration', () => {
       }
     }).timeout(10_000);
   }
+
+  it('stops on a signal while it is still starting', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'wetty-cli-'));
+    const conf = join(directory, 'conf');
+    spawnSync('mkfifo', [conf]);
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts', '--conf', conf], { stdio: 'inherit' });
+    try {
+      const exited = once(child, 'exit');
+      // Opens once wetty is reading its config file, which never ends.
+      const writer = await open(conf, 'w');
+      child.kill('SIGTERM');
+      expect(await exited).to.deep.equal([0, null]);
+      await writer.close();
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }).timeout(10_000);
 
   it('prints help without requiring an origin', () => {
     const result = runCli(['--help']);
