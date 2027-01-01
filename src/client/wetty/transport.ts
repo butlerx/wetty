@@ -118,21 +118,15 @@ export class EventStreamParser {
   constructor(private readonly dispatch: (event: string, data: string) => void) {}
 
   push(chunk: string): void {
-    for (const character of chunk) {
-      if (this.#skipLF) {
-        this.#skipLF = false;
-        if (character === '\n') {
-          // eslint-disable-next-line no-continue -- the LF belongs to the preceding CR
-          continue;
-        }
-      }
-      if (character === '\r' || character === '\n') {
-        this.line(this.#line);
-        this.#line = '';
-        this.#skipLF = character === '\r';
-      } else {
-        this.#line += character;
-      }
+    if (chunk === '') return;
+    // An LF here belongs to the CR that ended the last chunk.
+    const text = this.#skipLF && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+    this.#skipLF = chunk.endsWith('\r');
+    const [first, ...others] = text.split(/\r\n|\r|\n/);
+    this.#line += first;
+    for (const next of others) {
+      this.line(this.#line);
+      this.#line = next;
     }
   }
 

@@ -429,6 +429,27 @@ describe('terminal transport', () => {
         ['message', ''],
       ]);
     });
+
+    it('parses the same events wherever the chunks split', () => {
+      const stream = 'event: data\r\ndata: one\r\n\r\ndata: two\rdata: three\r\r: x\n\nevent: data\ndata: é\n\n';
+      const parse = (chunks: string[]): string[][] => {
+        const seen: string[][] = [];
+        const parser = new EventStreamParser((event, data) => {
+          seen.push([event, data]);
+        });
+        for (const chunk of chunks) parser.push(chunk);
+        return seen;
+      };
+      const expected = [
+        ['data', 'one'],
+        ['message', 'two\nthree'],
+        ['data', 'é'],
+      ];
+      expect(parse(Array.from(stream))).to.deep.equal(expected);
+      for (let at = 0; at <= stream.length; at += 1) {
+        expect(parse([stream.slice(0, at), '', stream.slice(at)]), `split at ${String(at)}`).to.deep.equal(expected);
+      }
+    });
   });
 
   describe('in auto mode', () => {
