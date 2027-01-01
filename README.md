@@ -19,7 +19,7 @@ block WebSockets.
 
 ## Install
 
-WeTTY is a single program with nothing else to install. Download the archive for your platform from the
+WeTTY is a single program. Download the archive for your platform from the
 [latest release](https://github.com/butlerx/wetty/releases/latest) and put `wetty` on your `PATH`. On Linux x64:
 
 ```sh
@@ -37,6 +37,9 @@ sudo install wetty /usr/local/bin/
 
 The first Linux build is static and runs on any distribution. Use the glibc one (2.17 or later) if accounts come from
 LDAP or another NSS source. `SHA256SUMS` in the release has the checksums. To update, download it again.
+
+On Alpine, and other systems whose `env` is BusyBox's, a local `--command` with arguments, such as `bash -l`, needs GNU
+`env`: `apk add coreutils-env`.
 
 There is also a [Docker image](#docker-container). On any other platform, such as OpenBSD or the BSDs on arm64,
 [build from source](./docs/development.md).

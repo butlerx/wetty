@@ -11,7 +11,8 @@ them but they are not required to use WeTTY in general.
 
 ## Required dependencies
 
-WeTTY is a single program and needs nothing else to run. This guide uses `curl` to download it, and `ssh-keygen` from
+WeTTY is a single program. On the Debian or Ubuntu this guide is written for, it needs nothing else to run; the
+[README](../README.md#install) says what Alpine needs. This guide uses `curl` to download it, and `ssh-keygen` from
 `openssh-client` if you sign in with a key.
 
 As the `root` or `sudo` user run these commands:
@@ -525,7 +526,7 @@ them.
 
 ## Updating WeTTY
 
-Run the same command you used to install it:
+Run the same command you used to install it. On arm64, use `wetty-linux-arm64-musl.tar.gz` here too:
 
 ```bash
 curl -fsSL https://github.com/butlerx/wetty/releases/latest/download/wetty-linux-x64-musl.tar.gz | tar -xz -C ~/bin wetty

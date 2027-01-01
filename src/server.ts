@@ -18,8 +18,11 @@ export { logger as getLogger } from './server/observability/logger.js';
 /**
  * Starts WeTTy Server
  *
- * A setting left out comes from the environment, such as `SSHHOST` or
- * `ALLOWEDORIGINS`, and otherwise has its default.
+ * An argument left out comes from the environment as a whole: without `ssh`,
+ * `SSHHOST` and the rest apply, and without `serverConf`, `ALLOWEDORIGINS`,
+ * `AUTHMODE` and the rest. One that is given is used as it is: a field it
+ * leaves out has its default, whatever the environment says. `ssl` never comes
+ * from the environment.
  * @name startServer
  * @returns Promise that resolves once the server is listening
  */
