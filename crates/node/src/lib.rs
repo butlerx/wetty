@@ -9,7 +9,7 @@ use napi_derive::napi;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use wetty_server::config::ClientFiles;
+use wetty_server::config::{ClientFiles, ConfigError};
 use wetty_server::error::{Error as ServerError, describe};
 use wetty_server::settings::{Server, Settings, Ssh, Ssl};
 use wetty_server::shutdown::Trigger;
@@ -139,6 +139,10 @@ async fn serve(options: StartOptions) -> Result<ServerHandle> {
         LogFormat::Json
     };
     telemetry::init(LogLevel::from_winston(&options.log_level), format);
+    // With neither file, settings mean HTTP. A caller who passes `ssl` means HTTPS.
+    if let Some(Ssl { key: None, .. } | Ssl { cert: None, .. }) = &options.ssl {
+        return Err(napi_error(&ConfigError::HalfOfSsl));
+    }
     let env = Settings::from_process_env();
     let config = Settings {
         ssh: options.ssh.unwrap_or(env.ssh),

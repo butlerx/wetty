@@ -8,12 +8,78 @@
 import { isDev } from './server/config/environment.js';
 import { buildDir, loadAddon } from './server/native/addon.js';
 import { defaultLogLevel } from './server/observability/logger.js';
-import type { SSH, SSL, Server } from './server/config/types.js';
+import type { Authentication, Rex, SSH, SSL, Server } from './server/config/types.js';
 import type { ServerHandle } from './server/native/addon.js';
 
 export * from './server/config/types.js';
 export type { ServerHandle } from './server/native/addon.js';
 export { logger as getLogger } from './server/observability/logger.js';
+
+/** Every named field of `T`, so that the compiler notices one missing from a list below. */
+type Fields<T> = Record<keyof { [K in keyof T as string extends K ? never : K]: T[K] }, true>;
+
+const sshFields: Fields<SSH> = {
+  user: true,
+  host: true,
+  auth: true,
+  port: true,
+  knownHosts: true,
+  allowRemoteHosts: true,
+  allowRemoteCommand: true,
+  pass: true,
+  key: true,
+  config: true,
+};
+const sslFields: Fields<SSL> = { key: true, cert: true };
+const rexFields: Fields<Rex> = { ownershipFile: true, shell: true, userSockets: true };
+const authFields: Fields<Authentication> = {
+  mode: true,
+  trustedProxies: true,
+  header: true,
+  users: true,
+  sessionTimeout: true,
+  allowSharedCommand: true,
+};
+const serverFields: Fields<Server> = {
+  port: true,
+  host: true,
+  socket: true,
+  title: true,
+  base: true,
+  allowIframe: true,
+  frameAncestors: true,
+  pingInterval: true,
+  pingTimeout: true,
+  transport: true,
+  allowedOrigins: true,
+  allowMissingOrigin: true,
+  backend: true,
+  rex: true,
+  auth: true,
+};
+
+/**
+ * A plain object with the fields of `source`, read by name: the addon lists an
+ * object's own properties, which would leave out a class's getters, and with
+ * them a certificate or who may sign in.
+ */
+function plain<T extends object>(source: T | null | undefined, fields: Fields<T>): T | undefined {
+  if (source === undefined || source === null) return undefined;
+  return Object.fromEntries(Object.keys(fields).map((name) => [name, source[name as keyof T]])) as T;
+}
+
+function plainServer(source: Server | undefined): Server | undefined {
+  const server = plain(source, serverFields);
+  return (
+    server && {
+      ...server,
+      // `true` has always meant TCP here. A config file that says it is refused.
+      socket: typeof server.socket === 'string' ? server.socket : false,
+      rex: plain(server.rex, rexFields),
+      auth: plain(server.auth, authFields),
+    }
+  );
+}
 
 /**
  * Starts WeTTy Server
@@ -34,15 +100,11 @@ export const start = (
   ssl?: SSL,
 ): Promise<ServerHandle> =>
   loadAddon().start({
-    ssh,
-    // `true` has always meant TCP here. A config file that says it is refused.
-    server: serverConf && {
-      ...serverConf,
-      socket: typeof serverConf.socket === 'string' ? serverConf.socket : false,
-    },
+    ssh: plain(ssh, sshFields),
+    server: plainServer(serverConf),
     command,
     forceSsh: forcessh,
-    ssl,
+    ssl: plain(ssl, sslFields),
     logLevel: defaultLogLevel,
     buildDir,
     development: isDev,

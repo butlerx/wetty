@@ -82,6 +82,57 @@ describe('public server facade', () => {
     expect(result.status).to.equal(0);
   }).timeout(15_000);
 
+  it('refuses ssl without both files, and reads options that are getters', () => {
+    const facadeModule = pathToFileURL(resolve('src/server.ts')).href;
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '--eval',
+        `
+          const { start } = await import(${JSON.stringify(facadeModule)});
+          const getters = (fields) => {
+            const shape = class {};
+            for (const [name, value] of Object.entries(fields)) {
+              Object.defineProperty(shape.prototype, name, { get: () => value });
+            }
+            return new shape();
+          };
+          const base = { base: '/', port: 0, host: '127.0.0.1', allowedOrigins: ['http://localhost:3000'] };
+          const cases = [
+            [{}, base, {}],
+            [{}, base, { key: undefined, cert: undefined }],
+            [{}, base, { key: 'key.pem' }],
+            [{}, base, getters({ key: '/getter/key', cert: '/getter/cert' })],
+            [{}, getters({ ...base, port: 1.5 })],
+            [{}, { ...base, auth: getters({ mode: 'getter-mode' }) }],
+            [getters({ port: 1.5 }), base],
+          ];
+          for (const [ssh, server, ssl] of cases) {
+            await start(ssh, server, 'true', false, ssl).then(
+              () => console.error('started'),
+              (err) => console.error(err.message),
+            );
+          }
+          process.exit();
+        `,
+      ],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
+
+    expect(result.error).to.equal(undefined);
+    const refusals = result.stderr.trim().split('\n');
+    expect(refusals, result.stderr).to.have.length(7);
+    const both = 'both a key and a certificate';
+    const reasons = [both, both, both, '/getter/', 'port', 'getter-mode', 'port'];
+    for (const [index, reason] of reasons.entries()) {
+      expect(refusals[index]).not.to.equal('started');
+      expect(refusals[index]?.toLowerCase(), `case ${String(index)}`).to.include(reason);
+    }
+  }).timeout(15_000);
+
   it('preserves the runtime exports and getLogger behavior', () => {
     const result = inspectPublicFacade();
 
