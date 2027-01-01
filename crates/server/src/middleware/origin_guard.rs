@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use http::StatusCode;
-use http::header::ORIGIN;
+use http::header::{ORIGIN, REFERER};
 
 use super::browser_host::browser_host;
 use crate::config::server::OriginRefusal;
@@ -60,6 +60,7 @@ pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: N
         header(ORIGIN.as_str()),
         header(SEC_FETCH_SITE),
         browser_host(state.auth().config(), request.uri(), headers),
+        header(REFERER.as_str()),
     ) {
         Ok(()) => next.run(request).await,
         Err(refusal) => {

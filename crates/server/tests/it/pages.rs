@@ -121,6 +121,27 @@ async fn http2_requests_are_known_by_their_authority() {
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 }
 
+/// Over plain HTTP, browsers send `Sec-Fetch-Site` only to localhost.
+#[tokio::test]
+async fn a_plain_http_event_stream_is_known_by_its_referer() {
+    for (referer, status) in [
+        (Some("http://localhost:3000/"), StatusCode::OK),
+        (Some("http://evil.example.com/"), StatusCode::FORBIDDEN),
+        (None, StatusCode::FORBIDDEN),
+    ] {
+        let request = Request::get("/events?page=%2F").header(header::HOST, "localhost:3000");
+        let request = match referer {
+            Some(referer) => request.header(header::REFERER, referer),
+            None => request,
+        };
+        let response = app("/")
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), status, "{referer:?}");
+    }
+}
+
 #[tokio::test]
 async fn client_assets_and_the_service_worker_are_served() {
     let response = get(app("/wetty"), "/wetty/client/wetty.js").await;

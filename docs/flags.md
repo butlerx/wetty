@@ -65,7 +65,9 @@ grant access, and forwarded headers never add trusted origins. Reverse proxies s
 header; the one exception is a sign-in proxy that sends `localhost`
 [to a Unix socket](proxy-auth.md#same-machine-a-unix-socket). A browser may omit `Origin` on same-origin polling
 requests; these require both `Sec-Fetch-Site: same-origin` and a Host matching a configured origin's host and port.
-Rewriting Host to an internal backend name will prevent this missing-Origin polling fallback from working.
+Browsers send `Sec-Fetch-Site` only to HTTPS and localhost, so a request without it needs a `Referer` instead: a page at
+a configured origin, on the host the request is for. Rewriting Host to an internal backend name will prevent this
+missing-Origin polling fallback from working.
 
 ### Allow connections without an Origin header
 

@@ -38,6 +38,16 @@ impl Origin {
         }
     }
 
+    /// The origin of the page at `url`, such as a `Referer`.
+    ///
+    /// # Errors
+    /// [`OriginError`] when `url` isn't an HTTP(S) URL.
+    pub fn from_url(url: &str) -> Result<Self, OriginError> {
+        url::Url::parse(url)
+            .map_err(|_| OriginError(url.to_owned()))
+            .and_then(|url| Self::parse(&url.origin().ascii_serialization()))
+    }
+
     /// The `host[:port]` part, as a browser sends it in `Host`.
     #[must_use]
     pub fn authority(&self) -> &str {
@@ -97,6 +107,17 @@ mod tests {
             "null",
         ] {
             assert!(Origin::parse(raw).is_err(), "{raw:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn a_urls_origin_leaves_out_everything_else() {
+        assert_eq!(
+            Origin::from_url("http://user:pass@Example.com:80/ssh/bob?x=1#y").map(|o| o.0),
+            Ok("http://example.com".to_owned())
+        );
+        for url in ["", "/ssh/bob", "about:blank", "ftp://example.com/"] {
+            assert!(Origin::from_url(url).is_err(), "{url:?}");
         }
     }
 
