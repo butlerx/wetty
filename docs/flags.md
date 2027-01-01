@@ -65,7 +65,7 @@ grant access, and forwarded headers never add trusted origins. Reverse proxies s
 header; the one exception is a sign-in proxy that sends `localhost`
 [to a Unix socket](proxy-auth.md#same-machine-a-unix-socket).
 
-#### Same-origin requests without an Origin header
+### Same-origin requests without an Origin header
 
 Browsers leave `Origin` out of some requests a page makes to its own server, such as opening the event stream. By
 default, WeTTY accepts a request without `Origin` in only two cases:
