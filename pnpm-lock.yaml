@@ -133,7 +133,7 @@ importers:
         version: 3.10.3
       sass:
         specifier: ^2.1.0
-        version: 2.1.0
+        version: 2.3.0
       sass-embedded:
         specifier: ^1.109.0
         version: 1.109.0
@@ -2212,8 +2212,8 @@ packages:
     engines: {node: '>=20.19.0'}
     hasBin: true
 
-  sass@2.1.0:
-    resolution: {integrity: sha512-H7D6hisn2FtUX4w4wWIuhphVdr9ApcPD6Cn1K6ts/leVtOSUtnT03ZcBGhTHTEy3F6nkF6hQiLWSyP5Slx1l1Q==}
+  sass@2.3.0:
+    resolution: {integrity: sha512-IGnEzj6u5vQjN/ns19Dafwesz8MuO3t4wXB4GkGKSP033LvGbO6k4ttG+0NUZnLsQCsvd6/S4+1pWL8sZguTtA==}
     engines: {node: '>=20.19.0'}
     hasBin: true
 
@@ -4417,7 +4417,7 @@ snapshots:
     optionalDependencies:
       '@parcel/watcher': 2.6.0
 
-  sass@2.1.0:
+  sass@2.3.0:
     dependencies:
       chokidar: 5.0.0
       immutable: 5.2.1
