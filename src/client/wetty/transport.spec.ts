@@ -5,6 +5,7 @@ import 'mocha';
 import {
   AUTH_REQUIRED,
   REQUEST_REFUSED,
+  UNREACHABLE,
   BUSY_RETRY_MS,
   connect,
   EventStreamParser,
@@ -65,6 +66,8 @@ const flush = async (): Promise<void> =>
     setImmediate(resolve);
   });
 
+const EVENT_STREAM = new Headers({ 'Content-Type': 'text/event-stream; charset=utf-8' });
+
 /** The server's side of one `GET /events`. */
 class FakeEventStream {
   static readonly opened: FakeEventStream[] = [];
@@ -115,7 +118,7 @@ function environment(protocol = 'http:') {
     fetch: (url, init) =>
       new Promise((resolve) => {
         if (url.includes('/events')) {
-          resolve({ status: 200, body: new FakeEventStream(url, init).body });
+          resolve({ status: 200, headers: EVENT_STREAM, body: new FakeEventStream(url, init).body });
           return;
         }
         posts.push({
@@ -282,6 +285,28 @@ describe('terminal transport', () => {
       expect(seen).to.deep.equal([['connect'], ['disconnect', 'Session ended']]);
       expect(source().closed).to.equal(true);
     });
+
+    it('refuses an answer that is not an event stream', async () => {
+      for (const headers of [new Headers({ 'Content-Type': 'text/html' }), new Headers()]) {
+        const { env } = environment();
+        // Left open, as a page that never finishes would be.
+        const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('event: session\ndata: token\n\n'));
+          },
+        });
+        let signal: AbortSignal | null | undefined;
+        env.fetch = (_url, init) => {
+          ({ signal } = init);
+          return Promise.resolve({ status: 200, headers, body });
+        };
+        const seen = record(connect('/wetty', 'sse', env));
+        // eslint-disable-next-line no-await-in-loop -- independent answers
+        await flush();
+        expect(seen).to.deep.equal([['disconnect', UNREACHABLE]]);
+        expect(signal?.aborted).to.equal(true);
+      }
+    });
   });
 
   describe('authorized connections', () => {
@@ -335,7 +360,9 @@ describe('terminal transport', () => {
       });
       env.fetch = (url, init) => {
         requests.push({ url, init });
-        return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status: 204 });
+        return Promise.resolve(
+          url.includes('/events') ? { status: 200, headers: EVENT_STREAM, body } : { status: 204 },
+        );
       };
       const transport = connect('/wetty', 'sse', env, { token: 'visit-secret', sessionId: 's1', blockId: 'b1' });
       const seen = record(transport);
@@ -386,7 +413,7 @@ describe('terminal transport', () => {
         env.fetch = (url) => {
           count += 1;
           if (failureRoute === 'stream') return Promise.resolve({ status });
-          return Promise.resolve(url.includes('/events') ? { status: 200, body } : { status });
+          return Promise.resolve(url.includes('/events') ? { status: 200, headers: EVENT_STREAM, body } : { status });
         };
         const transport = connect('', 'sse', env, { token: 'visit' });
         const seen = record(transport);
@@ -409,7 +436,7 @@ describe('terminal transport', () => {
       const { env } = environment();
       const events = 'event: session\ndata: route\n\nevent: expired\ndata: Authentication expired\n\n';
       const { body } = new Response(events);
-      env.fetch = () => Promise.resolve({ status: 200, body });
+      env.fetch = () => Promise.resolve({ status: 200, headers: EVENT_STREAM, body });
       const seen = record(connect('', 'sse', env, { token: 'visit' }));
       await flush();
       await flush();

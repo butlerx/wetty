@@ -43,7 +43,7 @@ export const AUTH_REQUIRED = 'Authentication required';
 /** One request was refused, such as for its origin; the visit is still signed in. */
 export const REQUEST_REFUSED = 'The server refused this request';
 /** The server answered the request for an event stream with something else. */
-const UNREACHABLE = 'Cannot reach the terminal';
+export const UNREACHABLE = 'Cannot reach the terminal';
 /** The server has no such session any more. */
 const SESSION_ENDED = 'Session ended';
 /** What the server closes a WebSocket with after the program ended. */
@@ -63,7 +63,10 @@ export function isDropped(reason: string | undefined): boolean {
 export interface TransportEnvironment {
   location: Pick<Location, 'protocol' | 'host' | 'pathname' | 'search'>;
   WebSocket: { new (url: string, protocols?: string[]): WebSocket; readonly OPEN: number };
-  fetch: (url: string, init: RequestInit) => Promise<Pick<Response, 'status'> & Partial<Pick<Response, 'body'>>>;
+  fetch: (
+    url: string,
+    init: RequestInit,
+  ) => Promise<Pick<Response, 'status'> & Partial<Pick<Response, 'body' | 'headers'>>>;
   setTimeout: (callback: () => void, ms: number) => unknown;
   clearTimeout: (handle: unknown) => void;
 }
@@ -316,7 +319,9 @@ function openEventStream(
         fail(response.status === 401 ? AUTH_REQUIRED : REQUEST_REFUSED);
         return;
       }
-      if (response.status !== 200 || response.body == null) {
+      // A proxy may answer with a page of its own, such as a sign-in form.
+      const type = response.headers?.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+      if (response.status !== 200 || response.body == null || type !== 'text/event-stream') {
         fail(UNREACHABLE);
         return;
       }
