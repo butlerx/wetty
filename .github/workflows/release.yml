@@ -101,7 +101,7 @@ jobs:
           ref: ${{ needs.release-ref.outputs.sha }}
           persist-credentials: false
 
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           # Publishing; don't restore tools from a cache another workflow could have written.
           cache: false
