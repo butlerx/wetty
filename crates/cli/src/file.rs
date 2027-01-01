@@ -47,18 +47,20 @@ fn read(path: &Path) -> Result<Settings, FileError> {
 
 #[cfg(test)]
 mod tests {
+    use wetty_server::settings::Setting;
+
     use super::*;
 
     #[test]
     fn the_sample_config_is_read() {
         let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conf/config.json5");
         let settings = read(Path::new(sample)).expect("valid config");
-        assert_eq!(settings.ssh.port, Some(22.0));
-        assert_eq!(settings.server.port, Some(3000.0));
-        assert_eq!(settings.server.ping_timeout, Some(7000.0));
-        assert_eq!(settings.force_ssh, Some(false));
+        assert_eq!(settings.ssh.port, Setting::Set(22.0));
+        assert_eq!(settings.server.port, Setting::Set(3000.0));
+        assert_eq!(settings.server.ping_timeout, Setting::Set(7000.0));
+        assert_eq!(settings.force_ssh, Setting::Set(false));
         assert_eq!(
-            settings.server.allowed_origins.expect("origins"),
+            settings.server.allowed_origins.value().expect("origins"),
             ["http://localhost:3000"]
         );
     }

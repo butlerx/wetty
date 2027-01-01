@@ -61,11 +61,16 @@ const serverFields: Fields<Server> = {
 /**
  * A plain object with the fields of `source`, read by name: the addon lists an
  * object's own properties, which would leave out a class's getters, and with
- * them a certificate or who may sign in.
+ * them a certificate or who may sign in. An `undefined` one is left out, as the
+ * addon would read it as `null`.
  */
 function plain<T extends object>(source: T | null | undefined, fields: Fields<T>): T | undefined {
   if (source === undefined || source === null) return undefined;
-  return Object.fromEntries(Object.keys(fields).map((name) => [name, source[name as keyof T]])) as T;
+  return Object.fromEntries(
+    Object.keys(fields)
+      .map((name) => [name, source[name as keyof T]])
+      .filter(([, value]) => value !== undefined),
+  ) as T;
 }
 
 function plainServer(source: Server | undefined): Server | undefined {

@@ -297,6 +297,14 @@ should be removed if you want the json to pass validation.
 }
 ```
 
+A setting you leave out comes from its [environment variable](#system-environment-variables), if it has one. Write
+`null` to get the default whatever the environment says, so `"pass": null` ignores `SSHPASS`. There are three
+exceptions:
+
+- `"command": null` is the same as leaving it out.
+- `"users": null`, under `server.auth`, lets nobody in.
+- `ssl` needs both files, so a `null` one stops WeTTY from starting.
+
 Press `ctrl` + `x` and then press `y` to save then press `enter` to confirm and exit `nano`.
 
 ## System Environment Variables
