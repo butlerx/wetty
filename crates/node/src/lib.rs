@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use wetty_server::config::{ClientFiles, ConfigError};
 use wetty_server::error::{Error as ServerError, describe};
-use wetty_server::settings::{Server, Settings, Ssh, Ssl};
+use wetty_server::settings::{Server, Setting, Settings, Ssh, Ssl};
 use wetty_server::shutdown::Trigger;
 use wetty_server::telemetry::{self, LogFormat, LogLevel};
 
@@ -143,17 +143,26 @@ async fn serve(options: StartOptions) -> Result<ServerHandle> {
     };
     telemetry::init(LogLevel::from_winston(&options.log_level), format);
     // With neither file, settings mean HTTP. A caller who passes `ssl` means HTTPS.
-    if let Some(Ssl { key: None, .. } | Ssl { cert: None, .. }) = &options.ssl {
+    let half = |ssl: &Ssl| {
+        !matches!(
+            ssl,
+            Ssl {
+                key: Setting::Set(_),
+                cert: Setting::Set(_),
+            }
+        )
+    };
+    if options.ssl.as_ref().is_some_and(half) {
         return Err(napi_error(&ConfigError::HalfOfSsl));
     }
     let env = Settings::from_env(|name| options.env.get(name).cloned());
     let config = Settings {
         ssh: options.ssh.unwrap_or(env.ssh),
         server: options.server.unwrap_or(env.server),
-        command: options.command.or(env.command),
-        force_ssh: options.force_ssh.or(env.force_ssh),
+        command: Setting::from(options.command).or(env.command),
+        force_ssh: Setting::from(options.force_ssh).or(env.force_ssh),
         ssl: options.ssl.unwrap_or_default(),
-        log_level: None,
+        log_level: Setting::Unset,
     }
     .into_config(
         ClientFiles::Directory(options.build_dir),

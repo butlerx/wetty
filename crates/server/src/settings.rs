@@ -24,7 +24,53 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// winston's level names, from when the CLI logged with it.
 const LOG_LEVELS: [&str; 7] = ["error", "warn", "info", "http", "verbose", "debug", "silly"];
 
-/// The config file's shape, which the JavaScript API's options share. `None` leaves a setting to the next source.
+/// What one source says about a setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Setting<T> {
+    /// Nothing, which leaves it to the next source.
+    #[default]
+    Unset,
+    /// `null`: the built-in default, whatever the next source says.
+    Null,
+    Set(T),
+}
+
+impl<T> Setting<T> {
+    /// This setting, or `other` where this one says nothing.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        match self {
+            Self::Unset => other,
+            said => said,
+        }
+    }
+
+    /// The value, or `None` for the built-in default.
+    #[must_use]
+    pub fn value(self) -> Option<T> {
+        match self {
+            Self::Set(value) => Some(value),
+            Self::Unset | Self::Null => None,
+        }
+    }
+}
+
+/// A source that has no `null`, such as a flag or an environment variable.
+impl<T> From<Option<T>> for Setting<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Unset, Self::Set)
+    }
+}
+
+/// Only for a field that is there: a missing one is [`Setting::Unset`].
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Setting<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Option::deserialize(deserializer)?;
+        Ok(value.map_or(Self::Null, Self::Set))
+    }
+}
+
+/// The config file's shape, which the JavaScript API's options share.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -32,27 +78,29 @@ pub struct Settings {
     pub ssh: Ssh,
     #[serde(deserialize_with = "null_as_default")]
     pub server: Server,
-    pub command: Option<String>,
+    /// `null` leaves it to the next source, as it always has.
+    #[serde(deserialize_with = "null_as_default")]
+    pub command: Setting<String>,
     #[serde(rename = "forceSSH", deserialize_with = "lenient_bool")]
-    pub force_ssh: Option<bool>,
+    pub force_ssh: Setting<bool>,
     #[serde(deserialize_with = "null_as_default")]
     pub ssl: Ssl,
-    pub log_level: Option<String>,
+    pub log_level: Setting<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Ssh {
-    pub user: Option<String>,
-    pub host: Option<String>,
-    pub auth: Option<String>,
-    pub port: Option<f64>,
-    pub pass: Option<String>,
-    pub key: Option<String>,
-    pub config: Option<String>,
-    pub known_hosts: Option<String>,
-    pub allow_remote_hosts: Option<bool>,
-    pub allow_remote_command: Option<bool>,
+    pub user: Setting<String>,
+    pub host: Setting<String>,
+    pub auth: Setting<String>,
+    pub port: Setting<f64>,
+    pub pass: Setting<String>,
+    pub key: Setting<String>,
+    pub config: Setting<String>,
+    pub known_hosts: Setting<String>,
+    pub allow_remote_hosts: Setting<bool>,
+    pub allow_remote_command: Setting<bool>,
 }
 
 /// Leaves the password out.
@@ -69,20 +117,20 @@ impl std::fmt::Debug for Ssh {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Server {
-    pub base: Option<String>,
-    pub port: Option<f64>,
-    pub host: Option<String>,
+    pub base: Setting<String>,
+    pub port: Setting<f64>,
+    pub host: Setting<String>,
     #[serde(deserialize_with = "path_or_false")]
-    pub socket: Option<String>,
-    pub title: Option<String>,
-    pub allow_iframe: Option<bool>,
-    pub frame_ancestors: Option<Vec<String>>,
-    pub ping_interval: Option<f64>,
-    pub ping_timeout: Option<f64>,
-    pub transport: Option<String>,
-    pub allowed_origins: Option<Vec<String>>,
-    pub allow_missing_origin: Option<bool>,
-    pub backend: Option<String>,
+    pub socket: Setting<String>,
+    pub title: Setting<String>,
+    pub allow_iframe: Setting<bool>,
+    pub frame_ancestors: Setting<Vec<String>>,
+    pub ping_interval: Setting<f64>,
+    pub ping_timeout: Setting<f64>,
+    pub transport: Setting<String>,
+    pub allowed_origins: Setting<Vec<String>>,
+    pub allow_missing_origin: Setting<bool>,
+    pub backend: Setting<String>,
     #[serde(deserialize_with = "null_as_default")]
     pub rex: Rex,
     #[serde(deserialize_with = "null_as_default")]
@@ -92,27 +140,29 @@ pub struct Server {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Rex {
-    pub ownership_file: Option<String>,
-    pub shell: Option<String>,
-    pub user_sockets: Option<HashMap<String, String>>,
+    pub ownership_file: Setting<String>,
+    pub shell: Setting<String>,
+    pub user_sockets: Setting<HashMap<String, String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Auth {
-    pub mode: Option<String>,
-    pub trusted_proxies: Option<Vec<String>>,
-    pub header: Option<String>,
-    pub users: Option<HashMap<String, String>>,
-    pub session_timeout: Option<f64>,
-    pub allow_shared_command: Option<bool>,
+    pub mode: Setting<String>,
+    pub trusted_proxies: Setting<Vec<String>>,
+    pub header: Setting<String>,
+    /// `null` lets nobody in. Left out, it lets in everyone the proxy does.
+    #[serde(deserialize_with = "null_as_empty")]
+    pub users: Setting<HashMap<String, String>>,
+    pub session_timeout: Setting<f64>,
+    pub allow_shared_command: Setting<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Ssl {
-    pub key: Option<String>,
-    pub cert: Option<String>,
+    pub key: Setting<String>,
+    pub cert: Setting<String>,
 }
 
 impl Settings {
@@ -126,69 +176,70 @@ impl Settings {
     #[must_use]
     pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Self {
         let list = |name| {
-            env(name).map(|value| {
+            Setting::from(env(name).map(|value| {
                 value
                     .split(',')
                     .map(str::trim)
                     .filter(|item| !item.is_empty())
                     .map(str::to_owned)
                     .collect::<Vec<_>>()
-            })
+            }))
         };
-        let switch = |name| env(name).map(|value| value == "true");
+        let text = |name| Setting::from(env(name));
+        let switch = |name| Setting::from(env(name).map(|value| value == "true"));
         // NaN stands for text that isn't a number, for the server to refuse.
         let number = |text: &str| text.trim().parse::<f64>().unwrap_or(f64::NAN);
+        let number_or_nan = |name| Setting::from(env(name).map(|text| number(&text)));
         let number_if_set = |name| {
-            env(name)
-                .filter(|text| !text.trim().is_empty())
-                .map(|text| number(&text))
+            let text = env(name).filter(|text| !text.trim().is_empty());
+            Setting::from(text.map(|text| number(&text)))
         };
         Self {
             ssh: Ssh {
-                user: env("SSHUSER"),
-                host: env("SSHHOST"),
-                auth: env("SSHAUTH"),
-                port: env("SSHPORT").map(|text| number(&text)),
-                pass: env("SSHPASS"),
-                key: env("SSHKEY"),
-                config: env("SSHCONFIG"),
-                known_hosts: env("KNOWNHOSTS"),
-                allow_remote_hosts: None,
-                allow_remote_command: None,
+                user: text("SSHUSER"),
+                host: text("SSHHOST"),
+                auth: text("SSHAUTH"),
+                port: number_or_nan("SSHPORT"),
+                pass: text("SSHPASS"),
+                key: text("SSHKEY"),
+                config: text("SSHCONFIG"),
+                known_hosts: text("KNOWNHOSTS"),
+                allow_remote_hosts: Setting::Unset,
+                allow_remote_command: Setting::Unset,
             },
             server: Server {
-                base: env("BASE"),
+                base: text("BASE"),
                 // A blank PORT is refused too, rather than read as the default.
-                port: env("PORT").map(|text| number(&text)),
-                host: None,
-                socket: None,
-                title: env("TITLE"),
+                port: number_or_nan("PORT"),
+                host: Setting::Unset,
+                socket: Setting::Unset,
+                title: text("TITLE"),
                 allow_iframe: switch("ALLOWIFRAME"),
                 frame_ancestors: list("FRAMEANCESTORS"),
                 ping_interval: number_if_set("PINGINTERVAL"),
                 ping_timeout: number_if_set("PINGTIMEOUT"),
-                transport: env("TRANSPORT"),
+                transport: text("TRANSPORT"),
                 allowed_origins: list("ALLOWEDORIGINS"),
                 allow_missing_origin: switch("ALLOWMISSINGORIGIN"),
-                backend: env("BACKEND"),
+                backend: text("BACKEND"),
                 rex: Rex {
-                    ownership_file: env("REXOWNERSHIPFILE"),
-                    shell: env("REXSHELL"),
-                    user_sockets: None,
+                    ownership_file: text("REXOWNERSHIPFILE"),
+                    shell: text("REXSHELL"),
+                    user_sockets: Setting::Unset,
                 },
                 auth: Auth {
-                    mode: env("AUTHMODE"),
+                    mode: text("AUTHMODE"),
                     trusted_proxies: list("TRUSTEDPROXIES"),
-                    header: env("AUTHHEADER"),
-                    users: None,
+                    header: text("AUTHHEADER"),
+                    users: Setting::Unset,
                     session_timeout: number_if_set("AUTHSESSIONTIMEOUT"),
                     allow_shared_command: switch("ALLOWSHAREDCOMMAND"),
                 },
             },
-            command: env("COMMAND"),
+            command: text("COMMAND"),
             force_ssh: switch("FORCESSH"),
             ssl: Ssl::default(),
-            log_level: None,
+            log_level: Setting::Unset,
         }
     }
 
@@ -224,12 +275,10 @@ impl Settings {
     #[must_use]
     pub fn log_level(&self, development: bool) -> LogLevel {
         let default = if development { "debug" } else { "http" };
-        LogLevel::from_winston(
-            self.log_level
-                .as_deref()
-                .filter(|level| LOG_LEVELS.contains(level))
-                .unwrap_or(default),
-        )
+        LogLevel::from_winston(match &self.log_level {
+            Setting::Set(level) if LOG_LEVELS.contains(&level.as_str()) => level,
+            _ => default,
+        })
     }
 
     /// Fills in the defaults and checks the result, for a server that serves
@@ -246,31 +295,35 @@ impl Settings {
             ssh, server, ssl, ..
         } = self;
         let tls = match (ssl.key, ssl.cert) {
-            (Some(key), Some(cert)) => Some(TlsConfig {
+            (Setting::Set(key), Setting::Set(cert)) => Some(TlsConfig {
                 key: key.into(),
                 cert: cert.into(),
             }),
-            (None, None) => None,
+            (Setting::Unset, Setting::Unset) => None,
+            // A `null` file too: whoever writes `ssl` means HTTPS.
             _ => return Err(ConfigError::HalfOfSsl),
         };
-        let backend = server.backend.map_or(Ok(Backend::default()), |name| {
-            name.parse().map_err(|_| ConfigError::InvalidBackend(name))
-        })?;
+        let backend = server
+            .backend
+            .value()
+            .map_or(Ok(Backend::default()), |name| {
+                name.parse().map_err(|_| ConfigError::InvalidBackend(name))
+            })?;
         let rex = server.rex.into();
         let auth = auth_config(server.auth, backend)?;
-        let missing = if server.allow_missing_origin.unwrap_or(false) {
+        let missing = if server.allow_missing_origin.value().unwrap_or(false) {
             MissingOrigin::Allow
         } else {
             MissingOrigin::SameOriginOnly
         };
-        let listen = match server.socket.filter(|socket| !socket.is_empty()) {
+        let listen = match server.socket.value().filter(|socket| !socket.is_empty()) {
             Some(socket) => Listen::Unix(PathBuf::from(socket)),
             None => Listen::Tcp {
-                host: server.host.unwrap_or_else(|| "0.0.0.0".to_owned()),
-                port: listen_port(server.port.unwrap_or(3000.0))?,
+                host: server.host.value().unwrap_or_else(|| "0.0.0.0".to_owned()),
+                port: listen_port(server.port.value().unwrap_or(3000.0))?,
             },
         };
-        let allowed_origins = server.allowed_origins.unwrap_or_default();
+        let allowed_origins = server.allowed_origins.value().unwrap_or_default();
         let origins = match (&listen, allowed_origins.is_empty()) {
             // Port 0 picks a free port, which no browser origin can name yet.
             (Listen::Tcp { port, .. }, true) if *port != 0 => {
@@ -284,26 +337,27 @@ impl Settings {
             _ => allowed_origins,
         };
         let server_config = ServerConfig {
-            base: BasePath::parse(server.base.as_deref().unwrap_or("/")),
+            base: BasePath::parse(server.base.value().as_deref().unwrap_or("/")),
             listen,
             title: server
                 .title
+                .value()
                 .unwrap_or_else(|| "WeTTY - The Web Terminal Emulator".to_owned()),
             framing: Framing::new(
-                server.allow_iframe.unwrap_or(false),
-                &server.frame_ancestors.unwrap_or_default(),
+                server.allow_iframe.value().unwrap_or(false),
+                &server.frame_ancestors.value().unwrap_or_default(),
             )?,
             ping_interval: heartbeat(
-                server.ping_interval,
+                server.ping_interval.value(),
                 ServerConfig::DEFAULT_PING_INTERVAL,
                 "pingInterval",
             ),
             ping_timeout: heartbeat(
-                server.ping_timeout,
+                server.ping_timeout.value(),
                 ServerConfig::DEFAULT_PING_TIMEOUT,
                 "pingTimeout",
             ),
-            transport: match server.transport.as_deref() {
+            transport: match server.transport.value().as_deref() {
                 None | Some("") => Transport::Auto,
                 Some(value) => value
                     .parse()
@@ -321,8 +375,8 @@ impl Settings {
         };
         let commands = CommandConfig {
             ssh: ssh.try_into()?,
-            command: self.command.unwrap_or_else(|| "login".to_owned()),
-            force_ssh: self.force_ssh.unwrap_or(false),
+            command: self.command.value().unwrap_or_else(|| "login".to_owned()),
+            force_ssh: self.force_ssh.value().unwrap_or(false),
         };
         Ok(StartConfig {
             server: server_config,
@@ -375,15 +429,15 @@ impl TryFrom<Ssh> for SshConfig {
 
     fn try_from(ssh: Ssh) -> Result<Self, Self::Error> {
         // An empty string counts as unset.
-        let set = |value: Option<String>| value.filter(|value| !value.is_empty());
+        let set = |value: Setting<String>| value.value().filter(|value| !value.is_empty());
         Ok(Self {
             user: set(ssh.user),
-            host: ssh.host.unwrap_or_else(|| "localhost".to_owned()),
-            auth: ssh.auth.unwrap_or_else(|| "password".to_owned()),
-            port: ssh.port.map_or(Ok(22), listen_port)?,
-            known_hosts: ssh.known_hosts,
-            allow_remote_hosts: ssh.allow_remote_hosts.unwrap_or(false),
-            allow_remote_command: ssh.allow_remote_command.unwrap_or(false),
+            host: ssh.host.value().unwrap_or_else(|| "localhost".to_owned()),
+            auth: ssh.auth.value().unwrap_or_else(|| "password".to_owned()),
+            port: ssh.port.value().map_or(Ok(22), listen_port)?,
+            known_hosts: ssh.known_hosts.value(),
+            allow_remote_hosts: ssh.allow_remote_hosts.value().unwrap_or(false),
+            allow_remote_command: ssh.allow_remote_command.value().unwrap_or(false),
             pass: set(ssh.pass).map(Secret::new),
             key: set(ssh.key),
             config: set(ssh.config),
@@ -396,21 +450,23 @@ impl From<Rex> for RexConfig {
         Self {
             ownership_file: rex
                 .ownership_file
+                .value()
                 .map_or_else(|| Self::default().ownership_file, PathBuf::from),
             user_sockets: rex
                 .user_sockets
+                .value()
                 .into_iter()
                 .flatten()
                 .map(|(username, socket)| (username, socket.into()))
                 .collect(),
-            shell: rex.shell.filter(|shell| !shell.trim().is_empty()),
+            shell: rex.shell.value().filter(|shell| !shell.trim().is_empty()),
         }
     }
 }
 
 /// The sign-in settings. Not a `TryFrom`: the default mode depends on `backend`.
 fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfigError> {
-    let mode = match options.mode {
+    let mode = match options.mode.value() {
         // Rex has no login of its own; PTY and SSH do.
         None if backend == Backend::Rex => AuthMode::Proxy,
         None => AuthMode::default(),
@@ -420,6 +476,7 @@ fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfig
     };
     let session_timeout = options
         .session_timeout
+        .value()
         .map_or(Ok(AuthConfig::DEFAULT_SESSION_TIMEOUT), |seconds| {
             // NaN and infinity have no whole part either.
             Some(seconds)
@@ -430,6 +487,7 @@ fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfig
         .and_then(AuthConfig::check_session_timeout)?;
     let trusted_proxies = options
         .trusted_proxies
+        .value()
         .into_iter()
         .flatten()
         .map(|peer| {
@@ -442,6 +500,7 @@ fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfig
     let identity_header =
         options
             .header
+            .value()
             .map_or(Ok(AuthConfig::default().identity_header), |header| {
                 header
                     .parse()
@@ -451,9 +510,9 @@ fn auth_config(options: Auth, backend: Backend) -> Result<AuthConfig, AuthConfig
         mode,
         trusted_proxies,
         identity_header,
-        users: options.users.map(BTreeMap::from_iter),
+        users: options.users.value().map(BTreeMap::from_iter),
         session_timeout,
-        allow_shared_command: options.allow_shared_command.unwrap_or(false),
+        allow_shared_command: options.allow_shared_command.value().unwrap_or(false),
         proxy_peers: ProxyPeers::Addresses,
     })
 }
@@ -493,9 +552,18 @@ where
     Option::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
+/// A `null` map is an empty one, where the built-in default is to have none.
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Setting<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    null_as_default(deserializer).map(Setting::Set)
+}
+
 /// `forceSSH` also takes `1`, `"1"`, `"true"`, `"on"` and `"yes"`; anything
 /// else is off.
-fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Setting<bool>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Value {
@@ -503,17 +571,19 @@ fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<boo
         Number(f64),
         Text(String),
     }
-    Ok(
-        Option::<Value>::deserialize(deserializer)?.map(|value| match value {
+    Ok(match Setting::deserialize(deserializer)? {
+        Setting::Set(value) => Setting::Set(match value {
             Value::Bool(value) => value,
             Value::Number(value) => (value - 1.0).abs() < f64::EPSILON,
             Value::Text(value) => matches!(value.as_str(), "true" | "1" | "on" | "yes"),
         }),
-    )
+        Setting::Null => Setting::Null,
+        Setting::Unset => Setting::Unset,
+    })
 }
 
 /// `socket: false` is how a config file can write "no socket".
-fn path_or_false<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+fn path_or_false<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Setting<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Value {
@@ -521,8 +591,8 @@ fn path_or_false<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<St
         Switch(bool),
     }
     match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::Path(path)) => Ok(Some(path)),
-        Some(Value::Switch(false)) | None => Ok(None),
+        Some(Value::Path(path)) => Ok(Setting::Set(path)),
+        Some(Value::Switch(false)) | None => Ok(Setting::Null),
         Some(Value::Switch(true)) => Err(serde::de::Error::custom("socket is a path, or false")),
     }
 }
@@ -561,12 +631,12 @@ mod tests {
             ("AUTHHEADER", "X-User"),
         ]);
         let merged = flags.or(config).or(env);
-        assert_eq!(merged.ssh.host.as_deref(), Some("flag"));
-        assert_eq!(merged.ssh.user.as_deref(), Some("file"));
-        assert_eq!(merged.ssh.key.as_deref(), Some("env"));
-        assert_eq!(merged.server.auth.mode.as_deref(), Some("proxy"));
-        assert_eq!(merged.server.auth.session_timeout, Some(60.0));
-        assert_eq!(merged.server.auth.header.as_deref(), Some("X-User"));
+        assert_eq!(merged.ssh.host.value().as_deref(), Some("flag"));
+        assert_eq!(merged.ssh.user.value().as_deref(), Some("file"));
+        assert_eq!(merged.ssh.key.value().as_deref(), Some("env"));
+        assert_eq!(merged.server.auth.mode.value().as_deref(), Some("proxy"));
+        assert_eq!(merged.server.auth.session_timeout, Setting::Set(60.0));
+        assert_eq!(merged.server.auth.header.value().as_deref(), Some("X-User"));
     }
 
     fn config(settings: Settings) -> Result<StartConfig, ConfigError> {
@@ -592,10 +662,13 @@ mod tests {
     #[test]
     fn a_null_section_counts_as_left_out() {
         let settings = file(json!({ "ssh": null, "server": null, "ssl": null }));
-        assert!(settings.ssh.host.is_none() && settings.server.base.is_none());
+        assert!(settings.ssh.host == Setting::Unset && settings.server.base == Setting::Unset);
         let settings = file(json!({ "server": { "title": "kept", "rex": null, "auth": null } }));
-        assert_eq!(settings.server.title.as_deref(), Some("kept"));
-        assert!(settings.server.auth.mode.is_none() && settings.server.rex.shell.is_none());
+        assert_eq!(settings.server.title.value().as_deref(), Some("kept"));
+        assert!(
+            settings.server.auth.mode == Setting::Unset
+                && settings.server.rex.shell == Setting::Unset
+        );
     }
 
     #[test]
@@ -623,18 +696,21 @@ mod tests {
             ("ALLOWIFRAME", "yes"),
         ]);
         assert_eq!(
-            settings.server.allowed_origins.expect("origins"),
+            settings.server.allowed_origins.value().expect("origins"),
             ["https://a.example", "https://b.example"]
         );
-        assert_eq!(settings.force_ssh, Some(true));
-        assert_eq!(settings.server.allow_iframe, Some(false));
+        assert_eq!(settings.force_ssh, Setting::Set(true));
+        assert_eq!(settings.server.allow_iframe, Setting::Set(false));
     }
 
     #[test]
     fn a_port_that_is_not_a_number_is_kept_for_the_server_to_refuse() {
         for text in ["", "3000abc"] {
             let settings = env(&[("PORT", text)]);
-            assert!(settings.server.port.is_some_and(f64::is_nan), "{text:?}");
+            assert!(
+                settings.server.port.value().is_some_and(f64::is_nan),
+                "{text:?}"
+            );
         }
         for text in ["", "22abc", "65536"] {
             assert!(
@@ -658,23 +734,90 @@ mod tests {
             (json!(null), None),
         ] {
             let settings = file(json!({ "forceSSH": written }));
-            assert_eq!(settings.force_ssh, value, "{written}");
+            assert_eq!(settings.force_ssh.value(), value, "{written}");
         }
         for (written, path) in [
             (json!(false), None),
             (json!("/run/w.sock"), Some("/run/w.sock")),
         ] {
             let settings = file(json!({ "server": { "socket": written } }));
-            assert_eq!(settings.server.socket.as_deref(), path, "{written}");
+            assert_eq!(settings.server.socket.value().as_deref(), path, "{written}");
         }
     }
 
     #[test]
     fn half_an_ssl_pair_is_refused_rather_than_served_over_http() {
-        assert!(matches!(
-            config(file(json!({ "ssl": { "key": "key.pem" } }))),
-            Err(ConfigError::HalfOfSsl)
-        ));
+        for ssl in [
+            json!({ "key": "key.pem" }),
+            json!({ "key": "key.pem", "cert": null }),
+            json!({ "key": null, "cert": null }),
+            json!({ "cert": null }),
+        ] {
+            assert!(
+                matches!(
+                    config(file(json!({ "ssl": ssl }))),
+                    Err(ConfigError::HalfOfSsl)
+                ),
+                "{ssl}"
+            );
+        }
+        for ssl in [json!(null), json!({})] {
+            let config = config(file(json!({ "ssl": ssl }))).expect("HTTP");
+            assert!(config.server.tls.is_none(), "{ssl}");
+        }
+    }
+
+    #[test]
+    fn a_null_hides_what_the_environment_says() {
+        let env = || {
+            env(&[
+                ("SSHPASS", "env"),
+                ("SSHKEY", "env"),
+                ("SSHPORT", "2222"),
+                ("FORCESSH", "true"),
+                ("COMMAND", "env"),
+                ("ALLOWEDORIGINS", "https://env.example"),
+                ("ALLOWMISSINGORIGIN", "true"),
+                ("TRUSTEDPROXIES", "10.0.0.1"),
+                ("ALLOWSHAREDCOMMAND", "true"),
+            ])
+        };
+        let nulls = file(json!({
+            "ssh": { "pass": null, "key": null, "port": null },
+            "forceSSH": null,
+            "command": null,
+            "server": {
+                "allowedOrigins": null,
+                "allowMissingOrigin": null,
+                "auth": { "trustedProxies": null, "allowSharedCommand": null },
+            },
+        }));
+        let merged = nulls.or(env());
+        assert_eq!(merged.server.allowed_origins, Setting::Null);
+        assert_eq!(merged.server.allow_missing_origin, Setting::Null);
+        let config = config(merged).expect("defaults");
+        let ssh = config.commands.ssh;
+        assert!(ssh.pass.is_none() && ssh.key.is_none() && ssh.port == 22);
+        assert!(!config.commands.force_ssh && !config.auth.allow_shared_command);
+        assert!(config.auth.trusted_proxies.is_empty());
+        assert_eq!(config.commands.command, "env", "left to the next source");
+
+        let flags = Settings {
+            force_ssh: Setting::Set(true),
+            ..Settings::default()
+        };
+        let merged = flags.or(file(json!({ "forceSSH": null })));
+        assert_eq!(merged.force_ssh, Setting::Set(true));
+    }
+
+    #[test]
+    fn null_users_let_nobody_in() {
+        let users = |auth: Value| {
+            let settings = file(json!({ "server": { "auth": auth } }));
+            config(settings).expect("valid").auth.users
+        };
+        assert_eq!(users(json!({ "users": null })), Some(BTreeMap::new()));
+        assert_eq!(users(json!({})), None);
     }
 
     #[test]
@@ -687,7 +830,7 @@ mod tests {
     fn a_session_timeout_is_whole_seconds_up_to_a_day() {
         let timeout = |session_timeout| {
             let options = Auth {
-                session_timeout,
+                session_timeout: Setting::from(session_timeout),
                 ..Auth::default()
             };
             auth_config(options, Backend::Pty).map(|auth| auth.session_timeout.as_secs())
@@ -710,7 +853,7 @@ mod tests {
     fn the_identity_header_is_remote_user_unless_named() {
         let header = |header: Option<&str>| {
             let options = Auth {
-                header: header.map(str::to_owned),
+                header: header.map(str::to_owned).into(),
                 ..Auth::default()
             };
             auth_config(options, Backend::Pty).map(|auth| auth.identity_header)

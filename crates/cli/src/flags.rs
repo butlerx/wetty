@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{ArgAction, ArgMatches, Command, CommandFactory as _, FromArgMatches as _, Parser};
 use heck::ToLowerCamelCase as _;
-use wetty_server::settings::{Auth, Rex, Server, Settings, Ssh, Ssl};
+use wetty_server::settings::{Auth, Rex, Server, Setting, Settings, Ssh, Ssl};
 
 /// Terminal access in a browser, over HTTP or HTTPS.
 ///
@@ -196,7 +196,10 @@ impl Flags {
             .get_arguments()
             .filter(|arg| arg.get_value_names().is_some_and(|names| names == ["BOOL"]))
             .filter_map(|arg| arg.get_long())
-            .map(|name| (format!("--no-{name}"), format!("--{name}=false")))
+            .flat_map(|name| {
+                [name.to_owned(), name.to_lower_camel_case()]
+                    .map(|spelling| (format!("--no-{spelling}"), format!("--{name}=false")))
+            })
             .collect();
         let args: Vec<_> = std::iter::once("wetty".into())
             .chain(join_password(args).map(|arg| {
@@ -259,15 +262,40 @@ fn parse(
         else {
             return Err(error);
         };
-        args[index] = match args[index].to_string_lossy().split_once('=') {
-            Some((_, value)) => format!("--{UNKNOWN}={value}").into(),
-            None => format!("--{UNKNOWN}").into(),
+        let arg = args[index].to_string_lossy();
+        let others = arg
+            .strip_prefix(&flag)
+            .filter(|rest| !flag.starts_with("--") && ends_in_known(command, rest));
+        args[index] = match (others, arg.split_once('=')) {
+            (Some(others), _) => format!("-{others}").into(),
+            (None, Some((_, value))) => format!("--{UNKNOWN}={value}").into(),
+            (None, None) => format!("--{UNKNOWN}").into(),
         };
         unknown.push(Unknown {
             suggestion: context(ContextKind::SuggestedArg),
             text: flag,
         });
     }
+}
+
+/// Whether `rest`, which follows an unknown short flag in the same argument, is
+/// more short flags and not its value: the `p8080` of `-xp8080`. Its last letter
+/// has to be a flag `wetty` has, and none before it one that takes a value, which
+/// would be the letters after it.
+fn ends_in_known(command: &Command, rest: &str) -> bool {
+    let known = |letter| {
+        command
+            .get_arguments()
+            .find(|arg| arg.get_short() == Some(letter))
+    };
+    let letters = rest
+        .find(|letter: char| !letter.is_ascii_alphabetic())
+        .map_or(rest, |end| &rest[..end]);
+    let mut backwards = letters.chars().rev();
+    backwards.next().and_then(known).is_some()
+        && !backwards
+            .filter_map(known)
+            .any(|arg| arg.get_action().takes_values())
 }
 
 /// Whether `arg` is `flag`, perhaps with a value: `--flag=value`, or `-fvalue`
@@ -282,52 +310,52 @@ impl From<Flags> for Settings {
     fn from(flags: Flags) -> Self {
         Self {
             ssh: Ssh {
-                user: flags.ssh_user,
-                host: flags.ssh_host,
-                auth: flags.ssh_auth,
-                port: flags.ssh_port.map(f64::from),
-                pass: flags.ssh_pass,
-                key: flags.ssh_key,
-                config: flags.ssh_config,
-                known_hosts: flags.known_hosts,
-                allow_remote_hosts: flags.allow_remote_hosts,
-                allow_remote_command: flags.allow_remote_command,
+                user: flags.ssh_user.into(),
+                host: flags.ssh_host.into(),
+                auth: flags.ssh_auth.into(),
+                port: flags.ssh_port.map(f64::from).into(),
+                pass: flags.ssh_pass.into(),
+                key: flags.ssh_key.into(),
+                config: flags.ssh_config.into(),
+                known_hosts: flags.known_hosts.into(),
+                allow_remote_hosts: flags.allow_remote_hosts.into(),
+                allow_remote_command: flags.allow_remote_command.into(),
             },
             server: Server {
-                base: flags.base,
-                port: flags.port.map(f64::from),
-                host: flags.host,
-                socket: flags.socket,
-                title: flags.title,
-                allow_iframe: flags.allow_iframe,
-                frame_ancestors: flags.frame_ancestor,
-                ping_interval: flags.ping_interval,
-                ping_timeout: flags.ping_timeout,
-                transport: flags.transport,
-                allowed_origins: flags.allowed_origin,
-                allow_missing_origin: flags.allow_missing_origin,
-                backend: flags.backend,
+                base: flags.base.into(),
+                port: flags.port.map(f64::from).into(),
+                host: flags.host.into(),
+                socket: flags.socket.into(),
+                title: flags.title.into(),
+                allow_iframe: flags.allow_iframe.into(),
+                frame_ancestors: flags.frame_ancestor.into(),
+                ping_interval: flags.ping_interval.into(),
+                ping_timeout: flags.ping_timeout.into(),
+                transport: flags.transport.into(),
+                allowed_origins: flags.allowed_origin.into(),
+                allow_missing_origin: flags.allow_missing_origin.into(),
+                backend: flags.backend.into(),
                 rex: Rex {
-                    ownership_file: flags.rex_ownership_file,
-                    shell: flags.rex_shell,
-                    user_sockets: None,
+                    ownership_file: flags.rex_ownership_file.into(),
+                    shell: flags.rex_shell.into(),
+                    user_sockets: Setting::Unset,
                 },
                 auth: Auth {
-                    mode: flags.auth_mode,
-                    trusted_proxies: flags.trusted_proxy,
-                    header: flags.auth_header,
-                    users: None,
-                    session_timeout: flags.auth_session_timeout,
-                    allow_shared_command: flags.allow_shared_command,
+                    mode: flags.auth_mode.into(),
+                    trusted_proxies: flags.trusted_proxy.into(),
+                    header: flags.auth_header.into(),
+                    users: Setting::Unset,
+                    session_timeout: flags.auth_session_timeout.into(),
+                    allow_shared_command: flags.allow_shared_command.into(),
                 },
             },
-            command: flags.command,
-            force_ssh: flags.force_ssh,
+            command: flags.command.into(),
+            force_ssh: flags.force_ssh.into(),
             ssl: Ssl {
-                key: flags.ssl_key,
-                cert: flags.ssl_cert,
+                key: flags.ssl_key.into(),
+                cert: flags.ssl_cert.into(),
             },
-            log_level: flags.log_level,
+            log_level: flags.log_level.into(),
         }
     }
 }
@@ -350,7 +378,7 @@ mod tests {
         ])
         .expect("valid flags");
         assert_eq!(
-            settings.server.allowed_origins.expect("origins"),
+            settings.server.allowed_origins.value().expect("origins"),
             [
                 "https://a.example",
                 "https://b.example",
@@ -368,8 +396,12 @@ mod tests {
             (&["--force-ssh", "false"], Some(false)),
             (&["--no-force-ssh"], Some(false)),
             (&["--forceSsh"], Some(true)),
+            (&["--no-forceSsh"], Some(false)),
         ] {
-            assert_eq!(settings(args).expect("valid flags").force_ssh, value);
+            assert_eq!(
+                settings(args).expect("valid flags").force_ssh.value(),
+                value
+            );
         }
     }
 
@@ -378,9 +410,9 @@ mod tests {
         for flag in ["--ssh-pass", "--sshPass"] {
             for password in ["--no-force-ssh", "--nope", "-x", "--ssh-pass", "a=b", ""] {
                 let (settings, unknown) = unknown(&[flag, password, "--nope", "--port", "1"]);
-                assert_eq!(settings.ssh.pass.as_deref(), Some(password));
-                assert_eq!(settings.force_ssh, None);
-                assert_eq!(settings.server.port, Some(1.0));
+                assert_eq!(settings.ssh.pass.value().as_deref(), Some(password));
+                assert_eq!(settings.force_ssh, Setting::Unset);
+                assert_eq!(settings.server.port, Setting::Set(1.0));
                 assert_eq!(unknown, [("--nope".to_owned(), None)]);
             }
         }
@@ -401,13 +433,13 @@ mod tests {
             "--sshHost=a",
             "--ssh-host=b",
         ]));
-        assert_eq!(settings.server.port, Some(2.0));
-        assert_eq!(settings.ssh.host.as_deref(), Some("b"));
+        assert_eq!(settings.server.port, Setting::Set(2.0));
+        assert_eq!(settings.ssh.host.value().as_deref(), Some("b"));
         for (args, value) in [
             (["--force-ssh", "--no-force-ssh"], false),
             (["--no-force-ssh", "--force-ssh"], true),
         ] {
-            assert_eq!(Settings::from(flags(&args)).force_ssh, Some(value));
+            assert_eq!(Settings::from(flags(&args)).force_ssh, Setting::Set(value));
         }
     }
 
@@ -421,8 +453,8 @@ mod tests {
     #[test]
     fn camel_case_names_are_taken_too() {
         let settings = settings(&["--sshHost", "a", "--sslKey=key.pem"]).expect("valid flags");
-        assert_eq!(settings.ssh.host.as_deref(), Some("a"));
-        assert_eq!(settings.ssl.key.as_deref(), Some("key.pem"));
+        assert_eq!(settings.ssh.host.value().as_deref(), Some("a"));
+        assert_eq!(settings.ssl.key.value().as_deref(), Some("key.pem"));
     }
 
     #[test]
@@ -430,6 +462,10 @@ mod tests {
         for flag in ["-h", "--help", "--version"] {
             let message = settings(&[flag]).expect_err("printed instead");
             assert_eq!(message.exit_code(), 0, "{flag}");
+        }
+        for args in [&["-xh"][..], &["-xhp", "8080"], &["-xhp8080"]] {
+            let message = settings(args).expect_err("printed instead");
+            assert_eq!(message.kind(), ErrorKind::DisplayHelp, "{args:?}");
         }
         let version = settings(&["--version"]).expect_err("printed instead");
         assert_eq!(version.to_string(), "wetty 1.2.3\n");
@@ -456,8 +492,8 @@ mod tests {
             "--nope=1",
             "--nope",
         ]);
-        assert_eq!(settings.server.port, Some(8080.0));
-        assert_eq!(settings.ssh.host, None);
+        assert_eq!(settings.server.port, Setting::Set(8080.0));
+        assert_eq!(settings.ssh.host, Setting::Unset);
         assert_eq!(
             unknown,
             [
@@ -467,6 +503,25 @@ mod tests {
                 ("--nope".to_owned(), None),
             ]
         );
+    }
+
+    #[test]
+    fn an_unknown_short_flag_leaves_the_known_one_bundled_with_it() {
+        for (args, port, names) in [
+            (&["-xp", "8080"][..], Some(8080.0), &["-x"][..]),
+            (&["-xp8080"], Some(8080.0), &["-x"]),
+            (&["-xp=8080"], Some(8080.0), &["-x"]),
+            (&["-xyp", "8080"], Some(8080.0), &["-x", "-y"]),
+            (&["-x8080"], None, &["-x"]),
+            (&["-xpc8080"], None, &["-x"]),
+            (&["-x=p8080"], None, &["-x"]),
+        ] {
+            let (settings, unknown) = unknown(args);
+            assert_eq!(settings.server.port.value(), port, "{args:?}");
+            assert_eq!(settings.command, Setting::Unset, "{args:?}");
+            let listed: Vec<_> = unknown.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(listed, names, "{args:?}");
+        }
     }
 
     #[test]
@@ -486,7 +541,7 @@ mod tests {
         ] {
             let (settings, unknown) = unknown(args);
             assert_eq!(
-                settings.server.allowed_origins.expect("origins"),
+                settings.server.allowed_origins.value().expect("origins"),
                 ["https://a.example"]
             );
             assert_eq!(unknown.len(), 1, "{unknown:?}");
@@ -496,7 +551,7 @@ mod tests {
     #[test]
     fn a_stray_value_is_ignored_without_repeating_it() {
         let (settings, unknown) = unknown(&["hunter2", "--port", "1"]);
-        assert_eq!(settings.server.port, Some(1.0));
+        assert_eq!(settings.server.port, Setting::Set(1.0));
         assert_eq!(unknown.len(), 1);
         assert!(!unknown[0].0.contains("hunter2"));
     }

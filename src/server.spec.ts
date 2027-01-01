@@ -51,8 +51,14 @@ function failedStarts(servers: Record<string, unknown>) {
         const { start } = await import(${JSON.stringify(facadeModule)});
         const base = { base: '/', port: 0, host: '127.0.0.1', allowedOrigins: ['http://localhost:3000'] };
         const servers = ${JSON.stringify(servers)};
+        const undefine = (options) => {
+          for (const [key, value] of Object.entries(options)) {
+            if (value === 'undefined') options[key] = undefined;
+            else if (value && typeof value === 'object') undefine(value);
+          }
+        };
+        undefine(servers);
         for (const [name, options] of Object.entries(servers)) {
-          for (const key of Object.keys(options)) if (options[key] === 'undefined') options[key] = undefined;
           try {
             const server = await start({}, { ...base, ...options }, 'true');
             server.close();
@@ -71,6 +77,7 @@ describe('public server facade', () => {
   it('starts with sections left undefined or null, a boolean socket or a huge heartbeat', () => {
     const result = failedStarts({
       undefined: { auth: 'undefined', rex: 'undefined', socket: 'undefined' },
+      'undefined users': { auth: { users: 'undefined' } },
       null: { auth: null, rex: null },
       'socket: true': { socket: true },
       'socket: false': { socket: false },
@@ -109,6 +116,7 @@ describe('public server facade', () => {
             [{}, getters({ ...base, port: 1.5 })],
             [{}, { ...base, auth: getters({ mode: 'getter-mode' }) }],
             [getters({ port: 1.5 }), base],
+            [{}, { ...base, auth: { users: null } }],
           ];
           for (const [ssh, server, ssl] of cases) {
             await start(ssh, server, 'true', false, ssl).then(
@@ -124,9 +132,9 @@ describe('public server facade', () => {
 
     expect(result.error).to.equal(undefined);
     const refusals = result.stderr.trim().split('\n');
-    expect(refusals, result.stderr).to.have.length(7);
+    expect(refusals, result.stderr).to.have.length(8);
     const both = 'both a key and a certificate';
-    const reasons = [both, both, both, '/getter/', 'port', 'getter-mode', 'port'];
+    const reasons = [both, both, both, '/getter/', 'port', 'getter-mode', 'port', 'sign-in is turned off'];
     for (const [index, reason] of reasons.entries()) {
       expect(refusals[index]).not.to.equal('started');
       expect(refusals[index]?.toLowerCase(), `case ${String(index)}`).to.include(reason);
