@@ -251,8 +251,9 @@ impl OriginPolicy {
                 .is_some_and(|host| match fetch_site {
                     Some(site) => site == "same-origin" && self.allows_host(host),
                     // Browsers send Fetch Metadata only to HTTPS and localhost.
-                    // Elsewhere the Referer names the page, and no page can set
-                    // it to another site's.
+                    // Elsewhere the Referer names the page. No page can set it to
+                    // another site's, and WeTTY's `Referrer-Policy` keeps it from
+                    // surviving a redirect through one.
                     None => referer.is_some_and(|referer| self.allows_page(referer, host)),
                 })
                 .then_some(())

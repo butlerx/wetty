@@ -83,10 +83,7 @@ async fn pages_carry_the_security_headers() {
     let headers = response.headers();
     assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert_eq!(
-        headers[header::REFERRER_POLICY],
-        "no-referrer-when-downgrade"
-    );
+    assert_eq!(headers[header::REFERRER_POLICY], "same-origin");
     let csp = headers[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .expect("ascii");
