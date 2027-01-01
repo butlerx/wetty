@@ -122,7 +122,7 @@ jobs:
           outputs: "type=image,\"name=wettyoss/wetty,ghcr.io/butlerx/wetty\",push-by-digest=true,name-canonical=true,push=true"
           cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest
           cache-to: type=inline
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         if: inputs.push
         with:
           # The docker tasks only need tools the runner has.
@@ -170,7 +170,7 @@ jobs:
             echo "::error::Release tag differs from pinned Docker source"
             exit 1
           fi
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           # The docker tasks only need tools the runner has.
           install: false
