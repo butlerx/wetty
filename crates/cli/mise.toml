@@ -1,0 +1,8 @@
+# The `wetty` command, as a mise monorepo project: run its tasks as
+# //crates/cli:<task>. //crates/server's lint and format cover this crate.
+
+[tasks.test]
+quiet       = true
+description = "Run the command's tests"
+usage       = 'arg "[args]" var=#true help="Additional arguments passed to cargo nextest"'
+run         = "mise run //:nextest wetty-cli ${usage_args:-}"

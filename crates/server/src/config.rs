@@ -1,7 +1,7 @@
 //! The server's configuration, as checked types.
 //!
-//! The Node.js CLI reads the config file, environment and flags; [`crate::node`]
-//! turns what it passes into these types, refusing what can't work.
+//! The `wetty` command reads the config file, environment and flags; [`crate::settings`] turns what it passes into
+//! these types, refusing what can't work.
 
 pub mod auth;
 pub mod backend;
@@ -14,7 +14,8 @@ pub use auth::{AuthConfig, AuthMode, ProxyPeers};
 pub use backend::{Backend, BackendKind, RexConfig};
 
 pub use server::{
-    AssetMode, BasePath, Framing, Listen, OriginPolicy, ServerConfig, TlsConfig, Transport,
+    AssetMode, BasePath, ClientFiles, EmbeddedFile, Framing, Listen, OriginPolicy, ServerConfig,
+    TlsConfig, Transport,
 };
 pub use ssh::{Secret, SshConfig};
 
@@ -37,6 +38,8 @@ pub enum ConfigError {
         "SSL is not supported when listening on a Unix socket: use a TCP port, or terminate TLS in a proxy"
     )]
     TlsOnUnixSocket,
+    #[error("HTTPS needs both a key and a certificate: set --ssl-key and --ssl-cert")]
+    HalfOfSsl,
     #[error("{0} is not a port number: use 0 to 65535")]
     InvalidPort(f64),
     #[error("{0:?} is not a transport: use auto, websocket or sse")]
@@ -47,8 +50,6 @@ pub enum ConfigError {
     Authentication(#[from] AuthConfigError),
     #[error("{0:?} is not a terminal backend: use auto, pty, ssh or rex")]
     InvalidBackend(String),
-    #[error("Rex account {0} is mapped more than once; give each account exactly one socket")]
-    DuplicateRexUser(String),
 }
 
 /// Everything a session needs to decide what command to run.

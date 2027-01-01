@@ -38,7 +38,7 @@ pub fn router(state: AppState, server: &ServerConfig) -> Router {
     let state = Arc::new(state);
     let pages = Router::new()
         .merge(pages::routes(&server.base))
-        .merge(assets::routes(&server.base, &server.build_dir))
+        .merge(assets::routes(&server.base, &server.client))
         .merge(metrics::routes(&server.base))
         .fallback(middleware::trailing_slash::redirect)
         // Innermost: every page, asset and redirect gets the security headers.

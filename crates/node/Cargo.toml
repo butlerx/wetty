@@ -1,0 +1,30 @@
+[package]
+name                   = "wetty-node"
+version                = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+description            = "The WeTTY server as a Node.js addon, which the npm package loads"
+repository.workspace   = true
+license.workspace      = true
+publish                = false
+
+[lib]
+# The .node addon Node.js loads. It links against symbols only Node has, so
+# there is nothing here for cargo to test: src/*.spec.ts runs it.
+crate-type = ["cdylib"]
+doctest    = false
+test       = false
+
+[dependencies]
+napi         = { version = "3", default-features = false, features = ["async", "napi6", "serde-json"] }
+napi-derive  = "3"
+serde        = { version = "1", features = ["derive"] }
+tokio        = { version = "1", features = ["sync"] }
+wetty-cli    = { path = "../cli" }
+wetty-server = { path = "../server" }
+
+[build-dependencies]
+napi-build = "2"
+
+[lints]
+workspace = true

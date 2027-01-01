@@ -1,0 +1,5 @@
+# The Node.js addon, as a mise monorepo project: run its tasks as
+# //crates/node:<task>. //crates/server's lint and format cover this crate.
+#
+# It has no nextest task: it links only inside Node.js, so the npm package's
+# tests (`mise run test`) are what runs it.

@@ -13,6 +13,10 @@ Starts WeTTY Server
 **Kind**: inner property of [`WeTTy`](#module_WeTTy) **Returns**: `Promise<ServerHandle>` - resolves once the server is
 listening; rejects if the configuration is invalid or the address can't be bound
 
+An argument you leave out comes from the environment as a whole: without `ssh`, `SSHHOST` and the rest apply, and
+without `serverConf`, `ALLOWEDORIGINS`, `AUTHMODE` and the rest. One you give is used as it is: a field it leaves out
+has its default, whatever the environment says. `ssl` never comes from the environment.
+
 | Param                       | Type       | Default                               | Description                                                                                                            |
 | :-------------------------- | ---------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | [ssh]                       | `Object`   |                                       | SSH settings                                                                                                           |

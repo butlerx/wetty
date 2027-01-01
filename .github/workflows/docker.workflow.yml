@@ -11,6 +11,10 @@ on:
       ref:
         type: string
         default: ""
+      suffix:
+        description: Ends the image's tags, and picks the Dockerfile's wetty<suffix> stage
+        type: string
+        default: ""
     secrets:
       DOCKERHUB_USERNAME: {}
       DOCKERHUB_TOKEN: {}
@@ -21,7 +25,7 @@ jobs:
   docker:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    # The Rust server is cross-compiled in every job.
+    # Rust is cross-compiled in every job.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -69,6 +73,7 @@ jobs:
             ghcr.io/butlerx/wetty
           flavor: |
             latest=auto
+            suffix=${{ inputs.suffix }},onlatest=true
           tags: |
             type=schedule
             type=ref,event=branch
@@ -106,10 +111,12 @@ jobs:
         with:
           context: .
           file: containers/wetty/Dockerfile
+          # Without a suffix, the last stage: Dockerfiles of older releases don't name theirs.
+          target: ${{ inputs.suffix && format('wetty{0}', inputs.suffix) || '' }}
           platforms: ${{ matrix.platform }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest
+          cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest${{ inputs.suffix }}
       - name: Build and push by digest
         if: inputs.push
         id: build
@@ -117,10 +124,12 @@ jobs:
         with:
           context: .
           file: containers/wetty/Dockerfile
+          # Without a suffix, the last stage: Dockerfiles of older releases don't name theirs.
+          target: ${{ inputs.suffix && format('wetty{0}', inputs.suffix) || '' }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: "type=image,\"name=wettyoss/wetty,ghcr.io/butlerx/wetty\",push-by-digest=true,name-canonical=true,push=true"
-          cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest
+          cache-from: type=registry,ref=ghcr.io/butlerx/wetty:latest${{ inputs.suffix }}
           cache-to: type=inline
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         if: inputs.push
@@ -139,7 +148,7 @@ jobs:
         if: inputs.push
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digests-${{ steps.platform.outputs.pair }}
+          name: digests${{ inputs.suffix }}-${{ steps.platform.outputs.pair }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -178,7 +187,8 @@ jobs:
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: digests-*
+          # Only this image's: digests-linux-* doesn't match digests-node-linux-amd64.
+          pattern: digests${{ inputs.suffix }}-linux-*
           path: ${{ runner.temp }}/digests
           merge-multiple: true
       - name: Docker meta
@@ -191,6 +201,7 @@ jobs:
             ghcr.io/butlerx/wetty
           flavor: |
             latest=auto
+            suffix=${{ inputs.suffix }},onlatest=true
           tags: |
             type=schedule
             type=ref,event=branch

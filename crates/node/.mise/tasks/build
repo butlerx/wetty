@@ -16,7 +16,7 @@ rustup target add "$rust_target" >/dev/null
 case "$rust_target" in *musl*) export RUSTFLAGS="-C target-feature=-crt-static" ;; esac
 
 profile=release
-build=(--locked -p wetty-server --features node --target "$target")
+build=(--locked -p wetty-node --target "$target")
 if [ "${usage_debug:-false}" = true ]; then
   profile=debug
 else
@@ -30,8 +30,8 @@ else
 fi
 
 target_dir="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
-library="$target_dir/$rust_target/$profile/libwetty_server.so"
-[ -f "$library" ] || library="$target_dir/$rust_target/$profile/libwetty_server.dylib"
+library="$target_dir/$rust_target/$profile/libwetty_node.so"
+[ -f "$library" ] || library="$target_dir/$rust_target/$profile/libwetty_node.dylib"
 
 out="${usage_out:-${MISE_CONFIG_ROOT:?}/../../build/wetty_server.node}"
 mkdir -p "$(dirname "$out")"

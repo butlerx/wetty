@@ -33,7 +33,7 @@ install -d -m 2750 -g "$proxy_group" /run/wetty
 rm -f /run/wetty/wetty.sock
 (
   umask 007
-  exec node ./build/main.js --conf /etc/wetty.json "$@"
+  exec wetty --conf /etc/wetty.json "$@"
 ) &
 
 stop() {

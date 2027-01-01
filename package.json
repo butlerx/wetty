@@ -26,9 +26,7 @@
   },
   "dependencies": {
     "find-up": "^8.0.0",
-    "json5": "^2.2.3",
-    "winston": "^3.19.0",
-    "yargs": "^18.2.0"
+    "winston": "^3.19.0"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",
@@ -40,7 +38,6 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.6",
     "@types/sinon": "^22.0.2",
-    "@types/yargs": "^17.0.35",
     "@typescript-eslint/parser": "^8.73.0",
     "@typescript/native": "npm:typescript@~7.0.2",
     "@xterm/addon-fit": "^0.11.0",

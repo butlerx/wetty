@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Build the standalone wetty program, with the browser client inside"
+#MISE quiet=true
+#USAGE arg "[target]" help="Rust target, the host by default; with --zig a gnu target may carry a glibc version, like x86_64-unknown-linux-gnu.2.17"
+#USAGE flag "--zig" help="Cross-compile with cargo-zigbuild"
+#USAGE flag "--out <path>" help="Where to copy the program; it stays in Cargo's target directory by default"
+set -euo pipefail
+
+root="${MISE_CONFIG_ROOT:?}/../.."
+target="${usage_target:-$(rustc -vV | sed -n 's/^host: //p')}"
+# Strip a zig glibc suffix such as ".2.17"; Rust target names have no dots.
+rust_target="${target%%.*}"
+rustup target add "$rust_target" >/dev/null
+
+if [ ! -f "$root/build/client/wetty.js" ]; then
+  echo "The browser client isn't built: run 'mise run build:js' first" >&2
+  exit 1
+fi
+
+# Unlike the addon, a musl program links statically, which is the default.
+build=(--release --locked -p wetty --target "$target")
+if [ "${usage_zig:-false}" = true ]; then
+  mise exec zig@0.17.1 cargo:cargo-zigbuild@0.25.0 -- cargo zigbuild "${build[@]}"
+else
+  cargo build "${build[@]}"
+fi
+
+target_dir="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+program="$target_dir/$rust_target/release/wetty"
+if [ -n "${usage_out:-}" ]; then
+  mkdir -p "$(dirname "$usage_out")"
+  cp "$program" "$usage_out"
+  program="$usage_out"
+fi
+echo "program: $program"

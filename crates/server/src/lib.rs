@@ -1,19 +1,18 @@
 //! The `WeTTY` server: HTTP pages, and a terminal per browser over a
 //! WebSocket or an event stream.
 //!
-//! Node.js loads it as a native addon ([`node`]); [`start`] is the same entry
-//! point without Node, for tests.
+//! `crates/cli` is the `wetty` command around it, which `crates/wetty` makes
+//! a standalone program and `crates/node` a Node.js addon.
 
 pub mod config;
 pub mod error;
 pub mod metrics;
 pub mod middleware;
 pub mod models;
-#[cfg(feature = "node")]
-pub mod node;
 mod random;
 pub mod routes;
 pub mod services;
+pub mod settings;
 pub mod shutdown;
 pub mod state;
 pub mod telemetry;
@@ -23,9 +22,9 @@ use std::fs::Permissions;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 #[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum_server::tls_rustls::RustlsConfig;
 use config::auth::AuthConfigError;
@@ -70,6 +69,9 @@ impl StartConfig {
 pub struct Running {
     /// The TCP address it listens on; `None` on a Unix socket.
     pub local_addr: Option<SocketAddr>,
+    /// The Unix socket it listens on, for the caller to remove.
+    #[cfg(unix)]
+    pub socket: Option<SocketFile>,
     /// Stops it.
     pub trigger: Trigger,
     /// Finishes once it has stopped.
@@ -132,6 +134,11 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     let metrics = metrics::install()?;
     let listener = bind(&server, signs_in).await?;
     let local_addr = listener.local_addr();
+    #[cfg(unix)]
+    let socket = match &server.listen {
+        Listen::Unix(path) => SocketFile::at(path),
+        Listen::Tcp { .. } => None,
+    };
 
     let (trigger, shutdown) = Shutdown::new();
     let state = state::AppState::builder()
@@ -170,6 +177,8 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
     });
     Ok(Running {
         local_addr,
+        #[cfg(unix)]
+        socket,
         trigger,
         task,
     })
@@ -266,7 +275,9 @@ async fn bind(server: &ServerConfig, signs_in: bool) -> Result<Listener, Error> 
         }
         #[cfg(unix)]
         (Listen::Unix(path), None) => {
-            remove_stale_socket(path);
+            if let Some(stale) = SocketFile::at(path) {
+                stale.remove();
+            }
             bind_socket(path, signs_in)
                 .map(Listener::Unix)
                 .map_err(|source| Error::Bind {
@@ -344,11 +355,36 @@ fn bind_socket(path: &Path, private: bool) -> io::Result<tokio::net::UnixListene
     tokio::net::UnixListener::from_std(socket.into())
 }
 
-/// Removes a socket file left by a previous run. Anything else at the path is left alone.
+/// A socket file. It can tell itself from another at the same path, such as
+/// the one a server that replaces this one has put there.
 #[cfg(unix)]
-fn remove_stale_socket(path: &Path) {
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
-        let _ = std::fs::remove_file(path);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketFile {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    /// Inode numbers are reused. Seconds and nanoseconds.
+    modified: (i64, i64),
+}
+
+#[cfg(unix)]
+impl SocketFile {
+    /// The socket at `path`; `None` when there is nothing, or something else.
+    fn at(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.file_type().is_socket().then(|| Self {
+            path: path.to_owned(),
+            device: meta.dev(),
+            inode: meta.ino(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
+
+    /// Removes the file, unless something else is at its path by now.
+    pub fn remove(&self) {
+        if Self::at(&self.path).as_ref() == Some(self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -368,6 +404,21 @@ fn running_as_root() -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_file_leaves_its_replacement_alone() {
+        let path = std::env::temp_dir().join(format!("wetty-{}-replaced", std::process::id()));
+        let bind = || std::os::unix::net::UnixListener::bind(&path).expect("binds");
+        let _old = bind();
+        let old = SocketFile::at(&path).expect("a socket");
+        std::fs::remove_file(&path).expect("removed");
+        let _new = bind();
+        let new = SocketFile::at(&path).expect("a socket");
+        old.remove();
+        assert!(path.exists(), "the replacement is gone");
+        new.remove();
+        assert!(!path.exists(), "its own file is left behind");
+    }
 
     #[tokio::test]
     async fn only_a_private_socket_loses_access_for_other_accounts() {

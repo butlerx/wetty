@@ -1,5 +1,6 @@
 //! [`ServerConfig`]: where the server listens and what it serves.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,8 +21,7 @@ pub struct ServerConfig {
     pub transport: Transport,
     pub origins: OriginPolicy,
     pub tls: Option<TlsConfig>,
-    /// The compiled client: `<package>/build`.
-    pub build_dir: PathBuf,
+    pub client: ClientFiles,
     pub assets: AssetMode,
     /// How long shutdown waits for open connections before dropping them.
     pub shutdown_timeout: Duration,
@@ -137,6 +137,23 @@ impl Framing {
             .collect::<Result<_, _>>()
             .map(Self::Origins)
     }
+}
+
+/// Where the compiled client (`client/*` and `sw.js`) is.
+#[derive(Debug, Clone)]
+pub enum ClientFiles {
+    /// The npm package's `build` directory.
+    Directory(PathBuf),
+    /// Inside the program: looks a file up by its path in `build`.
+    Embedded(fn(&str) -> Option<EmbeddedFile>),
+}
+
+/// One file of an embedded client.
+#[derive(Debug, Clone)]
+pub struct EmbeddedFile {
+    pub body: Cow<'static, [u8]>,
+    pub content_type: String,
+    pub sha256: [u8; 32],
 }
 
 /// Which client bundle the page loads.

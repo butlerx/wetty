@@ -17,81 +17,120 @@ uses xterm.js which is a full fledged implementation of terminal emulation writt
 WebSockets rather than Ajax and hence better response time, and falls back to server-sent events behind proxies that
 block WebSockets.
 
-## Prerequisites
-
-- node `^22.23.4 || ^24.22.1 || >=26.12.1` — only the Node lines that carry the fix for the Brotli decoder RCE
-  (CVE-2026-111497); 18, 20, 23 and 25 are EOL and never get it
-- one of the platforms WeTTY ships a prebuilt server for, installed automatically with the package:
-  - Linux x64, arm64 or armv7, with glibc 2.17 or later, or musl (Alpine)
-  - macOS x64 or arm64
-  - FreeBSD x64 (14 or later) or NetBSD x64
-
-Nothing is compiled on install, so you don't need a compiler, `make` or Python. On any other platform, such as OpenBSD
-or the BSDs on arm64, build from source: [mise](https://mise.jdx.dev/) is all you need, see
-[the development docs](./docs/development.md).
-
 ## Install
+
+WeTTY is a single program. Download the archive for your platform from the
+[latest release](https://github.com/butlerx/wetty/releases/latest) and put `wetty` on your `PATH`. On Linux x64:
+
+```sh
+curl -fsSL https://github.com/butlerx/wetty/releases/latest/download/wetty-linux-x64-musl.tar.gz | tar -xz wetty
+sudo install wetty /usr/local/bin/
+```
+
+| System           | x64                           | arm64                           | armv7                               |
+| ---------------- | ----------------------------- | ------------------------------- | ----------------------------------- |
+| Linux            | `wetty-linux-x64-musl.tar.gz` | `wetty-linux-arm64-musl.tar.gz` | `wetty-linux-arm-musleabihf.tar.gz` |
+| Linux with glibc | `wetty-linux-x64-gnu.tar.gz`  | `wetty-linux-arm64-gnu.tar.gz`  | `wetty-linux-arm-gnueabihf.tar.gz`  |
+| macOS            | `wetty-darwin-x64.tar.gz`     | `wetty-darwin-arm64.tar.gz`     |                                     |
+| FreeBSD 14+      | `wetty-freebsd-x64.tar.gz`    |                                 |                                     |
+| NetBSD           | `wetty-netbsd-x64.tar.gz`     |                                 |                                     |
+
+The first Linux build is static and runs on any distribution. Use the glibc one (2.17 or later) if accounts come from
+LDAP or another NSS source. `SHA256SUMS` in the release has the checksums. To update, download it again.
+
+On Alpine, and other systems whose `env` is BusyBox's, a local `--command` with arguments, such as `bash -l`, needs GNU
+`env`: `apk add coreutils-env`.
+
+There is also a [Docker image](#docker-container). On any other platform, such as OpenBSD or the BSDs on arm64,
+[build from source](./docs/development.md).
+
+### With npm
+
+Install the npm package to start WeTTY from JavaScript (see the [API docs](./docs/API.md)), or if you prefer npm. Its
+`wetty` command is the same, for the same platforms:
 
 ```sh
 npm -g i wetty
 ```
 
+It needs node `^22.23.4 || ^24.22.1 || >=26.12.1`: only the Node lines that carry the fix for the Brotli decoder RCE
+(CVE-2026-111497). 18, 20, 23 and 25 are EOL and never get it.
+
 ## Usage
 
 ```sh
-$ wetty --help
+$ wetty -h
+Terminal access in a browser, over HTTP or HTTPS
+
+Usage: wetty [OPTIONS]
+
 Options:
-  --help, -h              Print help message                            [boolean]
-  --version               Show version number                           [boolean]
-  --conf                  config file to load config from                [string]
-  --ssl-key               path to SSL key                                [string]
-  --ssl-cert              path to SSL certificate                        [string]
-  --ssh-host              ssh server host                                [string]
-  --ssh-port              ssh server port                                [number]
-  --ssh-user              ssh user                                       [string]
-  --title                 window title                                   [string]
-  --ssh-auth              defaults to "password", you can use
-                          "publickey,password" instead                   [string]
-  --ssh-pass              ssh password                                   [string]
-  --ssh-key               path to an optional client private key
-                          (connection will be password-less and
-                          insecure!)                                     [string]
-  --ssh-config            Specifies an alternative ssh configuration
-                          file. For further details see "-F" option in
-                          ssh(1)                                         [string]
-  --force-ssh             Connecting through ssh even if running as
-                          root                                          [boolean]
-  --known-hosts           path to known hosts file                       [string]
-  --base, -b              base path to wetty                             [string]
-  --port, -p              wetty listen port                              [number]
-  --host                  wetty listen host                              [string]
-  --socket                Make wetty listen on unix socket               [string]
-  --command, -c           command to run in shell                        [string]
-  --allow-iframe          Allow any site to embed WeTTY in an iframe.
-                          Defaults to same origin only; prefer
-                          --frame-ancestor to name the sites            [boolean]
-  --frame-ancestor        An origin allowed to embed WeTTY in an
-                          iframe, besides its own. Repeat for multiple
-                          origins; also accepts FRAMEANCESTORS            [array]
-  --allow-remote-hosts    Allow wetty to use the host and port params
-                          in a url as ssh destination                   [boolean]
-  --allow-remote-command  Allow wetty to use the command and path
-                          params in a url as command and working
-                          directory on ssh host                         [boolean]
-  --ping-interval         Milliseconds between heartbeat pings sent to
-                          the client                                     [number]
-  --ping-timeout          Milliseconds to wait for a heartbeat pong
-                          before considering the connection dead         [number]
-  --transport             How the browser reaches its terminal: auto
-                          tries a WebSocket, then falls back to
-                          server-sent events
-                                [string] [choices: "auto", "websocket", "sse"]
-  --allowed-origin        Trusted browser origin allowed to open a
-                          terminal; without one, only this machine
-                          (localhost, 127.0.0.1, [::1] on --port). Repeat
-                          for multiple origins; also accepts
-                          ALLOWEDORIGINS                                  [array]
-  --log-level             set log level of wetty server                  [string]
+      --conf <FILE>                     Config file (JSON5) to load
+      --ssl-key <FILE>                  Path to the SSL key
+      --ssl-cert <FILE>                 Path to the SSL certificate
+      --backend <BACKEND>               Terminal backend: a local program, SSH, or a local Rex
+                                        workspace. auto (the default) runs login when WeTTY is root
+                                        and the SSH host is localhost, and SSH otherwise [possible
+                                        values: auto, pty, ssh, rex]
+      --rex-ownership-file <FILE>       Private persistent Rex session ownership file
+      --rex-shell <SHELL>               Shell that new Rex tabs and panes run, such as /bin/zsh;
+                                        each account's own by default
+      --auth-mode <AUTH_MODE>           Who signs visitors in before the terminal opens: an
+                                        authenticating proxy, or nobody (the default for PTY and
+                                        SSH, which have their own login) [possible values: proxy,
+                                        disabled]
+      --trusted-proxy <IP>...           Actual proxy peer IP permitted to assert identity. Repeat
+                                        for more
+      --auth-header <HEADER>            Header the proxy names the visitor in, such as
+                                        Tailscale-User-Login; Remote-User by default
+      --auth-session-timeout <SECONDS>  Absolute visit authentication lifetime in seconds
+      --allow-shared-command [<BOOL>]   Let every signed-in user run a custom PTY --command as
+                                        WeTTY's own account [possible values: true, false]
+      --ssh-host <HOST>                 SSH server host
+      --ssh-port <PORT>                 SSH server port
+      --ssh-user <USER>                 SSH user
+      --ssh-auth <METHODS>              SSH sign-in methods: "password" by default;
+                                        "publickey,password" for both
+      --ssh-pass <PASSWORD>             SSH password (WeTTY signs in with it, so visitors are not
+                                        asked for one)
+      --ssh-key <FILE>                  Path to an optional client private key (connection will be
+                                        password-less and insecure!)
+      --ssh-config <FILE>               Alternative ssh configuration file; see "-F" in ssh(1)
+      --force-ssh [<BOOL>]              Connect through SSH even when running as root [possible
+                                        values: true, false]
+      --known-hosts <FILE>              Path to the known hosts file
+      --allow-remote-hosts [<BOOL>]     Allow the `host` and `port` params in a URL as the SSH
+                                        destination [possible values: true, false]
+      --allow-remote-command [<BOOL>]   Allow the `command` and `path` params in a URL as the
+                                        command and working directory on the SSH host [possible
+                                        values: true, false]
+      --title <TITLE>                   Window title
+  -b, --base <PATH>                     Base path to serve WeTTY under
+  -p, --port <PORT>                     Port to listen on; 3000 by default
+      --host <HOST>                     Address to listen on; 0.0.0.0 by default
+      --socket <FILE>                   Unix socket to listen on instead
+  -c, --command <COMMAND>               Command to run in the shell
+      --allow-iframe [<BOOL>]           Allow any site to embed WeTTY in an iframe. Same origin only
+                                        by default; prefer --frame-ancestor to name the sites
+                                        [possible values: true, false]
+      --frame-ancestor <ORIGIN>...      An origin allowed to embed WeTTY in an iframe, besides its
+                                        own. Repeat for more; also accepts FRAMEANCESTORS
+      --allowed-origin <ORIGIN>...      Trusted browser origin allowed to open a terminal; without
+                                        one, only this machine (localhost, 127.0.0.1, [::1] on
+                                        --port). Repeat for more; also accepts ALLOWEDORIGINS
+      --allow-missing-origin [<BOOL>]   Allow terminal connections that have no Origin header, such
+                                        as non-browser clients. Also accepts ALLOWMISSINGORIGIN
+                                        [possible values: true, false]
+      --ping-interval <MS>              Milliseconds between heartbeat pings sent to the client
+      --ping-timeout <MS>               Milliseconds to wait for a heartbeat pong before considering
+                                        the connection dead. Raise this on high-latency or lossy
+                                        links
+      --transport <TRANSPORT>           How the browser reaches its terminal: auto tries a
+                                        WebSocket, then falls back to server-sent events. Also
+                                        accepts TRANSPORT [possible values: auto, websocket, sse]
+      --log-level <LEVEL>               Log level: error, warn, info, http, verbose, debug or silly
+  -h, --help                            Print help (see more with '--help')
+  -V, --version                         Print version
 ```
 
 Start WeTTY and open `http://localhost:3000` on the same machine:
@@ -131,6 +170,9 @@ docker run --rm -p 3000:3000 wettyoss/wetty --ssh-host=<YOUR-IP>
 
 and you will be able to open a ssh session to the host given by `YOUR-IP` under the URL
 [http://localhost:3000](http://localhost:3000).
+
+The image has no Node.js. If yours is built on it and needs Node.js, or runs `node ./build/main.js`, use a tag that ends
+in `-node`, such as `wettyoss/wetty:latest-node`.
 
 It is recommended to drive WeTTY behind a reverse proxy to have HTTPS security and possibly Let’s Encrypt support.
 Popular containers to achieve this are [nginx-proxy](https://github.com/nginx-proxy/nginx-proxy) and
