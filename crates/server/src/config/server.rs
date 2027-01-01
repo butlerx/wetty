@@ -244,20 +244,28 @@ impl OriginPolicy {
                 .map(|_| ())
                 .ok_or(OriginRefusal::NotAllowed),
             None if self.missing == MissingOrigin::Allow => Ok(()),
-            // Browsers can omit Origin on same-origin polling, and send Fetch
-            // Metadata only to HTTPS and localhost. Elsewhere the client's header
-            // stands in: links, redirects and forms can't set one, and another
-            // site's script needs a CORS preflight that WeTTY never grants.
-            // DNS rebinding is also same-origin, so neither is enough: pin the Host
-            // to the configured origins rather than trust any Host.
-            None => (fetch_site.map_or(from_client, |site| site == "same-origin")
-                && host.is_some_and(|host| self.allows_host(host)))
-            .then_some(())
-            .ok_or(OriginRefusal::Missing),
+            // Browsers can omit Origin on same-origin polling. DNS rebinding is also
+            // same-origin, so nothing here is enough alone: pin the Host to the
+            // configured origins rather than trust any Host.
+            None => host
+                .is_some_and(|host| match fetch_site {
+                    Some(site) => {
+                        site == "same-origin" && self.allows_host(host, &["http", "https"])
+                    }
+                    // Over plain HTTP, browsers send Fetch Metadata only to
+                    // localhost, so the client's header stands in. Links, redirects
+                    // and forms can't set one, and another site's script needs a
+                    // CORS preflight that WeTTY never grants. The page is on plain
+                    // HTTP, so an HTTPS origin doesn't allow it.
+                    None => from_client && self.allows_host(host, &["http"]),
+                })
+                .then_some(())
+                .ok_or(OriginRefusal::Missing),
         }
     }
 
-    fn allows_host(&self, host: &str) -> bool {
+    /// Whether an origin with one of `schemes` is configured for `host`.
+    fn allows_host(&self, host: &str, schemes: &[&str]) -> bool {
         // Host is an authority, not a URL: reject paths even though Origin accepts
         // a trailing slash. A proxy's backend scheme needn't be the browser's.
         if host.parse::<http::uri::Authority>().is_err() {
@@ -265,7 +273,7 @@ impl OriginPolicy {
         }
         // Each scheme normalizes only its own default port; non-default ports
         // still have to match an explicitly configured origin.
-        ["http", "https"].iter().any(|scheme| {
+        schemes.iter().any(|scheme| {
             Origin::parse(&format!("{scheme}://{host}"))
                 .is_ok_and(|origin| self.origins.contains(&origin))
         })
@@ -418,8 +426,11 @@ mod tests {
 
     #[test]
     fn without_fetch_metadata_the_client_must_name_itself_to_an_allowed_host() {
-        let policy = OriginPolicy::new(["http://192.168.1.78:3030"], MissingOrigin::SameOriginOnly)
-            .expect("valid policy");
+        let policy = OriginPolicy::new(
+            ["http://192.168.1.78:3030", "https://wetty.example.com"],
+            MissingOrigin::SameOriginOnly,
+        )
+        .expect("valid policy");
         let host = Some("192.168.1.78:3030");
         assert_eq!(policy.check(None, None, host, true), Ok(()));
         for (site, host, from_client) in [
@@ -427,6 +438,8 @@ mod tests {
             (None, None, true),
             (None, Some("rebound.evil.example:3030"), true),
             (Some("cross-site"), host, true),
+            // Only its HTTPS origin is allowed, and that page sends Fetch Metadata.
+            (None, Some("wetty.example.com"), true),
         ] {
             assert_eq!(
                 policy.check(None, site, host, from_client),

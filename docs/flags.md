@@ -65,9 +65,9 @@ grant access, and forwarded headers never add trusted origins. Reverse proxies s
 header; the one exception is a sign-in proxy that sends `localhost`
 [to a Unix socket](proxy-auth.md#same-machine-a-unix-socket). A browser may omit `Origin` on same-origin polling
 requests; these require both `Sec-Fetch-Site: same-origin` and a Host matching a configured origin's host and port.
-Browsers send `Sec-Fetch-Site` only to HTTPS and localhost; without it, the request needs the `X-WeTTY-Client` header
-that WeTTY's own page sends, and the same Host check applies. Rewriting Host to an internal backend name will prevent
-this missing-Origin polling fallback from working.
+Browsers send `Sec-Fetch-Site` only to HTTPS and localhost. Without it, the request needs the `X-WeTTY-Client` header
+that WeTTY's own page sends, and a Host matching a configured `http://` origin. Rewriting Host to an internal backend
+name will prevent this missing-Origin polling fallback from working.
 
 ### Allow connections without an Origin header
 
