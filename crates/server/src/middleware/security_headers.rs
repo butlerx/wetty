@@ -1,5 +1,4 @@
-//! The headers every page carries: helmet's defaults, as the TypeScript server set them,
-//! but for `Referrer-Policy`.
+//! The headers every page carries: helmet's defaults, as the TypeScript server set them.
 
 use std::sync::Arc;
 
@@ -41,10 +40,8 @@ const FIXED: [(HeaderName, HeaderValue); 9] = [
         HeaderValue::from_static("?1"),
     ),
     (
-        // The origin guard trusts a `Referer`. With this policy a link to
-        // another site, which may redirect back, never carries one.
         header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("no-referrer-when-downgrade"),
     ),
     (
         header::X_CONTENT_TYPE_OPTIONS,

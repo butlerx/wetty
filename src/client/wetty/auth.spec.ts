@@ -72,6 +72,7 @@ describe('visit authentication', () => {
     expect(calls.map(({ path }) => path)).to.deep.equal(['/wetty/auth/login', '/wetty/backend']);
     expect(calls[0].init?.body).to.equal(undefined);
     expect(new Headers(calls[1].init?.headers).get('Authorization')).to.equal('Bearer memory-only');
+    expect(new Headers(calls[1].init?.headers).get('X-WeTTY-Client')).to.equal('1');
     expect(calls.every(({ init }) => init?.cache === 'no-store' && init.credentials === 'same-origin')).to.equal(true);
     expect(storageGet.called || storageSet.called).to.equal(false);
     expect(document.cookie).to.equal('old=unrelated');

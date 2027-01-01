@@ -83,7 +83,10 @@ async fn pages_carry_the_security_headers() {
     let headers = response.headers();
     assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert_eq!(headers[header::REFERRER_POLICY], "same-origin");
+    assert_eq!(
+        headers[header::REFERRER_POLICY],
+        "no-referrer-when-downgrade"
+    );
     let csp = headers[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .expect("ascii");
@@ -120,23 +123,39 @@ async fn http2_requests_are_known_by_their_authority() {
 
 /// Over plain HTTP, browsers send `Sec-Fetch-Site` only to localhost.
 #[tokio::test]
-async fn a_plain_http_event_stream_is_known_by_its_referer() {
-    for (referer, status) in [
-        (Some("http://localhost:3000/"), StatusCode::OK),
-        (Some("http://evil.example.com/"), StatusCode::FORBIDDEN),
-        (None, StatusCode::FORBIDDEN),
+async fn a_plain_http_event_stream_is_known_by_the_clients_header() {
+    for (name, value, status) in [
+        ("x-wetty-client", "1", StatusCode::OK),
+        ("accept", "text/event-stream", StatusCode::FORBIDDEN),
+        ("referer", "http://localhost:3000/", StatusCode::FORBIDDEN),
     ] {
-        let request = Request::get("/events?page=%2F").header(header::HOST, "localhost:3000");
-        let request = match referer {
-            Some(referer) => request.header(header::REFERER, referer),
-            None => request,
-        };
-        let response = app("/")
-            .oneshot(request.body(Body::empty()).expect("request"))
-            .await
-            .expect("infallible");
-        assert_eq!(response.status(), status, "{referer:?}");
+        let request = Request::get("/events?page=%2F")
+            .header(header::HOST, "localhost:3000")
+            .header(name, value)
+            .body(Body::empty())
+            .expect("request");
+        let response = app("/").oneshot(request).await.expect("infallible");
+        assert_eq!(response.status(), status, "{name}");
     }
+}
+
+/// Another site's script may send the client's header only after a preflight.
+#[tokio::test]
+async fn a_preflight_for_the_clients_header_is_never_granted() {
+    let request = Request::options("/events")
+        .header(header::HOST, "localhost:3000")
+        .header(header::ORIGIN, "http://evil.example.com")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-wetty-client")
+        .body(Body::empty())
+        .expect("request");
+    let response = app("/").oneshot(request).await.expect("infallible");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
 }
 
 #[tokio::test]

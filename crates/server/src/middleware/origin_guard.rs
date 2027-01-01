@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use http::StatusCode;
-use http::header::{ORIGIN, REFERER};
+use http::header::ORIGIN;
 
 use super::browser_host::browser_host;
 use crate::config::server::OriginRefusal;
@@ -16,6 +16,9 @@ use crate::routes::terminals;
 use crate::state::AppState;
 
 const SEC_FETCH_SITE: &str = "sec-fetch-site";
+/// What `WeTTY`'s client adds to its requests: `CLIENT_HEADER` in
+/// `src/protocol/messages.ts`.
+const CLIENT_HEADER: &str = "x-wetty-client";
 
 /// The origin policy, and the terminal paths it guards.
 #[derive(Debug, Clone)]
@@ -60,7 +63,7 @@ pub async fn check(State(state): State<Arc<AppState>>, request: Request, next: N
         header(ORIGIN.as_str()),
         header(SEC_FETCH_SITE),
         browser_host(state.auth().config(), request.uri(), headers),
-        header(REFERER.as_str()),
+        headers.contains_key(CLIENT_HEADER),
     ) {
         Ok(()) => next.run(request).await,
         Err(refusal) => {
