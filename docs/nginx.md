@@ -32,6 +32,13 @@ location ^~ /wetty {
 }
 ```
 
+To have browsers use only HTTPS for your site, also add this to the HTTPS `server` block around that location. WeTTY
+doesn't send it behind a proxy; see [HTTPS](./https.md#strict-transport-security) before you turn it on.
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+```
+
 **Important:** Use `proxy_set_header Connection "upgrade";` (a literal string), **not**
 `proxy_set_header Connection $connection_upgrade;`. The variable form requires a `map` block in your `http` context.
 Without that map directive, nginx sends an empty `Connection` header which breaks WebSocket connections and prevents

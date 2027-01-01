@@ -18,3 +18,17 @@ If you don't have SSL certificates from a CA you can create a self signed certif
 ```bash
 openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 30000 -nodes
 ```
+
+## Strict-Transport-Security
+
+This header tells browsers to use only HTTPS for your site. WeTTY sends it only when it serves HTTPS itself, with
+`--ssl-key` and `--ssl-cert`. Versions 5.1.1 and older also sent it behind a proxy. To keep that, add it in the proxy's
+HTTPS server:
+
+| Proxy                      | Setting                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| nginx                      | `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;` |
+| Apache, with `mod_headers` | `Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"`  |
+
+These are the values WeTTY sends. Browsers remember them for a year, and `includeSubDomains` covers every subdomain of
+the host, so leave it out if any of them still needs plain HTTP.
