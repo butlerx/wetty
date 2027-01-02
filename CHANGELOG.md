@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.2.1](https://github.com/butlerx/wetty/compare/v5.2.0...v5.2.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **server:** bound the output a browser leaves unread ([86afa47](https://github.com/butlerx/wetty/commit/86afa4748528cde6cacf363c2f1f05b832cc9b6c))
+* **server:** refuse a Remote-User header that names no usable account ([e13e413](https://github.com/butlerx/wetty/commit/e13e413a9b9511bc8b7fa449d01833074223f22c))
+
 ## [5.2.0](https://github.com/butlerx/wetty/compare/v5.1.1...v5.2.0) (2027-01-02)
 
 
