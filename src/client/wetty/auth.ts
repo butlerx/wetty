@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file -- credential owner and its typed authentication error */
+import { CLIENT_HEADER } from '../../protocol/messages';
 import { responseError } from './errors';
 
 export interface LoginResult {
@@ -76,6 +77,7 @@ export class VisitAuth {
     this.#requests.add(controller);
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${this.#token}`);
+    headers.set(CLIENT_HEADER, '1');
     try {
       const response = await this.fetcher(`${this.base}${path}`, {
         ...init,

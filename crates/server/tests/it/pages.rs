@@ -29,7 +29,11 @@ fn app_with(server: &ServerConfig) -> axum::Router {
             server.assets,
             AuthMode::Disabled,
         ))
-        .origin_guard(OriginGuard::new(server.origins.clone(), &server.base))
+        .origin_guard(OriginGuard::new(
+            server.origins.clone(),
+            &server.base,
+            false,
+        ))
         .security_headers(SecurityHeaders::new(&server.framing, false))
         .metrics(wetty_server::metrics::install().expect("metrics recorder"))
         .terminals(Terminals::new(
@@ -93,6 +97,68 @@ async fn pages_carry_the_security_headers() {
     assert!(
         csp.contains("connect-src 'self' ws://localhost:3000"),
         "{csp}"
+    );
+}
+
+/// A same-origin request as HTTP/2 delivers it: the host is in the URI, and
+/// there is no `Host` header.
+async fn get_http2(uri: &str) -> http::Response<Body> {
+    let request = Request::get(uri)
+        .version(http::Version::HTTP_2)
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::empty())
+        .expect("request");
+    app("/").oneshot(request).await.expect("infallible")
+}
+
+#[tokio::test]
+async fn http2_requests_are_known_by_their_authority() {
+    let page = get_http2("https://localhost:3000/").await;
+    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("ascii");
+    assert!(csp.ends_with("ws://localhost:3000"), "{csp}");
+
+    let allowed = get_http2("https://localhost:3000/events?page=%2F").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let refused = get_http2("https://evil.example.com/events?page=%2F").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
+/// Over plain HTTP, browsers send `Sec-Fetch-Site` only to localhost.
+#[tokio::test]
+async fn a_plain_http_event_stream_is_known_by_the_clients_header() {
+    for (name, value, status) in [
+        ("x-wetty-client", "1", StatusCode::OK),
+        ("accept", "text/event-stream", StatusCode::FORBIDDEN),
+        ("referer", "http://localhost:3000/", StatusCode::FORBIDDEN),
+    ] {
+        let request = Request::get("/events?page=%2F")
+            .header(header::HOST, "localhost:3000")
+            .header(name, value)
+            .body(Body::empty())
+            .expect("request");
+        let response = app("/").oneshot(request).await.expect("infallible");
+        assert_eq!(response.status(), status, "{name}");
+    }
+}
+
+/// Another site's script may send the client's header only after a preflight.
+#[tokio::test]
+async fn a_preflight_for_the_clients_header_is_never_granted() {
+    let request = Request::options("/events")
+        .header(header::HOST, "localhost:3000")
+        .header(header::ORIGIN, "http://evil.example.com")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-wetty-client")
+        .body(Body::empty())
+        .expect("request");
+    let response = app("/").oneshot(request).await.expect("infallible");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
 }
 

@@ -8,6 +8,7 @@
  * {@link ServerToClientEvents} and emits {@link ClientToServerEvents}.
  */
 import {
+  CLIENT_HEADER,
   type ClientControl,
   type ClientToServerEvents,
   inputBytes,
@@ -42,7 +43,7 @@ export const AUTH_REQUIRED = 'Authentication required';
 /** One request was refused, such as for its origin; the visit is still signed in. */
 export const REQUEST_REFUSED = 'The server refused this request';
 /** The server answered the request for an event stream with something else. */
-const UNREACHABLE = 'Cannot reach the terminal';
+export const UNREACHABLE = 'Cannot reach the terminal';
 /** The server has no such session any more. */
 const SESSION_ENDED = 'Session ended';
 /** What the server closes a WebSocket with after the program ended. */
@@ -62,8 +63,10 @@ export function isDropped(reason: string | undefined): boolean {
 export interface TransportEnvironment {
   location: Pick<Location, 'protocol' | 'host' | 'pathname' | 'search'>;
   WebSocket: { new (url: string, protocols?: string[]): WebSocket; readonly OPEN: number };
-  EventSource: new (url: string) => EventSource;
-  fetch: (url: string, init: RequestInit) => Promise<Pick<Response, 'status'> & Partial<Pick<Response, 'body'>>>;
+  fetch: (
+    url: string,
+    init: RequestInit,
+  ) => Promise<Pick<Response, 'status'> & Partial<Pick<Response, 'body' | 'headers'>>>;
   setTimeout: (callback: () => void, ms: number) => unknown;
   clearTimeout: (handle: unknown) => void;
 }
@@ -118,21 +121,15 @@ export class EventStreamParser {
   constructor(private readonly dispatch: (event: string, data: string) => void) {}
 
   push(chunk: string): void {
-    for (const character of chunk) {
-      if (this.#skipLF) {
-        this.#skipLF = false;
-        if (character === '\n') {
-          // eslint-disable-next-line no-continue -- the LF belongs to the preceding CR
-          continue;
-        }
-      }
-      if (character === '\r' || character === '\n') {
-        this.line(this.#line);
-        this.#line = '';
-        this.#skipLF = character === '\r';
-      } else {
-        this.#line += character;
-      }
+    if (chunk === '') return;
+    // An LF here belongs to the CR that ended the last chunk.
+    const text = this.#skipLF && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+    this.#skipLF = chunk.endsWith('\r');
+    const [first, ...others] = text.split(/\r\n|\r|\n/);
+    this.#line += first;
+    for (const next of others) {
+      this.line(this.#line);
+      this.#line = next;
     }
   }
 
@@ -271,10 +268,8 @@ function openEventStream(
   options: ConnectionOptions,
 ): Channel {
   const abort = new AbortController();
-  const source =
-    options.token === undefined
-      ? new env.EventSource(`${base}/events${connectionQuery(env.location, options)}`)
-      : undefined;
+  const authorization: Record<string, string> =
+    options.token === undefined ? {} : { Authorization: `Bearer ${options.token}` };
   const queue: Outgoing[] = [];
   let token: string | undefined;
   let posting = false;
@@ -284,7 +279,6 @@ function openEventStream(
   function fail(reason: string): void {
     if (closed) return;
     closed = true;
-    source?.close();
     abort.abort();
     queue.length = 0;
     handlers.close(reason, token !== undefined);
@@ -311,54 +305,45 @@ function openEventStream(
     }
   }
 
-  if (source !== undefined) {
-    for (const type of ['session', 'data', 'expired', ...serverControlTypes]) {
-      source.addEventListener(type, (event: MessageEvent<string>) => {
-        receive(type, event.data);
+  // Not an EventSource: it can't send the headers, and reconnects into a new session.
+  void (async () => {
+    try {
+      const response = await env.fetch(`${base}/events${connectionQuery(env.location, options)}`, {
+        headers: { ...authorization, [CLIENT_HEADER]: '1', Accept: 'text/event-stream' },
+        cache: 'no-store',
+        credentials: 'same-origin',
+        signal: abort.signal,
       });
-    }
-    // Native EventSource reconnects into a new session; stop instead.
-    source.addEventListener('error', () => {
-      fail(token === undefined ? UNREACHABLE : 'Connection lost');
-    });
-  } else {
-    void (async () => {
-      try {
-        const response = await env.fetch(`${base}/events${connectionQuery(env.location, options)}`, {
-          headers: { Authorization: `Bearer ${options.token ?? ''}`, Accept: 'text/event-stream' },
-          cache: 'no-store',
-          credentials: 'same-origin',
-          signal: abort.signal,
-        });
-        if (isClosed()) return;
-        if (response.status === 401 || response.status === 403) {
-          fail(response.status === 401 ? AUTH_REQUIRED : REQUEST_REFUSED);
-          return;
-        }
-        if (response.status !== 200 || response.body == null) {
-          fail(UNREACHABLE);
-          return;
-        }
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        const parser = new EventStreamParser(receive);
-        try {
-          while (!isClosed()) {
-            // eslint-disable-next-line no-await-in-loop -- consume ordered stream chunks with backpressure
-            const { value, done } = await reader.read();
-            if (done) break;
-            parser.push(decoder.decode(value, { stream: true }));
-          }
-          parser.push(decoder.decode());
-        } finally {
-          reader.releaseLock();
-        }
-        fail(token === undefined ? UNREACHABLE : 'Connection lost');
-      } catch {
-        if (!isClosed()) fail('Connection lost');
+      if (isClosed()) return;
+      if (response.status === 401 || response.status === 403) {
+        fail(response.status === 401 ? AUTH_REQUIRED : REQUEST_REFUSED);
+        return;
       }
-    })();
-  }
+      // A proxy may answer with a page of its own, such as a sign-in form.
+      const type = response.headers?.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+      if (response.status !== 200 || response.body == null || type !== 'text/event-stream') {
+        fail(UNREACHABLE);
+        return;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = new EventStreamParser(receive);
+      try {
+        while (!isClosed()) {
+          // eslint-disable-next-line no-await-in-loop -- consume ordered stream chunks with backpressure
+          const { value, done } = await reader.read();
+          if (done) break;
+          parser.push(decoder.decode(value, { stream: true }));
+        }
+        parser.push(decoder.decode());
+      } finally {
+        reader.releaseLock();
+      }
+      fail(token === undefined ? UNREACHABLE : 'Connection lost');
+    } catch {
+      if (!isClosed()) fail('Connection lost');
+    }
+  })();
 
   /** The next message to POST: input typed meanwhile goes as one. */
   function take(): Outgoing | undefined {
@@ -395,7 +380,7 @@ function openEventStream(
         cache: 'no-store',
         signal: abort.signal,
         headers: {
-          ...(options.token === undefined ? {} : { Authorization: `Bearer ${options.token}` }),
+          ...authorization,
           [SESSION_HEADER]: token,
           'Content-Type': message.kind === 'input' ? 'application/octet-stream' : 'application/json',
         },
@@ -436,7 +421,6 @@ function openEventStream(
     },
     close() {
       closed = true;
-      source?.close();
       abort.abort();
       queue.length = 0;
     },
@@ -525,7 +509,6 @@ export function browserEnvironment(): TransportEnvironment {
   return {
     location: window.location,
     WebSocket: window.WebSocket,
-    EventSource: window.EventSource,
     fetch: (url, init) => window.fetch(url, init),
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (handle) => {

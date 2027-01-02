@@ -149,6 +149,7 @@ pub async fn start(config: StartConfig) -> Result<Running, Error> {
         .origin_guard(middleware::OriginGuard::new(
             server.origins.clone(),
             &server.base,
+            server.tls.is_some(),
         ))
         .security_headers(middleware::SecurityHeaders::new(
             &server.framing,

@@ -1,8 +1,8 @@
 //! The host the browser asked for, whatever the proxy put in `Host`.
 
-use http::HeaderMap;
 use http::header::HOST;
 use http::uri::Authority;
+use http::{HeaderMap, Uri};
 
 use crate::config::{AuthConfig, AuthMode, ProxyPeers};
 
@@ -11,10 +11,19 @@ const X_FORWARDED_HOST: &str = "x-forwarded-host";
 /// `Host`, or `X-Forwarded-Host` from a trusted proxy that sends `localhost`
 /// for every Unix socket, as Tailscale Serve does.
 ///
+/// HTTP/2 has no `Host`: browsers send `:authority`, which ends up in `uri`.
+///
 /// Only the sign-in proxy can open the socket, and a proxy that keeps the
 /// browser's `Host` is never overridden.
-pub(super) fn browser_host<'a>(auth: &AuthConfig, headers: &'a HeaderMap) -> Option<&'a str> {
-    let host = headers.get(HOST)?.to_str().ok()?;
+pub(super) fn browser_host<'a>(
+    auth: &AuthConfig,
+    uri: &'a Uri,
+    headers: &'a HeaderMap,
+) -> Option<&'a str> {
+    let host = match headers.get(HOST) {
+        Some(host) => host.to_str().ok()?,
+        None => uri.authority()?.as_str(),
+    };
     let rewritten = auth.mode == AuthMode::Proxy
         && auth.proxy_peers == ProxyPeers::UnixSocket
         && host == "localhost";
@@ -57,7 +66,7 @@ mod tests {
                 HeaderValue::from_static(value),
             )
         }));
-        browser_host(&auth, &headers).map(str::to_owned)
+        browser_host(&auth, &Uri::from_static("/"), &headers).map(str::to_owned)
     }
 
     #[test]
@@ -76,6 +85,23 @@ mod tests {
         ] {
             assert_eq!(seen(mode, peers, sent).as_deref(), Some(sent));
         }
+    }
+
+    #[test]
+    fn http2_names_the_host_in_the_uri() {
+        let auth = AuthConfig::default();
+        let uri = Uri::from_static("https://wetty.example.com:8443/events");
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            browser_host(&auth, &uri, &headers),
+            Some("wetty.example.com:8443")
+        );
+        assert_eq!(browser_host(&auth, &Uri::from_static("/"), &headers), None);
+        headers.insert(HOST, HeaderValue::from_static("other.example.com"));
+        assert_eq!(
+            browser_host(&auth, &uri, &headers),
+            Some("other.example.com")
+        );
     }
 
     #[test]

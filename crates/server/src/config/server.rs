@@ -225,7 +225,9 @@ impl OriginPolicy {
             .collect()
     }
 
-    /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`.
+    /// Decides a terminal request from its `Origin`, `Sec-Fetch-Site` and `Host`,
+    /// and whether it has the header only `WeTTY`'s own client sends, and isn't
+    /// known to come over HTTPS.
     ///
     /// # Errors
     /// [`OriginRefusal`] when the request may not open a terminal.
@@ -234,6 +236,7 @@ impl OriginPolicy {
         origin: Option<&str>,
         fetch_site: Option<&str>,
         host: Option<&str>,
+        from_http_client: bool,
     ) -> Result<(), OriginRefusal> {
         match origin {
             Some(origin) => Origin::parse(origin)
@@ -243,16 +246,27 @@ impl OriginPolicy {
                 .ok_or(OriginRefusal::NotAllowed),
             None if self.missing == MissingOrigin::Allow => Ok(()),
             // Browsers can omit Origin on same-origin polling. DNS rebinding is also
-            // same-origin, so Fetch Metadata alone isn't enough: pin the Host to the
+            // same-origin, so nothing here is enough alone: pin the Host to the
             // configured origins rather than trust any Host.
-            None => (fetch_site == Some("same-origin")
-                && host.is_some_and(|host| self.allows_host(host)))
-            .then_some(())
-            .ok_or(OriginRefusal::Missing),
+            None => host
+                .is_some_and(|host| match fetch_site {
+                    Some(site) => {
+                        site == "same-origin" && self.allows_host(host, &["http", "https"])
+                    }
+                    // Over plain HTTP, browsers send Fetch Metadata only to
+                    // localhost, so the client's header stands in. Links, redirects
+                    // and forms can't set one, and another site's script needs a
+                    // CORS preflight that WeTTY never grants. The page is on plain
+                    // HTTP, so an HTTPS origin doesn't allow it.
+                    None => from_http_client && self.allows_host(host, &["http"]),
+                })
+                .then_some(())
+                .ok_or(OriginRefusal::Missing),
         }
     }
 
-    fn allows_host(&self, host: &str) -> bool {
+    /// Whether an origin with one of `schemes` is configured for `host`.
+    fn allows_host(&self, host: &str, schemes: &[&str]) -> bool {
         // Host is an authority, not a URL: reject paths even though Origin accepts
         // a trailing slash. A proxy's backend scheme needn't be the browser's.
         if host.parse::<http::uri::Authority>().is_err() {
@@ -260,7 +274,7 @@ impl OriginPolicy {
         }
         // Each scheme normalizes only its own default port; non-default ports
         // still have to match an explicitly configured origin.
-        ["http", "https"].iter().any(|scheme| {
+        schemes.iter().any(|scheme| {
             Origin::parse(&format!("{scheme}://{host}"))
                 .is_ok_and(|origin| self.origins.contains(&origin))
         })
@@ -388,7 +402,11 @@ mod tests {
             "http://127.0.0.1:3000",
             "http://[::1]:3000",
         ] {
-            assert_eq!(policy.check(Some(origin), None, None), Ok(()), "{origin}");
+            assert_eq!(
+                policy.check(Some(origin), None, None, false),
+                Ok(()),
+                "{origin}"
+            );
         }
         for origin in [
             "http://evil.example:3000",
@@ -396,7 +414,7 @@ mod tests {
             "https://localhost:3000",
         ] {
             assert_eq!(
-                policy.check(Some(origin), None, None),
+                policy.check(Some(origin), None, None, false),
                 Err(OriginRefusal::NotAllowed),
                 "{origin}"
             );
@@ -408,18 +426,47 @@ mod tests {
     }
 
     #[test]
+    fn without_fetch_metadata_the_client_must_name_itself_to_an_allowed_host() {
+        let policy = OriginPolicy::new(
+            ["http://192.168.1.78:3030", "https://wetty.example.com"],
+            MissingOrigin::SameOriginOnly,
+        )
+        .expect("valid policy");
+        let host = Some("192.168.1.78:3030");
+        assert_eq!(policy.check(None, None, host, true), Ok(()));
+        for (site, host, from_http_client) in [
+            (None, host, false),
+            (None, None, true),
+            (None, Some("rebound.evil.example:3030"), true),
+            (Some("cross-site"), host, true),
+            // Only its HTTPS origin is allowed, and that page sends Fetch Metadata.
+            (None, Some("wetty.example.com"), true),
+        ] {
+            assert_eq!(
+                policy.check(None, site, host, from_http_client),
+                Err(OriginRefusal::Missing),
+                "{site:?} {host:?} {from_http_client}"
+            );
+        }
+        assert_eq!(
+            policy.check(Some("http://evil.example"), None, host, true),
+            Err(OriginRefusal::NotAllowed)
+        );
+    }
+
+    #[test]
     fn listed_origins_are_allowed_in_any_case() {
         let policy = policy(MissingOrigin::SameOriginOnly);
         assert_eq!(
-            policy.check(Some("https://wetty.example.com"), None, None),
+            policy.check(Some("https://wetty.example.com"), None, None, false),
             Ok(())
         );
         assert_eq!(
-            policy.check(Some("HTTPS://WETTY.example.com"), None, None),
+            policy.check(Some("HTTPS://WETTY.example.com"), None, None, false),
             Ok(())
         );
         assert_eq!(
-            policy.check(Some("http://localhost:3000"), None, None),
+            policy.check(Some("http://localhost:3000"), None, None, false),
             Ok(())
         );
     }
@@ -436,7 +483,7 @@ mod tests {
             "https://user@wetty.example.com",
         ] {
             assert_eq!(
-                policy.check(Some(origin), None, None),
+                policy.check(Some(origin), None, None, false),
                 Err(OriginRefusal::NotAllowed),
                 "{origin}"
             );
@@ -447,27 +494,32 @@ mod tests {
     fn a_missing_origin_needs_same_origin_fetch_metadata_and_an_allowed_host() {
         let policy = policy(MissingOrigin::SameOriginOnly);
         assert_eq!(
-            policy.check(None, Some("same-origin"), Some("localhost:3000")),
+            policy.check(None, Some("same-origin"), Some("localhost:3000"), false),
             Ok(())
         );
         assert_eq!(
-            policy.check(None, Some("same-origin"), Some("Wetty.Example.com")),
+            policy.check(None, Some("same-origin"), Some("Wetty.Example.com"), false),
             Ok(())
         );
         assert_eq!(
-            policy.check(None, Some("same-origin"), Some("rebound.attacker.com")),
+            policy.check(
+                None,
+                Some("same-origin"),
+                Some("rebound.attacker.com"),
+                false
+            ),
             Err(OriginRefusal::Missing)
         );
         assert_eq!(
-            policy.check(None, Some("cross-site"), Some("localhost:3000")),
+            policy.check(None, Some("cross-site"), Some("localhost:3000"), false),
             Err(OriginRefusal::Missing)
         );
         assert_eq!(
-            policy.check(None, None, Some("localhost:3000")),
+            policy.check(None, None, Some("localhost:3000"), false),
             Err(OriginRefusal::Missing)
         );
         assert_eq!(
-            policy.check(None, Some("same-origin"), None),
+            policy.check(None, Some("same-origin"), None, false),
             Err(OriginRefusal::Missing)
         );
     }
@@ -487,20 +539,20 @@ mod tests {
             let policy =
                 OriginPolicy::new([origin], MissingOrigin::SameOriginOnly).expect("valid policy");
             assert_eq!(
-                policy.check(None, Some("same-origin"), Some(host)),
+                policy.check(None, Some("same-origin"), Some(host), false),
                 Ok(()),
                 "{origin} with Host {host}"
             );
             for fetch_site in [None, Some("same-site"), Some("cross-site"), Some("none")] {
                 assert_eq!(
-                    policy.check(None, fetch_site, Some(host)),
+                    policy.check(None, fetch_site, Some(host), false),
                     Err(OriginRefusal::Missing),
                     "{origin} with Host {host} and Fetch Metadata {fetch_site:?}"
                 );
             }
             for origin in ["null", "https://evil.example.com"] {
                 assert_eq!(
-                    policy.check(Some(origin), Some("same-origin"), Some(host)),
+                    policy.check(Some(origin), Some("same-origin"), Some(host), false),
                     Err(OriginRefusal::NotAllowed),
                     "{origin} with Host {host}"
                 );
@@ -524,7 +576,7 @@ mod tests {
             let policy =
                 OriginPolicy::new([origin], MissingOrigin::SameOriginOnly).expect("valid policy");
             assert_eq!(
-                policy.check(None, Some("same-origin"), Some(host)),
+                policy.check(None, Some("same-origin"), Some(host), false),
                 Err(OriginRefusal::Missing),
                 "{origin} with Host {host}"
             );
@@ -548,7 +600,7 @@ mod tests {
             "wetty.example.com:65536",
         ] {
             assert_eq!(
-                policy.check(None, Some("same-origin"), Some(host)),
+                policy.check(None, Some("same-origin"), Some(host), false),
                 Err(OriginRefusal::Missing),
                 "Host {host:?}"
             );
@@ -557,6 +609,9 @@ mod tests {
 
     #[test]
     fn a_missing_origin_is_allowed_when_configured() {
-        assert_eq!(policy(MissingOrigin::Allow).check(None, None, None), Ok(()));
+        assert_eq!(
+            policy(MissingOrigin::Allow).check(None, None, None, false),
+            Ok(())
+        );
     }
 }

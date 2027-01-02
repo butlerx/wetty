@@ -31,6 +31,13 @@ export const serverControlTypes = ['login', 'logout'] as const satisfies ServerC
 /** The header naming an event-stream session in its POSTs. */
 export const SESSION_HEADER = 'X-WeTTY-Session';
 
+/**
+ * The header saying a request comes from WeTTY's own page: browsers leave both
+ * `Origin` and `Sec-Fetch-Site` out of a GET over plain HTTP. Another site can't
+ * send it without a CORS preflight, which the server never grants.
+ */
+export const CLIENT_HEADER = 'X-WeTTY-Client';
+
 /** The most terminal input the server takes in one message. */
 export const MAX_INPUT_BYTES = 1_000_000;
 

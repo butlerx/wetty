@@ -63,9 +63,20 @@ strings, fragments or wildcards. The base path is not part of the origin.
 Only configured (or, with none, loopback) origins are trusted. Matching request `Host` and `Origin` headers does not
 grant access, and forwarded headers never add trusted origins. Reverse proxies should preserve the browser-facing `Host`
 header; the one exception is a sign-in proxy that sends `localhost`
-[to a Unix socket](proxy-auth.md#same-machine-a-unix-socket). A browser may omit `Origin` on same-origin polling
-requests; these require both `Sec-Fetch-Site: same-origin` and a Host matching a configured origin's host and port.
-Rewriting Host to an internal backend name will prevent this missing-Origin polling fallback from working.
+[to a Unix socket](proxy-auth.md#same-machine-a-unix-socket).
+
+### Same-origin requests without an Origin header
+
+Browsers leave `Origin` out of some requests a page makes to its own server, such as opening the event stream. By
+default, WeTTY accepts a request without `Origin` in only two cases:
+
+| The request has                                                                  | `Host` must match                           | Used by                                              |
+| -------------------------------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------- |
+| `Sec-Fetch-Site: same-origin`                                                    | A configured `http://` or `https://` origin | Pages on HTTPS or localhost                          |
+| No `Sec-Fetch-Site`, but the `X-WeTTY-Client` header that WeTTY's own page sends | A configured `http://` origin               | Pages on plain HTTP elsewhere, such as a LAN address |
+
+The second case never applies when WeTTY serves HTTPS itself, or when a proxy sends `X-Forwarded-Proto: https`. Any
+other value of `Sec-Fetch-Site` is refused. A proxy that rewrites `Host` to an internal backend name breaks both cases.
 
 ### Allow connections without an Origin header
 
