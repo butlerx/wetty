@@ -1,7 +1,10 @@
 //! Asking the browser for what a login needs: a username when nothing else names
 //! one, then the SSH server's passwords, codes and passphrases.
 
+use std::time::Duration;
+
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 use super::{Client, Incoming};
 use crate::models::{ClientEvent, Dimensions, SessionEnd};
@@ -12,6 +15,11 @@ use crate::services::commands::escape_username;
 const MAX_USERNAME: usize = 256;
 /// The longest answer to an SSH server's prompt, in characters.
 const MAX_ANSWER: usize = 1024;
+/// The most input taken while asking for one thing, in bytes. Deleted characters
+/// count too: each is echoed, whether or not it stays in the answer.
+const MAX_TYPED: usize = 16 * 1024;
+/// How long the visitor may take over a username, however often it is asked for.
+const USERNAME_TIMEOUT: Duration = Duration::from_secs(600);
 /// The most input kept from before the terminal opened, in bytes.
 const MAX_EARLY_INPUT: usize = 4096;
 const PROMPT: &str = "Enter your username: ";
@@ -21,7 +29,7 @@ const CTRL_C: &[u8] = b"\x03";
 /// one is asked for again, unless `optional`: the page's host then decides.
 ///
 /// # Errors
-/// As for [`ask`].
+/// As for [`ask`], and [`SessionEnd::LoginRejected`] after [`USERNAME_TIMEOUT`].
 pub async fn settle<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,
@@ -31,36 +39,46 @@ pub async fn settle<C: Client>(
     if let Some(user) = named.filter(|user| optional || !user.is_empty()) {
         return Ok(user);
     }
-    loop {
-        let user = escape_username(&ask(client, inbox).await?);
-        if optional || !user.is_empty() {
-            return Ok(user);
+    let asking = async {
+        let mut allowance = MAX_TYPED;
+        loop {
+            let user = escape_username(&ask(client, inbox, &mut allowance).await?);
+            if optional || !user.is_empty() {
+                return Ok(user);
+            }
         }
-    }
+    };
+    timeout(USERNAME_TIMEOUT, asking).await.unwrap_or_else(|_| {
+        client.logout(Some("No username was entered in time"));
+        Err(SessionEnd::LoginRejected)
+    })
 }
 
 /// Prompts for a username, echoing what is typed, until Enter.
 ///
 /// # Errors
 /// The [`SessionEnd`] if the browser leaves, presses Ctrl-C or Ctrl-D, or
-/// types more than [`MAX_USERNAME`] characters.
+/// types more than [`MAX_USERNAME`] characters or uses up the `allowance`.
 async fn ask<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,
+    allowance: &mut usize,
 ) -> Result<String, SessionEnd> {
     client
         .data(PROMPT)
         .map_err(|_| SessionEnd::SocketDisconnect)?;
-    read_line(client, inbox, true, MAX_USERNAME, &mut None).await
+    read_line(client, inbox, true, MAX_USERNAME, allowance, &mut None).await
 }
 
 /// Reads until Enter. What is typed is never logged, and is shown only if
-/// `echo` is set. The last resize seen is left in `dimensions`.
+/// `echo` is set. What is typed is taken from `allowance`, in bytes, and more
+/// than that ends the login. The last resize seen is left in `dimensions`.
 async fn read_line<C: Client>(
     client: &C,
     inbox: &mut mpsc::Receiver<Incoming>,
     echo: bool,
     limit: usize,
+    allowance: &mut usize,
     dimensions: &mut Option<Dimensions>,
 ) -> Result<String, SessionEnd> {
     let gone = |_| SessionEnd::SocketDisconnect;
@@ -69,6 +87,11 @@ async fn read_line<C: Client>(
         let text = match inbox.recv().await {
             None | Some(Incoming::Disconnected) => return Err(SessionEnd::SocketDisconnect),
             Some(Incoming::Event(ClientEvent::Input(bytes))) => {
+                let Some(left) = allowance.checked_sub(bytes.len()) else {
+                    tracing::warn!("too much input while asking for a login");
+                    return Err(SessionEnd::LoginRejected);
+                };
+                *allowance = left;
                 String::from_utf8_lossy(&bytes).into_owned()
             }
             Some(Incoming::Event(ClientEvent::Resize(size))) => {
@@ -180,6 +203,7 @@ impl<C: Client> Prompter for Visitor<'_, C> {
             self.inbox,
             echo,
             MAX_ANSWER,
+            &mut { MAX_TYPED },
             &mut self.early.dimensions,
         )
         .await
@@ -316,6 +340,30 @@ mod tests {
     #[tokio::test]
     async fn an_overlong_name_is_refused() {
         let (result, _) = type_keys(&[&"a".repeat(MAX_USERNAME + 1)]).await;
+        assert_eq!(result, Err(SessionEnd::LoginRejected));
+    }
+
+    #[tokio::test]
+    async fn typing_and_deleting_for_ever_is_refused() {
+        // Neither leaves anything in the name, and both are echoed.
+        for keys in ["x\u{7f}", "\r"] {
+            let message = keys.repeat(1024 / keys.len());
+            let (tx, mut rx) = mpsc::channel(64);
+            for _ in 0..=MAX_TYPED / message.len() {
+                tx.send(input(&message)).await.expect("queued");
+            }
+            let screen = Screen::default();
+            let result = settle(&screen, &mut rx, None, false).await;
+            assert_eq!(result, Err(SessionEnd::LoginRejected), "{keys:?}");
+            let echoed = screen.0.into_inner().expect("screen lock").len();
+            assert!(echoed <= 4 * MAX_TYPED, "{echoed} bytes for {keys:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_username_nobody_enters_is_not_waited_for_for_ever() {
+        let (_tx, mut rx) = mpsc::channel(1);
+        let result = settle(&Screen::default(), &mut rx, None, false).await;
         assert_eq!(result, Err(SessionEnd::LoginRejected));
     }
 

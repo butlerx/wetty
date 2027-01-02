@@ -335,7 +335,12 @@ mod events {
         Some((name?, data.join("\n")))
     }
 
-    async fn post(address: SocketAddr, path: &str, token: &str, body: &'static str) -> u16 {
+    async fn post(
+        address: SocketAddr,
+        path: &str,
+        token: &str,
+        body: impl Into<reqwest::Body>,
+    ) -> u16 {
         client()
             .post(format!("http://{address}{path}"))
             .header("origin", ORIGIN)
@@ -423,6 +428,25 @@ mod events {
             output.to_lowercase().contains("connection refused"),
             "{output}"
         );
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
+    async fn input_that_leaves_no_name_ends_the_session_instead_of_piling_up() {
+        let running = server(None).await;
+        let address = address(&running);
+        // The stream stays open, and nothing reads it past the token.
+        let opened = opened(open(address, ORIGIN).await).await;
+        let body = "x\u{7f}".repeat(4096);
+        let mut refused = false;
+        for _ in 0..50 {
+            if post(address, "/input", &opened.token, body.clone()).await == 404 {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(refused, "the session still takes input");
         running.trigger.fire();
     }
 

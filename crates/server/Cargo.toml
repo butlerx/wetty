@@ -52,7 +52,7 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 http-body-util    = "0.1"
 reqwest           = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rex-rs            = { version = "0.1", features = ["testing"] }
-tokio             = { version = "1", features = ["full"] }
+tokio             = { version = "1", features = ["full", "test-util"] }
 tokio-tungstenite = "0.30"
 
 # metrics-process samples the process only on these systems; elsewhere, such as

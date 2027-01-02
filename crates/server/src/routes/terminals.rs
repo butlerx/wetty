@@ -15,6 +15,7 @@ pub mod websocket;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -35,6 +36,11 @@ use crate::state::AppState;
 
 /// Messages waiting for a session. Past this a busy session drops them.
 const INBOX: usize = 256;
+
+/// The most terminal output waiting for one browser, in bytes. Flow control
+/// keeps a browser that reads well below this: it pauses the terminal at 2 MiB
+/// of UTF-16 units, at most 6 MiB as UTF-8, and little more is then under way.
+const MAX_QUEUED_OUTPUT: usize = 16 * 1024 * 1024;
 
 /// The paths a browser opens a terminal through, under the base path. The
 /// origin guard covers every one.
@@ -107,27 +113,72 @@ pub enum Outgoing {
 }
 
 /// The [`Client`] both transports hand a session: it queues what the session
-/// sends for the transport to deliver. Flow control already bounds the
-/// output in flight, so the queue needs no bound of its own.
+/// sends for the transport to deliver. Flow control relies on the browser's own
+/// acknowledgements, so the queue has a limit as well: a browser past it is
+/// treated as gone, which ends its session.
 #[derive(Debug)]
-struct Outbox(mpsc::UnboundedSender<Outgoing>);
+struct Outbox {
+    queue: mpsc::UnboundedSender<Outgoing>,
+    /// Bytes of output in the queue.
+    queued: Arc<AtomicUsize>,
+}
+
+/// The transport's end of an [`Outbox`].
+#[derive(Debug)]
+struct Outgoings {
+    queue: mpsc::UnboundedReceiver<Outgoing>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Outgoings {
+    /// The next thing to send; `None` once the session is over. Cancel safe.
+    async fn recv(&mut self) -> Option<Outgoing> {
+        let outgoing = self.queue.recv().await?;
+        if let Outgoing::Data(text) = &outgoing {
+            self.queued.fetch_sub(text.len(), Ordering::Relaxed);
+        }
+        Some(outgoing)
+    }
+}
+
+fn outbox() -> (Outbox, Outgoings) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let queued = Arc::new(AtomicUsize::new(0));
+    (
+        Outbox {
+            queue: sender,
+            queued: queued.clone(),
+        },
+        Outgoings {
+            queue: receiver,
+            queued,
+        },
+    )
+}
 
 impl Client for Outbox {
     fn data(&self, text: &str) -> Result<(), Gone> {
         if text.is_empty() {
             return Ok(());
         }
-        self.0
+        // Counted before it is queued, so the other end never takes off more
+        // than was added. Nothing is queued after a refusal: the session ends.
+        let queued = self.queued.fetch_add(text.len(), Ordering::Relaxed) + text.len();
+        if queued > MAX_QUEUED_OUTPUT {
+            tracing::warn!("the browser isn't reading its terminal's output; ending the session");
+            return Err(Gone);
+        }
+        self.queue
             .send(Outgoing::Data(text.to_owned()))
             .map_err(|_| Gone)
     }
 
     fn login(&self) -> Result<(), Gone> {
-        self.0.send(Outgoing::Login).map_err(|_| Gone)
+        self.queue.send(Outgoing::Login).map_err(|_| Gone)
     }
 
     fn logout(&self, reason: Option<&str>) {
-        let _ = self.0.send(Outgoing::Logout(reason.map(Into::into)));
+        let _ = self.queue.send(Outgoing::Logout(reason.map(Into::into)));
     }
 }
 
@@ -135,15 +186,15 @@ impl Client for Outbox {
 /// session sends back.
 struct Session {
     inbox: mpsc::Sender<Incoming>,
-    outbox: mpsc::UnboundedReceiver<Outgoing>,
+    outbox: Outgoings,
 }
 
 /// Starts a session for `connection` in the background.
 fn start(state: &AppState, connection: Connection) -> Session {
     let (inbox, events) = mpsc::channel(INBOX);
-    let (outbox, outgoing) = mpsc::unbounded_channel();
+    let (outbox, outgoing) = outbox();
     let sessions = state.sessions().clone();
-    tokio::spawn(async move { sessions.run(Outbox(outbox), connection, events).await });
+    tokio::spawn(async move { sessions.run(outbox, connection, events).await });
     Session {
         inbox,
         outbox: outgoing,
@@ -250,13 +301,28 @@ mod tests {
 
     #[tokio::test]
     async fn the_outbox_reports_a_gone_browser() {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let outbox = Outbox(tx);
+        let (outbox, rx) = outbox();
         outbox.data("hi").unwrap();
         outbox.data("").unwrap();
         drop(rx);
         assert!(outbox.data("lost").is_err());
         assert!(outbox.login().is_err());
+    }
+
+    #[tokio::test]
+    async fn output_nobody_reads_is_bounded_and_reading_it_makes_room() {
+        let (outbox, mut outgoing) = outbox();
+        let half = "a".repeat(MAX_QUEUED_OUTPUT / 2);
+        // Far more than the limit in all, but never at once.
+        for _ in 0..4 {
+            outbox.data(&half).expect("room");
+            outbox.data(&half).expect("room");
+            outgoing.recv().await.expect("queued");
+            outgoing.recv().await.expect("queued");
+        }
+        outbox.data(&half).expect("room");
+        outbox.data(&half).expect("room");
+        assert!(outbox.data("a").is_err());
     }
 
     #[test]
