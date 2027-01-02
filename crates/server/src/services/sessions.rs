@@ -333,7 +333,7 @@ mod tests {
     }
 
     async fn spawn(script: &str) -> Spawned {
-        Terminal::spawn(&format!("sh -c {}", shell_words::quote(script)), None)
+        Terminal::spawn(&format!("sh -c {}", commands::quote(script)), None)
             .await
             .expect("spawns")
     }

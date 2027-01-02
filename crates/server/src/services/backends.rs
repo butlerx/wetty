@@ -7,7 +7,6 @@ use std::net::IpAddr;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::models::{Dimensions, SessionEnd};
-use crate::services::commands::login_command;
 use crate::services::rex::{RexError, RexSetupError};
 use crate::services::terminals::{self, InputDropped, SpawnError};
 
@@ -74,8 +73,9 @@ impl Terminal {
         command: &str,
         remote_address: Option<IpAddr>,
     ) -> Result<Spawned, SpawnError> {
-        let args = login_command(command, remote_address)?;
-        terminals::Terminal::spawn(args).await.map(Into::into)
+        terminals::Terminal::spawn(command, remote_address)
+            .await
+            .map(Into::into)
     }
 
     #[must_use]

@@ -91,21 +91,13 @@ impl CommandConfig {
     }
 }
 
-/// Supply the peer address to system login. Only split configured local commands,
-/// never the peer address or a command destined for an SSH server.
-pub(crate) fn login_command(
-    command: &str,
-    remote_address: Option<IpAddr>,
-) -> Result<Vec<String>, shell_words::ParseError> {
-    if command == "login" {
-        let host = remote_address.map_or_else(
-            || "localhost".to_owned(),
-            |ip| ip.to_canonical().to_string(),
-        );
-        Ok(vec!["login".to_owned(), "-h".to_owned(), host])
-    } else {
-        shell_words::split(command)
-    }
+/// Pass the peer address to system login as a separate argument.
+pub(crate) fn login_command(remote_address: Option<IpAddr>) -> [String; 3] {
+    let host = remote_address.map_or_else(
+        || "localhost".to_owned(),
+        |ip| ip.to_canonical().to_string(),
+    );
+    ["login".to_owned(), "-h".to_owned(), host]
 }
 
 /// The SSH user from, in order: a `Remote-User` header, a `/ssh/<user>` page,
@@ -183,31 +175,14 @@ mod tests {
     #[test]
     fn local_logins_name_the_visitors_address() {
         let address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
-        assert_eq!(
-            login_command("login", Some(address)).expect("login"),
-            ["login", "-h", "10.0.0.7"]
-        );
+        assert_eq!(login_command(Some(address)), ["login", "-h", "10.0.0.7"]);
     }
 
     #[test]
     fn ipv4_mapped_addresses_are_shown_as_ipv4() {
         let mapped: IpAddr = "::ffff:192.168.1.5".parse().expect("valid address");
-        assert_eq!(
-            login_command("login", Some(mapped)).expect("login"),
-            vec!["login", "-h", "192.168.1.5"]
-        );
-        assert_eq!(
-            login_command("login", None).expect("login"),
-            vec!["login", "-h", "localhost"]
-        );
-    }
-
-    #[test]
-    fn custom_commands_split_quoted_arguments_without_expansion() {
-        let command = r#""/my shell" -l 'one two' three\ four "" ${HOME} ; *"#;
-        let args = login_command(command, None).expect("valid command");
-        assert_eq!(&args[..4], ["/my shell", "-l", "one two", "three four"]);
-        assert_eq!(&args[4..], ["", "${HOME}", ";", "*"]);
+        assert_eq!(login_command(Some(mapped)), ["login", "-h", "192.168.1.5"]);
+        assert_eq!(login_command(None), ["login", "-h", "localhost"]);
     }
 
     #[tokio::test]

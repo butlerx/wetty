@@ -4,15 +4,17 @@
 //! its output as decoded text. Dropping the [`Terminal`] ends the process:
 //! `SIGHUP`, then `SIGKILL` if it is still there after a grace period.
 
+mod command;
 mod decoder;
 mod gate;
 mod terminate;
 
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) use decoder::Utf8Decoder;
@@ -36,8 +38,8 @@ const INITIAL_SIZE: PtySize = PtySize {
 /// The terminal couldn't be started.
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
-    #[error("unmatched quote in the local command")]
-    Parse(#[from] shell_words::ParseError),
+    #[error("invalid local command: {0}")]
+    Parse(&'static str),
     #[error("the local command needs a program name")]
     EmptyCommand,
     #[error("couldn't open a pseudo-terminal")]
@@ -74,29 +76,26 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// Starts the program and arguments in `args` in a new PTY, in this process's
-    /// working directory and environment, with `TERM=xterm-256color`.
+    /// Starts system login or the configured local command in a new PTY.
     ///
     /// # Errors
     /// [`SpawnError`] when the PTY can't be opened or the command can't start.
-    pub async fn spawn(args: Vec<String>) -> Result<Spawned, SpawnError> {
-        tokio::task::spawn_blocking(move || Self::spawn_blocking(&args)).await?
+    pub async fn spawn(
+        command: &str,
+        remote_address: Option<IpAddr>,
+    ) -> Result<Spawned, SpawnError> {
+        let command = command.to_owned();
+        tokio::task::spawn_blocking(move || Self::spawn_blocking(&command, remote_address)).await?
     }
 
-    fn spawn_blocking(args: &[String]) -> Result<Spawned, SpawnError> {
-        let (program, arguments) = args
-            .split_first()
-            .filter(|(program, _)| !program.is_empty())
-            .ok_or(SpawnError::EmptyCommand)?;
+    fn spawn_blocking(
+        command: &str,
+        remote_address: Option<IpAddr>,
+    ) -> Result<Spawned, SpawnError> {
+        let command = command::build(command, remote_address)?;
         let pair = native_pty_system()
             .openpty(INITIAL_SIZE)
             .map_err(SpawnError::OpenPty)?;
-        let mut command = CommandBuilder::new(program);
-        command.args(arguments);
-        command.env("TERM", "xterm-256color");
-        if let Ok(cwd) = std::env::current_dir() {
-            command.cwd(cwd);
-        }
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -264,15 +263,66 @@ mod tests {
             terminal: _terminal,
             mut output,
             exit,
-        } = Terminal::spawn(vec![
-            "sh".into(),
-            "-c".into(),
-            "printf 'héllo\\n'; exit 3".into(),
-        ])
-        .await
-        .expect("spawns");
+        } = Terminal::spawn(r#"sh -c 'printf "héllo\n"; exit 3'"#, None)
+            .await
+            .expect("spawns");
         assert!(output_until(&mut output, "héllo").await.contains("héllo"));
         assert_eq!(exit.await.expect("exit code"), 3);
+    }
+
+    #[tokio::test]
+    async fn cleared_environment_still_finds_programs_and_respects_the_working_directory() {
+        let Spawned {
+            terminal: _terminal,
+            mut output,
+            exit,
+        } = Terminal::spawn(
+            r#"-i -C / MESSAGE='two words' sh -c 'printf "%s:%s:%s" "$PWD" "$MESSAGE" "$1"' sh ${TERM}"#,
+            None,
+        )
+        .await
+        .expect("spawns");
+        let expected = "/:two words:xterm-256color";
+        assert_eq!(output_until(&mut output, expected).await, expected);
+        assert_eq!(exit.await.expect("exit code"), 0);
+    }
+
+    #[tokio::test]
+    async fn local_commands_match_gnu_env_when_available() {
+        use std::process::Command;
+
+        let Some(env) = ["env", "genv"].into_iter().find(|name| {
+            Command::new(name)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.stdout.starts_with(b"env (GNU coreutils)"))
+        }) else {
+            return;
+        };
+        for text in [
+            r#"printf '<%s>' ${TERM} '${TERM}' \${TERM} a\_b "c\_d" '' *.rs | # end"#,
+            r#"-i -C / A=${TERM} /bin/sh -c 'printf "%s:%s:%s" "$PWD" "$A" "$TERM"'"#,
+            r#"-u TERM -- A='one two' /bin/sh -c 'printf "%s:%s" "$A" "$TERM"'"#,
+        ] {
+            let reference = Command::new(env)
+                .env("TERM", "xterm-256color")
+                .args(["-S", text])
+                .output()
+                .expect("GNU env");
+            assert!(reference.status.success(), "{text}");
+            let expected = String::from_utf8(reference.stdout).expect("UTF-8");
+            let Spawned {
+                terminal: _terminal,
+                mut output,
+                exit,
+            } = Terminal::spawn(text, None).await.expect("spawns");
+            assert_eq!(
+                output_until(&mut output, &expected).await,
+                expected,
+                "{text}"
+            );
+            assert_eq!(exit.await.expect("exit code"), 0);
+        }
     }
 
     #[tokio::test]
@@ -281,7 +331,7 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(vec!["cat".into()]).await.expect("spawns");
+        } = Terminal::spawn("cat", None).await.expect("spawns");
         terminal.write(b"ping\r".to_vec()).expect("queued");
         assert!(output_until(&mut output, "ping").await.contains("ping"));
     }
@@ -292,7 +342,7 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(vec!["sh".into()]).await.expect("spawns");
+        } = Terminal::spawn("sh", None).await.expect("spawns");
         terminal.resize(Dimensions {
             cols: 123,
             rows: 45,
@@ -307,13 +357,9 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(vec![
-            "sh".into(),
-            "-c".into(),
-            "trap '' HUP; echo ready; sleep 30".into(),
-        ])
-        .await
-        .expect("spawns");
+        } = Terminal::spawn(r#"sh -c 'trap "" HUP; echo ready; sleep 30'"#, None)
+            .await
+            .expect("spawns");
         // Only once the trap is set does this exercise the SIGKILL escalation.
         output_until(&mut output, "ready").await;
         let started = std::time::Instant::now();

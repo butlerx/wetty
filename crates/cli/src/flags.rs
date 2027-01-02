@@ -111,7 +111,7 @@ pub struct Flags {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["host", "port"])]
     socket: Option<String>,
     /// Local program and arguments or remote SSH command
-    #[arg(long, short)]
+    #[arg(long, short, allow_hyphen_values = true)]
     command: Option<String>,
 
     /// Allow any site to embed WeTTY in an iframe. Same origin only by
@@ -402,6 +402,18 @@ mod tests {
                 settings(args).expect("valid flags").force_ssh.value(),
                 value
             );
+        }
+    }
+
+    #[test]
+    fn a_local_command_can_start_with_env_options() {
+        for flag in ["--command", "-c"] {
+            for text in ["-i -C / sh", "--unset TERM sh"] {
+                let (settings, unknown) = unknown(&[flag, text, "--port", "1"]);
+                assert_eq!(settings.command.value().as_deref(), Some(text));
+                assert_eq!(settings.server.port, Setting::Set(1.0));
+                assert!(unknown.is_empty());
+            }
         }
     }
 
