@@ -103,7 +103,8 @@ WeTTY sees it.
   (`--ignore-environment`) to clear the environment, `-u NAME` (`--unset`) to remove a variable, `-C DIR` (`--chdir`) to
   change directory and `--` to end options. These changes apply only to the child process.
 - `${NAME}` expands before options and assignments take effect. Spaces in a value stay in one argument. Single quotes or
-  `\$` keep the dollar sign literal. Use `"${NAME}"` to keep an empty argument when the variable is empty or missing.
+  `\$` keep the dollar sign literal. An empty value keeps an empty argument. An unset variable only keeps an empty
+  argument when quoted as `"${NAME}"`.
 - Quotes group words. `\_` separates arguments outside quotes and inserts a space inside double quotes. Escapes include
   `\n`, `\t` and `\\`. An unquoted `#` at the start of a word or an unquoted `\c` ends the command.
 - Wildcards, pipes and redirects are literal arguments. Use an explicit shell for those features, for example

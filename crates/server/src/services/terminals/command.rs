@@ -167,7 +167,9 @@ fn split(text: &str, env: &Environment) -> Result<Vec<String>, SpawnError> {
                 {
                     return Err(Parse("invalid variable name"));
                 }
-                if let Some(value) = env.get(OsStr::new(&name)).filter(|s| !s.is_empty()) {
+                // GNU env starts an argument for a defined variable even when
+                // its value is empty. Only a missing variable contributes nothing.
+                if let Some(value) = env.get(OsStr::new(&name)) {
                     let value = value.to_str().ok_or(Parse("variable is not UTF-8"))?;
                     word.get_or_insert_default().push_str(value);
                 }
@@ -262,14 +264,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_missing_expansions_only_keep_an_argument_when_quoted() {
+    fn unquoted_empty_values_keep_an_argument_but_missing_variables_do_not() {
         let env = Environment::from([("EMPTY".into(), OsString::new())]);
         let args = split(
             r#"a ${EMPTY} ${MISSING} b "${EMPTY}" "${MISSING}" x${EMPTY}y"#,
             &env,
         )
         .expect("valid command");
-        assert_eq!(args, ["a", "b", "", "", "xy"]);
+        assert_eq!(args, ["a", "", "b", "", "", "xy"]);
     }
 
     #[test]
