@@ -2,61 +2,58 @@
 //! Expand against the original PTY environment before changing the child's
 //! environment. Never interpret expanded values as more command text.
 
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
-use std::path::Path;
-
-use portable_pty::CommandBuilder;
+use std::path::PathBuf;
 
 use super::SpawnError::{self, Parse};
 use crate::services::commands::login_command;
 
-pub(super) fn build(text: &str, peer: Option<IpAddr>) -> Result<CommandBuilder, SpawnError> {
-    let mut command = CommandBuilder::new_default_prog();
-    command.env("TERM", "xterm-256color");
-    if let Ok(cwd) = std::env::current_dir() {
-        command.cwd(cwd);
-    }
-    if text == "login" {
-        command
-            .get_argv_mut()
-            .extend(login_command(peer).map(Into::into));
-        return Ok(command);
-    }
+type Environment = BTreeMap<OsString, OsString>;
 
-    let words = split(text, &command)?;
-    let mut args = options(&words, &mut command)?;
+pub(super) struct LocalCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Environment,
+    pub cwd: Option<PathBuf>,
+}
+
+pub(super) fn build(text: &str, peer: Option<IpAddr>) -> Result<LocalCommand, SpawnError> {
+    let mut env: Environment = std::env::vars_os().collect();
+    env.insert("TERM".into(), "xterm-256color".into());
+    let words = if text == "login" {
+        login_command(peer).into()
+    } else {
+        split(text, &env)?
+    };
+    let mut cwd = None;
+    let mut args = options(&words, &mut env, &mut cwd)?;
     while let Some((name, value)) = args.first().and_then(|word| word.split_once('=')) {
         if name.is_empty() {
             return Err(Parse("empty environment variable name"));
         }
-        command.env(name, value);
+        env.insert(name.into(), value.into());
         args = &args[1..];
     }
     let Some((program, rest)) = args.split_first().filter(|(name, _)| !name.is_empty()) else {
         return Err(SpawnError::EmptyCommand);
     };
 
-    // With no PATH, execvp still searches the system directories. portable-pty
-    // needs an explicit path instead. Don't add PATH to the child's environment.
-    let executable = if command.get_env("PATH").is_none() && !program.contains('/') {
-        ["/bin", "/usr/bin"]
-            .map(|dir| Path::new(dir).join(program))
-            .into_iter()
-            .find(|path| path.is_file())
-            .ok_or(Parse("program not found in the default search path"))?
-    } else {
-        program.into()
-    };
-    command.get_argv_mut().push(executable.into_os_string());
-    command.args(rest);
-    Ok(command)
+    Ok(LocalCommand {
+        program: program.clone(),
+        args: rest.to_vec(),
+        env,
+        cwd,
+    })
 }
 
 /// Options end at `--`, an assignment or the executable. Attached option
 /// arguments and short combinations such as `-iuHOME` are valid too.
 fn options<'a>(
     mut args: &'a [String],
-    command: &mut CommandBuilder,
+    env: &mut Environment,
+    cwd: &mut Option<PathBuf>,
 ) -> Result<&'a [String], SpawnError> {
     let mut directory = None;
     while let Some((word, rest)) = args.split_first() {
@@ -67,11 +64,11 @@ fn options<'a>(
         let (option, attached) = match word.as_str() {
             "--" => break,
             "-" => {
-                command.env_clear();
+                env.clear();
                 break;
             }
             "--ignore-environment" => {
-                command.env_clear();
+                env.clear();
                 continue;
             }
             long if long.starts_with("--") => {
@@ -87,7 +84,7 @@ fn options<'a>(
             short => {
                 let flags = short[1..].trim_start_matches('i');
                 if flags.len() < short.len() - 1 {
-                    command.env_clear();
+                    env.clear();
                 }
                 let mut chars = flags.chars();
                 match chars.next() {
@@ -112,17 +109,18 @@ fn options<'a>(
             if value.is_empty() || value.contains('=') {
                 return Err(Parse("invalid name for --unset"));
             }
-            command.env_remove(value);
+            env.remove(OsStr::new(value));
         } else {
             directory = Some(value);
         }
     }
     if let Some(dir) = directory {
-        // portable-pty would silently fall back to the home directory.
-        if !Path::new(dir).is_dir() {
+        let path = std::fs::canonicalize(dir)
+            .map_err(|_| Parse("invalid working directory for --chdir"))?;
+        if !path.is_dir() {
             return Err(Parse("invalid working directory for --chdir"));
         }
-        command.cwd(dir);
+        *cwd = Some(path);
     }
     Ok(args)
 }
@@ -133,7 +131,7 @@ fn finish(words: &mut Vec<String>, word: &mut Option<String>) {
     }
 }
 
-fn split(text: &str, env: &CommandBuilder) -> Result<Vec<String>, SpawnError> {
+fn split(text: &str, env: &Environment) -> Result<Vec<String>, SpawnError> {
     let mut chars = text.chars().peekable();
     let mut words = Vec::new();
     // An empty quoted argument is different from no argument.
@@ -169,7 +167,7 @@ fn split(text: &str, env: &CommandBuilder) -> Result<Vec<String>, SpawnError> {
                 {
                     return Err(Parse("invalid variable name"));
                 }
-                if let Some(value) = env.get_env(&name) {
+                if let Some(value) = env.get(OsStr::new(&name)).filter(|s| !s.is_empty()) {
                     let value = value.to_str().ok_or(Parse("variable is not UTF-8"))?;
                     word.get_or_insert_default().push_str(value);
                 }
@@ -204,15 +202,14 @@ fn split(text: &str, env: &CommandBuilder) -> Result<Vec<String>, SpawnError> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::{OsStr, OsString};
+    use std::path::Path;
 
     use super::*;
 
     #[test]
     fn expansion_keeps_values_in_one_argument_and_never_reparses_them() {
-        let mut env = CommandBuilder::new_default_prog();
-        env.env_clear();
-        env.env("HOME", "/a b/${OTHER}#c");
+        let mut env = Environment::new();
+        env.insert("HOME".into(), "/a b/${OTHER}#c".into());
         let args = split(
             r#"run ${HOME}/x "${HOME}" '${HOME}' \${HOME} ${MISS} "${MISS}" a${MISS}b * | cat"#,
             &env,
@@ -237,7 +234,7 @@ mod tests {
 
     #[test]
     fn quotes_escapes_comments_and_early_termination() {
-        let env = CommandBuilder::new_default_prog();
+        let env = Environment::new();
         let args = split(
             r#""/my shell" -l 'one two' three\ four "" a\_b "c\_d" \# x#y # ignored"#,
             &env,
@@ -265,6 +262,17 @@ mod tests {
     }
 
     #[test]
+    fn empty_and_missing_expansions_only_keep_an_argument_when_quoted() {
+        let env = Environment::from([("EMPTY".into(), OsString::new())]);
+        let args = split(
+            r#"a ${EMPTY} ${MISSING} b "${EMPTY}" "${MISSING}" x${EMPTY}y"#,
+            &env,
+        )
+        .expect("valid command");
+        assert_eq!(args, ["a", "b", "", "", "xy"]);
+    }
+
+    #[test]
     fn options_and_assignments_affect_only_the_child_after_expansion() {
         for flags in [
             "-i -u TERM -C /",
@@ -274,21 +282,20 @@ mod tests {
             let text =
                 format!("{flags} -- TERM=other COPY=${{TERM}} A=1 A='two = 2' /bin/sh -i A=3");
             let cmd = build(&text, None).expect("valid options");
-            assert_eq!(
-                cmd.get_cwd().map(OsString::as_os_str),
-                Some(OsStr::new("/"))
-            );
-            assert_eq!(cmd.get_env("PATH"), None);
-            assert_eq!(cmd.get_env("COPY"), Some(OsStr::new("xterm-256color")));
-            assert_eq!(cmd.get_env("TERM"), Some(OsStr::new("other")));
-            assert_eq!(cmd.get_env("A"), Some(OsStr::new("two = 2")));
-            assert_eq!(cmd.get_argv(), &["/bin/sh", "-i", "A=3"]);
+            assert_eq!(cmd.cwd.as_deref(), Some(Path::new("/")));
+            assert_eq!(cmd.env.len(), 3);
+            assert_eq!(cmd.env[OsStr::new("COPY")], "xterm-256color");
+            assert_eq!(cmd.env[OsStr::new("TERM")], "other");
+            assert_eq!(cmd.env[OsStr::new("A")], "two = 2");
+            assert_eq!(cmd.program, "/bin/sh");
+            assert_eq!(cmd.args, ["-i", "A=3"]);
         }
         let cmd = build("--unset TERM /bin/sh", None).expect("unset");
-        assert_eq!(cmd.get_env("TERM"), None);
+        assert!(!cmd.env.contains_key(OsStr::new("TERM")));
         let login = build("login", None).expect("login");
-        assert_eq!(login.get_env("TERM"), Some(OsStr::new("xterm-256color")));
-        assert_eq!(login.get_argv(), &["login", "-h", "localhost"]);
+        assert_eq!(login.env[OsStr::new("TERM")], "xterm-256color");
+        assert_eq!(login.program, "login");
+        assert_eq!(login.args, ["-h", "localhost"]);
     }
 
     #[test]

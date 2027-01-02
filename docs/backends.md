@@ -88,7 +88,7 @@ to be each other.
 
 ## PTY
 
-The PTY backend uses `portable-pty` to start the configured local program. It needs neither SSH nor Rex. Disconnect
+The PTY backend starts the configured local program in a pseudo-terminal. It needs neither SSH nor Rex. Disconnect
 terminates the process; local PTY sessions do not persist across visits.
 
 The default command runs the system's `login -h` with the visitor's address. For a custom `--command`, WeTTY starts the
@@ -103,7 +103,7 @@ WeTTY sees it.
   (`--ignore-environment`) to clear the environment, `-u NAME` (`--unset`) to remove a variable, `-C DIR` (`--chdir`) to
   change directory and `--` to end options. These changes apply only to the child process.
 - `${NAME}` expands before options and assignments take effect. Spaces in a value stay in one argument. Single quotes or
-  `\$` keep the dollar sign literal. Use `"${NAME}"` to keep an empty argument when the variable is missing.
+  `\$` keep the dollar sign literal. Use `"${NAME}"` to keep an empty argument when the variable is empty or missing.
 - Quotes group words. `\_` separates arguments outside quotes and inserts a space inside double quotes. Escapes include
   `\n`, `\t` and `\\`. An unquoted `#` at the start of a word or an unquoted `\c` ends the command.
 - Wildcards, pipes and redirects are literal arguments. Use an explicit shell for those features, for example

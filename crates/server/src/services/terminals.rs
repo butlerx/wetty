@@ -7,6 +7,7 @@
 mod command;
 mod decoder;
 mod gate;
+mod pty;
 mod terminate;
 
 use std::io::{Read, Write};
@@ -14,7 +15,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use portable_pty::{MasterPty, PtySize, native_pty_system};
+use portable_pty::PtySize;
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) use decoder::Utf8Decoder;
@@ -68,7 +69,7 @@ pub struct Spawned {
 /// A running process in a PTY.
 pub struct Terminal {
     pid: Option<u32>,
-    master: Box<dyn MasterPty + Send>,
+    master: pty::Master,
     input: mpsc::Sender<Vec<u8>>,
     gate: Arc<Gate>,
     exited: Arc<AtomicBool>,
@@ -93,21 +94,12 @@ impl Terminal {
         remote_address: Option<IpAddr>,
     ) -> Result<Spawned, SpawnError> {
         let command = command::build(command, remote_address)?;
-        let pair = native_pty_system()
-            .openpty(INITIAL_SIZE)
-            .map_err(SpawnError::OpenPty)?;
-        let mut child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(SpawnError::Command)?;
-        // Close our copy of the slave, or reads never see the process's end.
-        drop(pair.slave);
-
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(SpawnError::OpenPty)?;
-        let writer = pair.master.take_writer().map_err(SpawnError::OpenPty)?;
+        let pty::Process {
+            master,
+            mut child,
+            reader,
+            writer,
+        } = pty::spawn(command, INITIAL_SIZE)?;
         let killer = child.clone_killer();
         let pid = child.process_id();
 
@@ -133,7 +125,7 @@ impl Terminal {
 
         let terminal = Self {
             pid,
-            master: pair.master,
+            master,
             input,
             gate,
             exited,
@@ -270,21 +262,69 @@ mod tests {
         assert_eq!(exit.await.expect("exit code"), 3);
     }
 
+    async fn run_command(text: &str) -> (String, u32) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let Spawned {
+                terminal: _terminal,
+                mut output,
+                exit,
+            } = Terminal::spawn(text, None).await.expect("spawns");
+            let mut seen = String::new();
+            while let Some(chunk) = output.recv().await {
+                seen.push_str(&chunk);
+            }
+            (seen, exit.await.expect("exit code"))
+        })
+        .await
+        .expect("command completed in time")
+    }
+
     #[tokio::test]
     async fn cleared_environment_still_finds_programs_and_respects_the_working_directory() {
-        let Spawned {
-            terminal: _terminal,
-            mut output,
-            exit,
-        } = Terminal::spawn(
-            r#"-i -C / MESSAGE='two words' sh -c 'printf "%s:%s:%s" "$PWD" "$MESSAGE" "$1"' sh ${TERM}"#,
-            None,
-        )
-        .await
-        .expect("spawns");
-        let expected = "/:two words:xterm-256color";
-        assert_eq!(output_until(&mut output, expected).await, expected);
-        assert_eq!(exit.await.expect("exit code"), 0);
+        let text = r#"-i -C / MESSAGE='two words' sh -c 'printf "%s:%s:%s" "$PWD" "$MESSAGE" "$1"' sh ${TERM}"#;
+        assert_eq!(
+            run_command(text).await,
+            ("/:two words:xterm-256color".into(), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn lookup_uses_the_child_directory_and_preserves_the_invocation_name() {
+        let depth = std::env::current_dir().expect("cwd").ancestors().count();
+        let root = "../".repeat(depth);
+        for (prefix, name) in [
+            ("-i", "sh"),
+            ("-u PATH", "sh"),
+            ("-i", "bin/sh"),
+            ("-i", "./bin/sh"),
+            ("PATH=bin", "sh"),
+        ] {
+            let text = format!(r#"-C {root} {prefix} {name} -c 'printf "%s" "$0"'"#);
+            assert_eq!(run_command(&text).await, (name.into(), 0), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_skips_non_executable_files() {
+        let dir = std::env::temp_dir().join(format!("wetty-path-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("temporary PATH entry");
+        let file = dir.join("sh");
+        std::fs::File::create(&file).expect("non-executable file");
+        let text = format!(r#"-C "{}" PATH=.:/bin sh -c 'printf ok'"#, dir.display());
+        let result = run_command(&text).await;
+        std::fs::remove_file(file).expect("remove fixture");
+        std::fs::remove_dir(dir).expect("remove directory");
+        assert_eq!(result, ("ok".into(), 0));
+    }
+
+    #[tokio::test]
+    async fn clearing_or_unsetting_the_shell_survives_exec() {
+        for (text, code) in [
+            ("-i /usr/bin/printenv", 0),
+            ("-u SHELL /usr/bin/printenv SHELL", 1),
+        ] {
+            assert_eq!(run_command(text).await, (String::new(), code), "{text}");
+        }
     }
 
     #[tokio::test]
@@ -300,6 +340,8 @@ mod tests {
             return;
         };
         for text in [
+            r#"-i sh -c 'printf "%s" "$0"'"#,
+            r#"-i -C / bin/sh -c 'printf "%s" "$0"'"#,
             r#"printf '<%s>' ${TERM} '${TERM}' \${TERM} a\_b "c\_d" '' *.rs | # end"#,
             r#"-i -C / A=${TERM} /bin/sh -c 'printf "%s:%s:%s" "$PWD" "$A" "$TERM"'"#,
             r#"-u TERM -- A='one two' /bin/sh -c 'printf "%s:%s" "$A" "$TERM"'"#,
@@ -311,17 +353,7 @@ mod tests {
                 .expect("GNU env");
             assert!(reference.status.success(), "{text}");
             let expected = String::from_utf8(reference.stdout).expect("UTF-8");
-            let Spawned {
-                terminal: _terminal,
-                mut output,
-                exit,
-            } = Terminal::spawn(text, None).await.expect("spawns");
-            assert_eq!(
-                output_until(&mut output, &expected).await,
-                expected,
-                "{text}"
-            );
-            assert_eq!(exit.await.expect("exit code"), 0);
+            assert_eq!(run_command(text).await, (expected, 0), "{text}");
         }
     }
 
