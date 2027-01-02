@@ -105,6 +105,10 @@ pub enum SshBackendError {
         "The URL may not choose the SSH user {user:?}: this server signs in to SSH with its own credentials. Open the terminal without a username."
     )]
     UserNotAllowed { user: String },
+    #[error(
+        "The proxy in front of WeTTY sent a username that can't be used. It must send one name, made of ASCII letters, digits and _ - . @ \\, that doesn't start with a dash."
+    )]
+    UnusableRemoteUser,
     #[error("{value:?} has no valid SSH port: use a number from 1 to 65535")]
     InvalidPort { value: String },
     #[error("The SSH port can't be 0")]

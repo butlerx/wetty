@@ -29,7 +29,7 @@ use crate::config::{AuthMode, BasePath};
 use crate::models::ClientEvent;
 use crate::models::protocol::MAX_TERMINAL_INPUT_BYTES;
 use crate::services::auth::{AuthError, Authorized};
-use crate::services::commands::Connection;
+use crate::services::commands::{Connection, RemoteUser};
 use crate::services::sessions::{Client, Gone, Incoming};
 use crate::shutdown::Shutdown;
 use crate::state::AppState;
@@ -258,10 +258,12 @@ impl FromRequestParts<Arc<AppState>> for Browser {
             let authorization = Authorized::from_guard(&parts.extensions)?;
             // With a proxy configured, only the identity it vouched for counts.
             let auth = state.auth().config();
-            let remote_user = (auth.mode == AuthMode::Disabled)
-                .then(|| parts.headers.get(&auth.identity_header)?.to_str().ok())
-                .flatten()
-                .map(str::to_owned);
+            let remote_user = match auth.mode {
+                AuthMode::Disabled => {
+                    RemoteUser::from_headers(&parts.headers, &auth.identity_header)
+                }
+                AuthMode::Proxy => RemoteUser::Absent,
+            };
             let selectors = parts
                 .uri
                 .query()

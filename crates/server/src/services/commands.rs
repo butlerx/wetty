@@ -6,11 +6,42 @@ mod shell;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use http::{HeaderMap, HeaderName};
+
 pub use shell::escape_username;
 pub(crate) use shell::quote;
 
 use crate::config::CommandConfig;
 use crate::services::auth::Authorized;
+
+/// The name in a `Remote-User` header, when no proxy is configured to vouch for it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum RemoteUser {
+    #[default]
+    Absent,
+    Named(String),
+    /// The header is there but names no account: whoever sent it meant somebody,
+    /// so neither the page nor the settings may name another user instead.
+    Unusable,
+}
+
+impl RemoteUser {
+    /// Reads `header`. A name is used exactly as sent or not at all: without the
+    /// characters [`escape_username`] drops, it could be another user's.
+    #[must_use]
+    pub fn from_headers(headers: &HeaderMap, header: &HeaderName) -> Self {
+        let mut values = headers.get_all(header).iter();
+        let Some(value) = values.next() else {
+            return Self::Absent;
+        };
+        value
+            .to_str()
+            .ok()
+            .filter(|name| values.next().is_none() && !name.is_empty())
+            .filter(|name| escape_username(name) == **name)
+            .map_or(Self::Unusable, |name| Self::Named(name.to_owned()))
+    }
+}
 
 /// What the browser's connection says about who it is.
 #[derive(Debug, Default, Clone)]
@@ -22,7 +53,7 @@ pub struct Connection {
     pub remote_address: Option<IpAddr>,
     /// A `Remote-User` header, when no proxy is configured to vouch for it. It
     /// only saves typing a name: the SSH server still asks for proof.
-    pub remote_user: Option<String>,
+    pub remote_user: RemoteUser,
     /// Verified browser identity and bounded authorization lease, never a raw header.
     pub authorization: Option<Authorized>,
     pub session_id: Option<String>,
@@ -74,7 +105,8 @@ pub(crate) fn login_command(command: &str, remote_address: Option<IpAddr>) -> Ve
 }
 
 /// The SSH user from, in order: a `Remote-User` header, a `/ssh/<user>` page,
-/// the configured user, or the identity the visitor signed in with.
+/// the configured user, or the identity the visitor signed in with. `None` for
+/// an unusable header, which callers refuse before asking for a name.
 ///
 /// The page is the browser's choice. When the server signs in to SSH with its
 /// own credentials (`server_credentials`), nothing later asks a signed-in
@@ -85,10 +117,12 @@ pub(crate) fn username<'a>(
     server_credentials: bool,
 ) -> Option<&'a str> {
     let verified = connection.verified_username();
-    connection
-        .remote_user
-        .as_deref()
-        .filter(|user| !user.is_empty())
+    let named = match &connection.remote_user {
+        RemoteUser::Absent => None,
+        RemoteUser::Named(user) => Some(user.as_str()),
+        RemoteUser::Unusable => return None,
+    };
+    named
         .or_else(|| connection.referer.as_deref().and_then(user_from_path))
         .filter(|_| verified.is_none() || !server_credentials)
         .or(configured.filter(|user| !user.is_empty()))
@@ -129,6 +163,8 @@ pub(crate) fn url_overrides(
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+
+    use http::HeaderValue;
 
     use super::*;
     use crate::services::auth::testing::signed_in;
@@ -192,12 +228,51 @@ mod tests {
     fn a_header_then_the_page_then_the_settings_name_the_user() {
         let mut connection = referer("https://w.example.com/wetty/ssh/bob?x=1");
         assert_eq!(username(&connection, Some("shared"), true), Some("bob"));
-        connection.remote_user = Some("header".into());
+        connection.remote_user = RemoteUser::Named("header".into());
         assert_eq!(username(&connection, Some("shared"), true), Some("header"));
         assert_eq!(
             username(&Connection::default(), Some("shared"), true),
             Some("shared")
         );
+    }
+
+    #[test]
+    fn a_header_is_used_exactly_as_sent_or_not_at_all() {
+        let header = HeaderName::from_static("remote-user");
+        let sent = |values: &[&str]| {
+            let headers = values
+                .iter()
+                .map(|value| {
+                    let value = HeaderValue::from_bytes(value.as_bytes()).expect("header");
+                    (header.clone(), value)
+                })
+                .collect();
+            RemoteUser::from_headers(&headers, &header)
+        };
+        assert_eq!(sent(&[]), RemoteUser::Absent);
+        for name in ["alice", "bob.jones\\COM@ultra-machine_dir"] {
+            assert_eq!(sent(&[name]), RemoteUser::Named(name.into()));
+        }
+        for names in [
+            &["josé"][..],
+            &["bo+b"],
+            &["bo b"],
+            &["-bob"],
+            &["+++"],
+            &[""],
+            &["alice", "bob"],
+        ] {
+            assert_eq!(sent(names), RemoteUser::Unusable, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn an_unusable_header_lets_nothing_else_name_the_user() {
+        let connection = Connection {
+            remote_user: RemoteUser::Unusable,
+            ..referer("https://w.example.com/ssh/bob")
+        };
+        assert_eq!(username(&connection, Some("shared"), true), None);
     }
 
     #[test]

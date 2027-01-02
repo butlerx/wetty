@@ -451,6 +451,33 @@ mod events {
     }
 
     #[tokio::test]
+    async fn a_remote_user_that_cannot_be_used_never_becomes_the_pages_user() {
+        let running = server(Some("shared")).await;
+        for name in ["josé", "bo+b", ""] {
+            let response = client()
+                .get(format!(
+                    "http://{}/events?page=%2Fssh%2Fbob",
+                    address(&running)
+                ))
+                .header("origin", ORIGIN)
+                .header("remote-user", name.as_bytes())
+                .send()
+                .await
+                .expect("request");
+            let mut events = opened(response).await.events;
+            let reason = loop {
+                match next_seen(&mut events).await {
+                    Seen::Logout(reason) => break reason.expect("a reason"),
+                    Seen::Login => panic!("{name:?} got past the username"),
+                    Seen::Data(_) => {}
+                }
+            };
+            assert!(reason.contains("username that can't be used"), "{reason}");
+        }
+        running.trigger.fire();
+    }
+
+    #[tokio::test]
     async fn posts_need_an_open_session_and_a_valid_message() {
         let running = server(None).await;
         let address = address(&running);

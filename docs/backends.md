@@ -112,9 +112,10 @@ A private key that belongs to WeTTY's account must be readable by that account a
 client, WeTTY ignores one that others can access, and says so in the terminal.
 
 The username comes from a `Remote-User` header, then a `/ssh/<user>` page, then `ssh.user`, and otherwise the visitor is
-asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing. A
-permitted `?host=` replaces that username too: with the one in `user@host`, or else the OpenSSH configuration's `User`
-or WeTTY's own account, as in `ssh <host>`.
+asked. Without `server.auth.mode: proxy` that header isn't verified: it saves typing a name, and proves nothing. If it
+is sent, it must be one name of ASCII letters, digits and `_ - . @ \`: WeTTY refuses the session for any other, even an
+empty one, rather than use another username. A permitted `?host=` replaces that username too: with the one in
+`user@host`, or else the OpenSSH configuration's `User` or WeTTY's own account, as in `ssh <host>`.
 
 ### Host keys
 

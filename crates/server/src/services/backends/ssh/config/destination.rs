@@ -10,7 +10,7 @@ use crate::config::CommandConfig;
 use crate::services::backends::ssh::auth::Method;
 use crate::services::backends::ssh::exec;
 use crate::services::backends::ssh::paths::configured_path;
-use crate::services::commands;
+use crate::services::commands::{self, RemoteUser};
 
 /// The account and host a browser's page asks for.
 pub(crate) struct Target {
@@ -66,12 +66,16 @@ pub(crate) fn target(
 /// always given a username, so it never decides whether to ask for one.
 ///
 /// # Errors
-/// Refuses an invalid destination, and an account the visitor may not use.
+/// Refuses an invalid destination, an account the visitor may not use, and a
+/// `Remote-User` header that names nobody.
 pub(crate) fn user(
     config: &CommandConfig,
     connection: &commands::Connection,
     exec: MatchExec<'_>,
 ) -> Result<Option<String>, BackendError> {
+    if connection.remote_user == RemoteUser::Unusable {
+        return Err(SshBackendError::UnusableRemoteUser.into());
+    }
     let target = target(config, connection)?;
     let checked = |user: Option<String>| {
         if let Some(user) = &user {
@@ -252,6 +256,27 @@ mod tests {
                 .as_deref(),
             Some("host-user")
         );
+    }
+
+    #[test]
+    fn an_unusable_remote_user_is_refused_whatever_else_names_a_user() {
+        let mut config = base();
+        config.ssh.user = Some("shared".into());
+        config.ssh.allow_remote_hosts = true;
+        for page in ["/ssh/bob", "?host=bob%40alias", ""] {
+            let connection = commands::Connection {
+                referer: Some(format!("http://localhost/wetty{page}")),
+                remote_user: RemoteUser::Unusable,
+                ..Default::default()
+            };
+            assert!(
+                matches!(
+                    user(&config, &connection),
+                    Err(BackendError::Ssh(SshBackendError::UnusableRemoteUser))
+                ),
+                "{page}"
+            );
+        }
     }
 
     #[test]
