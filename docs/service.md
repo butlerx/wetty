@@ -14,7 +14,8 @@ sudo systemctl enable --now wetty
 In the editor, set `--allowed-origin` in `ExecStart` to the origin users open WeTTY from. The unit listens on
 `127.0.0.1:3000`, for a proxy on the same machine; change `-p` and `--host` there too.
 
-If you installed with npm, the unit is in the package: `$(npm root -g)/wetty/conf/wetty.service`.
+If you installed with npm, the unit is in `$(npm root -g)/wetty/conf/wetty.service`. If `command -v wetty` shows a
+different path from `/usr/local/bin/wetty`, use that path in `ExecStart`.
 
 The log goes to the journal: `journalctl -u wetty`.
 

@@ -91,6 +91,14 @@ to be each other.
 The PTY backend uses `portable-pty` to start the configured local program. It needs neither SSH nor Rex. Disconnect
 terminates the process; local PTY sessions do not persist across visits.
 
+The default command runs the system's `login -h` with the visitor's address. For a custom `--command`, WeTTY splits the
+program and arguments using shell-style quotes and backslashes. For example, `--command 'bash -l'` starts Bash with one
+argument, `-l`. The program must be installed on the host or in the container.
+
+WeTTY no longer runs local commands through `env -S`. It passes `${HOME}`, wildcards and pipes literally. If you used
+GNU `env` options or leading variable assignments, invoke `env` explicitly, as in `--command 'env LANG=C bash -l'`. For
+shell expansion or pipelines, invoke a shell explicitly with `sh -c`.
+
 ## SSH
 
 The SSH backend is built in, using `russh`. It doesn't need `ssh` or `sshpass` to be installed.

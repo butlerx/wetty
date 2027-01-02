@@ -110,7 +110,7 @@ pub struct Flags {
     /// Unix socket to listen on instead
     #[arg(long, value_name = "FILE", conflicts_with_all = ["host", "port"])]
     socket: Option<String>,
-    /// Command to run in the shell
+    /// Local program and arguments or remote SSH command
     #[arg(long, short)]
     command: Option<String>,
 

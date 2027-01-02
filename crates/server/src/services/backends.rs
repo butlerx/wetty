@@ -2,11 +2,14 @@
 
 pub mod ssh;
 
+use std::net::IpAddr;
+
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::models::{Dimensions, SessionEnd};
+use crate::services::commands::login_command;
 use crate::services::rex::{RexError, RexSetupError};
-use crate::services::terminals::{self, EnvSplit, InputDropped, SpawnError};
+use crate::services::terminals::{self, InputDropped, SpawnError};
 
 /// Talks to the visitor while a terminal is being opened.
 pub trait Prompter: Send {
@@ -63,14 +66,16 @@ pub enum Terminal {
 }
 
 impl Terminal {
-    /// Compatibility entry point for local PTY tests and command execution.
+    /// Starts a configured local command or system login.
     ///
     /// # Errors
     /// Returns [`SpawnError`] if the local PTY or program cannot be started.
-    pub async fn spawn(args: Vec<String>, split: EnvSplit) -> Result<Spawned, SpawnError> {
-        terminals::Terminal::spawn(args, split)
-            .await
-            .map(Into::into)
+    pub async fn spawn(
+        command: &str,
+        remote_address: Option<IpAddr>,
+    ) -> Result<Spawned, SpawnError> {
+        let args = login_command(command, remote_address)?;
+        terminals::Terminal::spawn(args).await.map(Into::into)
     }
 
     #[must_use]
@@ -224,6 +229,24 @@ mod tests {
 
     use super::*;
     use crate::services::rex::StorageError;
+
+    #[tokio::test]
+    async fn invalid_local_commands_fail_before_the_terminal_is_ready() {
+        for command in ["", "  ", "'' -l"] {
+            assert!(matches!(
+                Terminal::spawn(command, None).await,
+                Err(SpawnError::EmptyCommand)
+            ));
+        }
+        assert!(matches!(
+            Terminal::spawn("sh -c 'unfinished", None).await,
+            Err(SpawnError::Parse(_))
+        ));
+        assert!(matches!(
+            Terminal::spawn("/nonexistent/wetty-test-program", None).await,
+            Err(SpawnError::Command(_))
+        ));
+    }
 
     #[test]
     fn backend_errors_read_as_the_error_they_wrap_and_keep_its_cause() {

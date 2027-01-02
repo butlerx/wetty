@@ -1,11 +1,10 @@
 //! A process running in a pseudo-terminal.
 //!
-//! [`Terminal::spawn`] starts `/usr/bin/env <args>` in a PTY and hands back
+//! [`Terminal::spawn`] starts a program in a PTY and hands back
 //! its output as decoded text. Dropping the [`Terminal`] ends the process:
 //! `SIGHUP`, then `SIGKILL` if it is still there after a grace period.
 
 mod decoder;
-mod env;
 mod gate;
 mod terminate;
 
@@ -17,7 +16,6 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) use decoder::Utf8Decoder;
-pub use env::EnvSplit;
 
 use crate::models::Dimensions;
 use gate::Gate;
@@ -38,10 +36,14 @@ const INITIAL_SIZE: PtySize = PtySize {
 /// The terminal couldn't be started.
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
+    #[error("unmatched quote in the local command")]
+    Parse(#[from] shell_words::ParseError),
+    #[error("the local command needs a program name")]
+    EmptyCommand,
     #[error("couldn't open a pseudo-terminal")]
     // portable-pty returns anyhow::Error; retain that concrete vendor type at our boundary.
     OpenPty(#[source] anyhow::Error),
-    #[error("couldn't start the command with /usr/bin/env")]
+    #[error("couldn't start the local command")]
     Command(#[source] anyhow::Error),
     #[error("starting the command stopped unexpectedly")]
     Join(#[from] tokio::task::JoinError),
@@ -72,24 +74,25 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// Starts `/usr/bin/env [-S] <args>` in a new PTY, in this process's
+    /// Starts the program and arguments in `args` in a new PTY, in this process's
     /// working directory and environment, with `TERM=xterm-256color`.
     ///
     /// # Errors
     /// [`SpawnError`] when the PTY can't be opened or the command can't start.
-    pub async fn spawn(args: Vec<String>, split: EnvSplit) -> Result<Spawned, SpawnError> {
-        tokio::task::spawn_blocking(move || Self::spawn_blocking(&args, split)).await?
+    pub async fn spawn(args: Vec<String>) -> Result<Spawned, SpawnError> {
+        tokio::task::spawn_blocking(move || Self::spawn_blocking(&args)).await?
     }
 
-    fn spawn_blocking(args: &[String], split: EnvSplit) -> Result<Spawned, SpawnError> {
+    fn spawn_blocking(args: &[String]) -> Result<Spawned, SpawnError> {
+        let (program, arguments) = args
+            .split_first()
+            .filter(|(program, _)| !program.is_empty())
+            .ok_or(SpawnError::EmptyCommand)?;
         let pair = native_pty_system()
             .openpty(INITIAL_SIZE)
             .map_err(SpawnError::OpenPty)?;
-        let mut command = CommandBuilder::new("/usr/bin/env");
-        if split == EnvSplit::Supported {
-            command.arg("-S");
-        }
-        command.args(args);
+        let mut command = CommandBuilder::new(program);
+        command.args(arguments);
         command.env("TERM", "xterm-256color");
         if let Ok(cwd) = std::env::current_dir() {
             command.cwd(cwd);
@@ -261,10 +264,11 @@ mod tests {
             terminal: _terminal,
             mut output,
             exit,
-        } = Terminal::spawn(
-            vec!["sh".into(), "-c".into(), "printf 'héllo\\n'; exit 3".into()],
-            EnvSplit::Unsupported,
-        )
+        } = Terminal::spawn(vec![
+            "sh".into(),
+            "-c".into(),
+            "printf 'héllo\\n'; exit 3".into(),
+        ])
         .await
         .expect("spawns");
         assert!(output_until(&mut output, "héllo").await.contains("héllo"));
@@ -277,9 +281,7 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(vec!["cat".into()], EnvSplit::Unsupported)
-            .await
-            .expect("spawns");
+        } = Terminal::spawn(vec!["cat".into()]).await.expect("spawns");
         terminal.write(b"ping\r".to_vec()).expect("queued");
         assert!(output_until(&mut output, "ping").await.contains("ping"));
     }
@@ -290,9 +292,7 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(vec!["sh".into()], EnvSplit::Unsupported)
-            .await
-            .expect("spawns");
+        } = Terminal::spawn(vec!["sh".into()]).await.expect("spawns");
         terminal.resize(Dimensions {
             cols: 123,
             rows: 45,
@@ -307,14 +307,11 @@ mod tests {
             terminal,
             mut output,
             ..
-        } = Terminal::spawn(
-            vec![
-                "sh".into(),
-                "-c".into(),
-                "trap '' HUP; echo ready; sleep 30".into(),
-            ],
-            EnvSplit::Unsupported,
-        )
+        } = Terminal::spawn(vec![
+            "sh".into(),
+            "-c".into(),
+            "trap '' HUP; echo ready; sleep 30".into(),
+        ])
         .await
         .expect("spawns");
         // Only once the trap is set does this exercise the SIGKILL escalation.

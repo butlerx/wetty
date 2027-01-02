@@ -104,7 +104,7 @@ anyone. This needs Linux or another Unix system, and Tailscale 1.104.4 or newer:
    User=wetty
    RuntimeDirectory=wetty
    RuntimeDirectoryMode=0700
-   ExecStart=/usr/bin/env wetty --conf /etc/wetty/config.json5
+   ExecStart=/usr/local/bin/wetty --conf /etc/wetty/config.json5
    Restart=always
    RestartSec=2
 

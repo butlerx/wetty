@@ -8,7 +8,7 @@ mod output_buffer;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::config::{Backend, BackendKind, CommandConfig};
@@ -18,7 +18,6 @@ use crate::models::{ClientEvent, SessionEnd};
 use crate::services::backends::{self, BackendError, Prompter, Spawned, Terminal};
 use crate::services::commands::{self, Connection};
 use crate::services::rex::RexService;
-use crate::services::terminals::EnvSplit;
 use flow_control::FlowControl;
 use login_prompt::{Early, Visitor};
 use output_buffer::OutputBuffer;
@@ -66,7 +65,6 @@ struct Inner {
     commands: CommandConfig,
     backend: BackendKind,
     rex: Option<RexService>,
-    split: OnceCell<EnvSplit>,
 }
 
 impl SessionService {
@@ -87,7 +85,6 @@ impl SessionService {
                 commands,
                 backend,
                 rex,
-                split: OnceCell::new(),
             }),
         }
     }
@@ -128,13 +125,9 @@ impl SessionService {
         let commands = &self.inner.commands;
         let mut early = Early::default();
         let result = match self.inner.backend {
-            BackendKind::Pty => {
-                let args = commands::login_command(&commands.command, connection.remote_address);
-                let split = *self.inner.split.get_or_init(EnvSplit::detect).await;
-                Terminal::spawn(args, split)
-                    .await
-                    .map_err(BackendError::Pty)
-            }
+            BackendKind::Pty => Terminal::spawn(&commands.command, connection.remote_address)
+                .await
+                .map_err(BackendError::Pty),
             BackendKind::Ssh => {
                 let mut visitor = Visitor::new(client, inbox);
                 let configured = backends::ssh::configured_user(commands, connection);
@@ -340,12 +333,9 @@ mod tests {
     }
 
     async fn spawn(script: &str) -> Spawned {
-        Terminal::spawn(
-            vec!["sh".into(), "-c".into(), script.into()],
-            EnvSplit::Unsupported,
-        )
-        .await
-        .expect("spawns")
+        Terminal::spawn(&format!("sh -c {}", shell_words::quote(script)), None)
+            .await
+            .expect("spawns")
     }
 
     fn input(text: &str) -> Incoming {
