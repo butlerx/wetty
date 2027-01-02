@@ -1,5 +1,27 @@
 # Changelog
 
+## [5.2.0](https://github.com/butlerx/wetty/compare/v5.1.1...v5.2.0) (2027-01-02)
+
+
+### Features
+
+* **auth:** sign in through Tailscale Serve without another proxy ([#799](https://github.com/butlerx/wetty/issues/799)) ([1589a83](https://github.com/butlerx/wetty/commit/1589a83fe50bf5b3ad7b2111945fb3bd624c1318))
+* **backends:** add built-in SSH, Rex workspaces and proxy sign-in ([#797](https://github.com/butlerx/wetty/issues/797)) ([962ed7b](https://github.com/butlerx/wetty/commit/962ed7b12f0568441cc5b1ec6e4c47abaf501eb0))
+* **cli:** run WeTTY without Node.js ([#803](https://github.com/butlerx/wetty/issues/803)) ([02910e9](https://github.com/butlerx/wetty/commit/02910e9a9e0f1838599ede57adbde75be09d6ed5))
+
+
+### Bug Fixes
+
+* **ci:** build release artifacts from the tagged commit ([15a41ed](https://github.com/butlerx/wetty/commit/15a41ed88e7fb153b6b146ab0e4c051035ecd854))
+* **ci:** resolve Docker metadata for pinned release checkouts ([32722c8](https://github.com/butlerx/wetty/commit/32722c818a0260d57d75ff3d408561f9e643b758))
+* **cli:** honour null in the config file and bundled or negated flags ([#817](https://github.com/butlerx/wetty/issues/817)) ([0c3301f](https://github.com/butlerx/wetty/commit/0c3301fba3f6a5285f1bc044ef62a0ab43610d2b))
+* **server:** load over plain HTTP, and know the host over HTTP/2 ([#818](https://github.com/butlerx/wetty/issues/818)) ([64c1efc](https://github.com/butlerx/wetty/commit/64c1efcda0a1907b006b2b9250b1a91c1c085822))
+
+
+### Code Improvements
+
+* **client:** build the browser side from Preact components ([#801](https://github.com/butlerx/wetty/issues/801)) ([b5e0f63](https://github.com/butlerx/wetty/commit/b5e0f633dbbc7f36bbee500b3480e8dba94d90fd))
+
 ## [5.1.1](https://github.com/butlerx/wetty/compare/v5.1.0...v5.1.1) (2026-12-25)
 
 
