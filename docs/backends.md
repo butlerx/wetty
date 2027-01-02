@@ -88,8 +88,27 @@ to be each other.
 
 ## PTY
 
-The PTY backend uses `portable-pty` to start the configured local program. It needs neither SSH nor Rex. Disconnect
+The PTY backend starts the configured local program in a pseudo-terminal. It needs neither SSH nor Rex. Disconnect
 terminates the process; local PTY sessions do not persist across visits.
+
+The default command runs the system's `login -h` with the visitor's address. For a custom `--command`, WeTTY starts the
+program directly. The program must be installed on the host or in the container.
+
+WeTTY handles common GNU `env -S` syntax without an external `env` program. For example,
+`--command '-u SSH_AUTH_SOCK -C "${HOME}" LANG=C bash -l'` starts Bash in the service account's home directory, without
+the SSH agent socket variable and with `LANG=C`. The outer single quotes keep your shell from expanding `${HOME}` before
+WeTTY sees it.
+
+- Place options first, followed by any `NAME=value` assignments, the program and its arguments. Use `-i`
+  (`--ignore-environment`) to clear the environment, `-u NAME` (`--unset`) to remove a variable, `-C DIR` (`--chdir`) to
+  change directory and `--` to end options. These changes apply only to the child process.
+- `${NAME}` expands before options and assignments take effect. Spaces in a value stay in one argument. Single quotes or
+  `\$` keep the dollar sign literal. An empty value keeps an empty argument. An unset variable only keeps an empty
+  argument when quoted as `"${NAME}"`.
+- Quotes group words. `\_` separates arguments outside quotes and inserts a space inside double quotes. Escapes include
+  `\n`, `\t` and `\\`. An unquoted `#` at the start of a word or an unquoted `\c` ends the command.
+- Wildcards, pipes and redirects are literal arguments. Use an explicit shell for those features, for example
+  `--command 'sh -c "ls *.log | head"'`.
 
 ## SSH
 

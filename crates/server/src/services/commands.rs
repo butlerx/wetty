@@ -91,17 +91,13 @@ impl CommandConfig {
     }
 }
 
-/// `login -h <address>` for the `login` command, otherwise the command alone.
-pub(crate) fn login_command(command: &str, remote_address: Option<IpAddr>) -> Vec<String> {
-    if command == "login" {
-        let host = remote_address.map_or_else(
-            || "localhost".to_owned(),
-            |ip| ip.to_canonical().to_string(),
-        );
-        vec!["login".to_owned(), "-h".to_owned(), host]
-    } else {
-        vec![command.to_owned()]
-    }
+/// Pass the peer address to system login as a separate argument.
+pub(crate) fn login_command(remote_address: Option<IpAddr>) -> [String; 3] {
+    let host = remote_address.map_or_else(
+        || "localhost".to_owned(),
+        |ip| ip.to_canonical().to_string(),
+    );
+    ["login".to_owned(), "-h".to_owned(), host]
 }
 
 /// The SSH user from, in order: a `Remote-User` header, a `/ssh/<user>` page,
@@ -179,28 +175,14 @@ mod tests {
     #[test]
     fn local_logins_name_the_visitors_address() {
         let address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
-        assert_eq!(
-            login_command("login", Some(address)),
-            ["login", "-h", "10.0.0.7"]
-        );
+        assert_eq!(login_command(Some(address)), ["login", "-h", "10.0.0.7"]);
     }
 
     #[test]
     fn ipv4_mapped_addresses_are_shown_as_ipv4() {
         let mapped: IpAddr = "::ffff:192.168.1.5".parse().expect("valid address");
-        assert_eq!(
-            login_command("login", Some(mapped)),
-            vec!["login", "-h", "192.168.1.5"]
-        );
-        assert_eq!(
-            login_command("login", None),
-            vec!["login", "-h", "localhost"]
-        );
-    }
-
-    #[test]
-    fn a_custom_local_command_runs_alone() {
-        assert_eq!(login_command("bash -l", None), vec!["bash -l"]);
+        assert_eq!(login_command(Some(mapped)), ["login", "-h", "192.168.1.5"]);
+        assert_eq!(login_command(None), ["login", "-h", "localhost"]);
     }
 
     #[tokio::test]

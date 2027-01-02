@@ -38,8 +38,8 @@ sudo install wetty /usr/local/bin/
 The first Linux build is static and runs on any distribution. Use the glibc one (2.17 or later) if accounts come from
 LDAP or another NSS source. `SHA256SUMS` in the release has the checksums. To update, download it again.
 
-On Alpine, and other systems whose `env` is BusyBox's, a local `--command` with arguments, such as `bash -l`, needs GNU
-`env`: `apk add coreutils-env`.
+WeTTY starts [local commands](./docs/backends.md#pty) directly. For example, `--backend pty --command 'bash -l'` needs
+Bash installed. The default local command uses the system's `login` program.
 
 There is also a [Docker image](#docker-container). On any other platform, such as OpenBSD or the BSDs on arm64,
 [build from source](./docs/development.md).
@@ -109,7 +109,7 @@ Options:
   -p, --port <PORT>                     Port to listen on; 3000 by default
       --host <HOST>                     Address to listen on; 0.0.0.0 by default
       --socket <FILE>                   Unix socket to listen on instead
-  -c, --command <COMMAND>               Command to run in the shell
+  -c, --command <COMMAND>               Local program and arguments or remote SSH command
       --allow-iframe [<BOOL>]           Allow any site to embed WeTTY in an iframe. Same origin only
                                         by default; prefer --frame-ancestor to name the sites
                                         [possible values: true, false]
@@ -151,8 +151,8 @@ wetty --allowed-origin http://yourserver:3000
 Behind a reverse proxy, configure the public HTTPS origin, not the internal backend address. Origins never include the
 base path. Repeat `--allowed-origin` or set a comma-separated `ALLOWEDORIGINS` list to allow multiple origins.
 
-If you run it as root it will launch `/bin/login` (where you can specify the user name), else it will launch `ssh` and
-connect by default to `localhost`. The SSH connection can be forced using the `--force-ssh` option.
+By default, WeTTY uses the system's `login` program when running as root on localhost. Otherwise it uses its built-in
+SSH client, which connects to `localhost` by default. Use `--force-ssh` to select SSH even as root.
 
 If instead you wish to connect to a remote host you can specify the `--ssh-host` option, the SSH port using the
 `--ssh-port` option and the SSH user using the `--ssh-user` option.

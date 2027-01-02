@@ -49,9 +49,7 @@ FROM node:22.23.4-alpine AS wetty-node
 LABEL maintainer="butlerx@notthe.cloud"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
-# WeTTY starts local commands with GNU env, whose -S splits them; BusyBox has none.
-RUN apk add --no-cache coreutils-env && \
-    mkdir -p ~/.ssh
+RUN mkdir -p ~/.ssh
 COPY package.json /usr/src/app/
 COPY --from=prod-deps /usr/src/app/node_modules /usr/src/app/node_modules
 COPY --from=js /usr/src/app/build /usr/src/app/build
@@ -74,9 +72,7 @@ FROM alpine:3.24 AS wetty
 LABEL maintainer="butlerx@notthe.cloud"
 # Config files mounted here can be given to --conf by name.
 WORKDIR /usr/src/app
-# As in wetty-node.
-RUN apk add --no-cache coreutils-env && \
-    mkdir -p ~/.ssh
+RUN mkdir -p ~/.ssh
 COPY --from=program /wetty /usr/local/bin/wetty
 EXPOSE 3000
 ENTRYPOINT ["wetty"]
